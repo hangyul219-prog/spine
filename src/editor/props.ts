@@ -6,7 +6,8 @@ import { autoWeights, gridMesh, outlineMesh, unweight, type BoneLike } from '../
 import { setKey } from '../model/keys';
 import { findFrames, seqPath, seqFrame, SEQ_MODES, type SequenceData } from '../model/sequence';
 import { addImageSlot, renameAttachment, renameBone, renameSlot, setSkinBone, setSkinConstraint, slotTaken, splitBone } from '../model/ops';
-import { meshWorld } from '../pose/skeleton';
+import { animationDuration, meshWorld } from '../pose/skeleton';
+import { boneProperty } from '../pose/slider';
 import { alphaReader } from './images';
 import { round, type Editor } from './state';
 import { button, checkField, clear, colorField, dialog, h, numField, selectField, textField, toast } from './ui';
@@ -52,6 +53,7 @@ export class PropsPanel {
     else if (s.kind === 'attachment') this.attachment(s.slot, s.name);
     else if (s.kind === 'ik') this.ik(s.name);
     else if (s.kind === 'physics') this.physics(s.name);
+    else if (s.kind === 'slider') this.sliderC(s.name);
     else if (s.kind === 'transform') this.transformC(s.name);
     else if (s.kind === 'path') this.pathC(s.name);
     this.lastKey = JSON.stringify(s);
@@ -585,7 +587,7 @@ export class PropsPanel {
 
   // ---------- constraints ----------
   /** "In skin" checkbox for a constraint, like Spine's: it then runs only while that skin is active. */
-  private skinCon(kind: 'ik' | 'transform' | 'path' | 'physics', name: string) {
+  private skinCon(kind: 'ik' | 'transform' | 'path' | 'physics' | 'slider', name: string) {
     const ed = this.ed, doc = ed.doc;
     if (ed.mode === 'animate') return null;
     const inSkin = !!ed.skin && (((findSkin(doc, ed.skin) as any)?.[kind] as string[] | undefined) ?? []).includes(name);
@@ -633,6 +635,59 @@ export class PropsPanel {
       f('섞기', 'mix', 1, { min: 0, max: 1 }),
       this.skinCon('physics', name),
       h('div', { class: 'info' }, '편집기 미리보기는 간단한 용수철이라 실제 스파인 4.2 런타임과 조금 달라 보일 수 있어요.')));
+  }
+
+  private sliderC(name: string) {
+    const ed = this.ed, doc = ed.doc;
+    const c = doc.slider?.find((x) => x.name === name);
+    if (!c) return;
+    const anim = ed.mode === 'animate';
+    const rt = ed.sk.slider.find((x) => x.data.name === name);
+    const anims: [string, string][] = Object.keys(doc.animations ?? {}).map((n) => [n, n]);
+    if (!anims.some(([n]) => n === c.animation)) anims.unshift([c.animation, `${c.animation} (없음)`]);
+    const dur = animationDuration(doc.animations?.[c.animation]);
+    const key = (f: 'time' | 'mix', v: number) => ed.edit('슬라이더 키', () => {
+      const a = ed.current!; const k = (((a.slider ??= {})[name] ??= {})[f] ??= []);
+      setKey(k, f === 'mix' ? 'slidermix' : 'slidertime', ed.time, { value: v });
+    });
+    const set = (f: string, v: unknown, def?: unknown) => ed.edit('슬라이더', () => { if (v === def || v === undefined || v === false) delete (c as any)[f]; else (c as any)[f] = v; });
+    const now = rt ? rt.currentTime() : c.time ?? 0;
+    this.body.append(this.section('슬라이더 (4.3)',
+      h('div', { class: 'info' }, '다른 애니메이션의 한 순간을 보여 줘요. 표정, 몸 돌리기, 주먹 쥐기처럼 값 하나로 여러 뼈를 한꺼번에 움직일 때 써요.'),
+      anim ? null : selectField('틀 애니메이션', c.animation, anims, (v) => set('animation', v)),
+      h('div', { class: 'info' }, `"${c.animation}" 길이 ${dur.toFixed(2)}초, 지금 ${now.toFixed(2)}초를 보여 줘요.`),
+      c.bone ? null : numField(anim ? '시간 (키)' : '시간 (초)', anim ? rt?.time ?? 0 : c.time ?? 0, (v) => anim ? key('time', v) : set('time', v, 0), { step: 0.01, min: 0, digits: 2 }),
+      numField(anim ? '섞기 (키)' : '섞기', anim ? rt?.mix ?? 1 : c.mix ?? 1, (v) => anim ? key('mix', v) : set('mix', v, 1), { step: 0.01, min: 0, max: 1, digits: 2 }),
+      anim ? null : checkField('되풀이 (끝을 넘으면 처음부터)', !!c.loop, (v) => set('loop', v)),
+      anim ? null : checkField('더하기 (지금 자세에 얹기)', !!c.additive, (v) => set('additive', v)),
+      this.skinCon('slider', name),
+      anim && !c.bone ? h('div', { class: 'info' }, '시간에 키를 넣으면, 이 애니메이션이 재생되는 동안 슬라이더 애니메이션이 그 시간대로 따라가요.') : null));
+    if (anim) return;
+    const PROPS: [string, string][] = [['rotate', '회전'], ['x', '위치 X'], ['y', '위치 Y'], ['scaleX', '크기 X'], ['scaleY', '크기 Y'], ['shearY', '기울기 Y']];
+    const bones: [string, string][] = [['', '없음 (시간 값이나 키로)'], ...doc.bones.map((b): [string, string] => [b.name, b.name])];
+    const fit = () => {
+      const b = c.bone ? ed.sk.boneByName.get(c.bone) : null;
+      if (!b) return;
+      const v = boneProperty(ed.sk, b, c.property ?? 'rotate', !!c.local), d = v - (c.from ?? 0);
+      if (Math.abs(d) < 1e-6) { toast('뼈를 시작 값에서 조금 움직인 다음 누르세요. 지금 값이 시작 값과 같아요.'); return; }
+      set('scale', Math.round(((dur - (c.to ?? 0)) / d) * 1e6) / 1e6, 1);
+      toast('지금 뼈 값에서 애니메이션 끝에 닿게 맞췄어요.');
+    };
+    this.body.append(this.section('뼈로 움직이기',
+      selectField('뼈', c.bone ?? '', bones, (v) => ed.edit('슬라이더 뼈', () => {
+        if (v) { c.bone = v; c.property ??= 'rotate'; c.local ??= true; if (c.scale === undefined) c.scale = Math.round((Math.max(dur, 1 / 30) / 90) * 1e6) / 1e6; delete c.time; }
+        else for (const k of ['bone', 'property', 'from', 'to', 'scale', 'max', 'local']) delete (c as any)[k];
+      })),
+      c.bone ? selectField('뼈의 값', c.property ?? 'rotate', PROPS, (v) => set('property', v)) : null,
+      c.bone ? checkField('부모 기준 값 (로컬)', !!c.local, (v) => set('local', v)) : null,
+      c.bone ? h('div', { class: 'pair' },
+        numField('시작 값', c.from ?? 0, (v) => set('from', v, 0)),
+        numField('시작 초', c.to ?? 0, (v) => set('to', v, 0), { step: 0.01, digits: 2 })) : null,
+      c.bone ? numField('값 1당 초', c.scale ?? 1, (v) => set('scale', v, 1), { step: 0.001, digits: 4 }) : null,
+      c.bone ? button('지금 뼈 값을 애니메이션 끝으로', fit, { title: '뼈를 끝 자세까지 돌리거나 옮긴 다음 누르면, 그 값에서 애니메이션이 끝나게 맞춰요' }) : null,
+      h('div', { class: 'info' }, c.bone
+        ? '뼈 값이 시작 값이면 시작 초를 보여 주고, 값이 1 늘 때마다 "값 1당 초"만큼 앞으로 가요. 포즈 도구로 뼈를 움직여 보세요.'
+        : '뼈를 고르면 그 뼈를 돌리거나 옮기는 것만으로 애니메이션을 앞뒤로 움직여요.')));
   }
 
   private transformC(name: string) {

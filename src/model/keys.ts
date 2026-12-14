@@ -26,6 +26,7 @@ export function channels(name: string): { get: Getter[]; percent?: boolean; curv
     case 'deform': return { get: [], percent: true, curve: true };
     case 'inertia': case 'strength': case 'damping': case 'mass': case 'wind': case 'gravity': case 'mix':
       return { get: [num('value', 0)], curve: true };
+    case 'slidertime': case 'slidermix': return { get: [num('value', 1)], curve: true };
     default: return { get: [], curve: false };
   }
 }
@@ -143,7 +144,7 @@ export const PRESETS: Record<string, Norm> = {
 const round = (v: number) => Math.round(v * 1e6) / 1e6;
 
 /** Every timeline in an animation, with a path to reach it. */
-export interface TimelineRef { group: 'bones' | 'slots' | 'ik' | 'transform' | 'path' | 'physics' | 'deform' | 'drawOrder' | 'events'; owner: string; name: string; keys: Key[]; skin?: string; att?: string }
+export interface TimelineRef { group: 'bones' | 'slots' | 'ik' | 'transform' | 'path' | 'physics' | 'slider' | 'deform' | 'drawOrder' | 'events'; owner: string; name: string; keys: Key[]; skin?: string; att?: string }
 
 export function timelines(anim: AnimationData): TimelineRef[] {
   const out: TimelineRef[] = [];
@@ -153,6 +154,7 @@ export function timelines(anim: AnimationData): TimelineRef[] {
   for (const [owner, keys] of Object.entries((anim.transform ?? {}) as Record<string, Key[]>)) if (keys.length) out.push({ group: 'transform', owner, name: 'transform', keys });
   for (const [owner, tls] of Object.entries((anim.path ?? {}) as Record<string, Record<string, Key[]>>)) for (const [name, keys] of Object.entries(tls)) if (keys?.length) out.push({ group: 'path', owner, name: name === 'mix' ? 'pathmix' : name, keys });
   for (const [owner, tls] of Object.entries(anim.physics ?? {})) for (const [name, keys] of Object.entries(tls)) if (keys?.length) out.push({ group: 'physics', owner, name, keys });
+  for (const [owner, tls] of Object.entries(anim.slider ?? {})) for (const [name, keys] of Object.entries(tls)) if (keys?.length) out.push({ group: 'slider', owner, name: name === 'mix' ? 'slidermix' : 'slidertime', keys });
   for (const [skin, slots] of Object.entries(anim.attachments ?? {})) for (const [owner, atts] of Object.entries(slots)) for (const [att, tls] of Object.entries(atts)) if (tls.deform?.length) out.push({ group: 'deform', owner, name: 'deform', keys: tls.deform, skin, att });
     for (const [skin, slots] of Object.entries(anim.attachments ?? {})) for (const [owner, atts] of Object.entries(slots)) for (const [att, tls] of Object.entries(atts)) if (tls.sequence?.length) out.push({ group: 'deform', owner, name: 'sequence', keys: tls.sequence, skin, att });
   if (anim.drawOrder?.length) out.push({ group: 'drawOrder', owner: '', name: 'drawOrder', keys: anim.drawOrder as Key[] });
@@ -167,7 +169,7 @@ export function steppedAnimation(a: AnimationData): AnimationData {
     if (Array.isArray(o)) { for (const k of o) if (k && typeof k === 'object' && !Array.isArray(k)) k.curve = 'stepped'; return; }
     if (o && typeof o === 'object') for (const v of Object.values(o)) walk(v);
   };
-  for (const g of ['bones', 'slots', 'ik', 'transform', 'path', 'physics', 'attachments'] as const) walk((copy as any)[g]);
+  for (const g of ['bones', 'slots', 'ik', 'transform', 'path', 'physics', 'slider', 'attachments'] as const) walk((copy as any)[g]);
   return copy;
 }
 
@@ -181,7 +183,7 @@ export function prune(anim: AnimationData) {
       else if (v && typeof v === 'object') { clean(v); if (!Object.keys(v).length) delete o[k]; }
     }
   };
-  for (const g of ['bones', 'slots', 'ik', 'transform', 'path', 'physics', 'attachments'] as const) { clean(anim[g] as any); if (anim[g] && !Object.keys(anim[g] as object).length) delete anim[g]; }
+  for (const g of ['bones', 'slots', 'ik', 'transform', 'path', 'physics', 'slider', 'attachments'] as const) { clean(anim[g] as any); if (anim[g] && !Object.keys(anim[g] as object).length) delete anim[g]; }
   if (anim.drawOrder && !anim.drawOrder.length) delete anim.drawOrder;
   if (anim.events && !anim.events.length) delete anim.events;
 }

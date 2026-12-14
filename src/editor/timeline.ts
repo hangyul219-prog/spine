@@ -7,10 +7,11 @@ import { cleanUpAnimation, curveAt, deleteKeys, EPS, moveKeys, PRESETS, reverseK
 import type { Editor } from './state';
 import { button, checkField, clear, colorField, dialog, h, numField, toast } from './ui';
 import { ask } from './props';
+import { deleteAnimation, renameAnimation } from '../model/ops';
 
 const NAMES: Record<string, string> = {
   rotate: '회전', translate: '이동', translatex: '이동 X', translatey: '이동 Y', scale: '크기', scalex: '크기 X', scaley: '크기 Y', shear: '기울기', shearx: '기울기 X', sheary: '기울기 Y',
-  attachment: '이미지', rgba: '색', rgb: '색', alpha: '투명도', rgba2: '색(두 색)', rgb2: '색(두 색)', ik: 'IK', transform: '변환 섞기', position: '위치', spacing: '간격', pathmix: '섞기', deform: '변형', drawOrder: '그리는 순서', events: '이벤트', inherit: '물려받기', sequence: '시퀀스',
+  attachment: '이미지', rgba: '색', rgb: '색', alpha: '투명도', rgba2: '색(두 색)', rgb2: '색(두 색)', ik: 'IK', transform: '변환 섞기', position: '위치', spacing: '간격', pathmix: '섞기', deform: '변형', drawOrder: '그리는 순서', events: '이벤트', inherit: '물려받기', sequence: '시퀀스', slidertime: '슬라이더 시간', slidermix: '슬라이더 섞기',
 };
 const ROW = 20, LABEL = 190, RULER = 22;
 
@@ -168,17 +169,15 @@ export class TimelinePanel {
     const ed = this.ed, a = ed.anim!;
     const n = await ask('애니메이션 이름 바꾸기', a);
     if (!n || n === a || ed.doc.animations?.[n]) return;
-    ed.edit('애니메이션 이름', () => {
-      const out: any = {};
-      for (const [k, v] of Object.entries(ed.doc.animations!)) out[k === a ? n : k] = v;
-      ed.doc.animations = out;
-    });
+    ed.edit('애니메이션 이름', () => { renameAnimation(ed.doc, a, n); });
     ed.anim = n; ed.emit('anim');
   }
   private async deleteAnim() {
     const ed = this.ed, a = ed.anim!;
-    await dialog('애니메이션 삭제', h('div', {}, `"${a}"${josa(a, '을', '를')} 지울까요? Ctrl+Z로 되돌릴 수 있어요.`), [['삭제', () => {
-      ed.edit('애니메이션 삭제', () => { delete ed.doc.animations![a]; });
+    const users = (ed.doc.slider ?? []).filter((c) => c.animation === a).map((c) => c.name);
+    const also = users.length ? ` 이 애니메이션을 트는 슬라이더 ${users.join(', ')}도 같이 지워져요.` : '';
+    await dialog('애니메이션 삭제', h('div', {}, `"${a}"${josa(a, '을', '를')} 지울까요?${also} Ctrl+Z로 되돌릴 수 있어요.`), [['삭제', () => {
+      ed.edit('애니메이션 삭제', () => { deleteAnimation(ed.doc, a); });
       ed.anim = Object.keys(ed.doc.animations ?? {})[0] ?? null; ed.emit('anim');
     }], ['취소', () => {}]]);
   }
@@ -197,7 +196,7 @@ export class TimelinePanel {
       const key = t.group + ':' + o;
       (byOwner.get(key) ?? byOwner.set(key, []).get(key)!).push(t);
     }
-    const icon: Record<string, string> = { bones: '🦴', slots: '▭', ik: '⤳', transform: '⇄', path: '∿', physics: '〰', deform: '◈', drawOrder: '☰', events: '⚑' };
+    const icon: Record<string, string> = { bones: '🦴', slots: '▭', ik: '⤳', transform: '⇄', path: '∿', physics: '〰', slider: '⊶', deform: '◈', drawOrder: '☰', events: '⚑' };
     // Selected thing first.
     const sl = ed.sel as any;
     const selOwner: string = !sl ? '' : sl.kind === 'attachment' ? sl.slot : sl.name ?? '';
@@ -578,6 +577,7 @@ export class TimelinePanel {
         else if (group === 'transform') list = (a.transform ??= {})[owner] ??= [];
         else if (group === 'path') list = ((a.path ??= {})[owner] ??= {})[name === 'pathmix' ? 'mix' : name] ??= [];
         else if (group === 'physics') list = ((a.physics ??= {})[owner] ??= {})[name] ??= [];
+        else if (group === 'slider') list = ((a.slider ??= {})[owner] ??= {})[name === 'slidermix' ? 'mix' : 'time'] ??= [];
         else if (group === 'deform') { const h = ((((a.attachments ??= {})[skin] ??= {})[owner] ??= {})[att] ??= {}); list = name === 'sequence' ? (h.sequence ??= []) : (h.deform ??= []); }
         else if (group === 'drawOrder') list = (a.drawOrder ??= []) as Key[];
         else list = (a.events ??= []) as unknown as Key[];

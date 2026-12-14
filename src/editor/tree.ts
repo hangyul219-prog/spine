@@ -5,8 +5,10 @@ import { addPathConstraint, addTransform, pathSlots } from '../model/shapes';
 import { deleteAttachment, deleteBone, deleteConstraint, deleteSlot, descendants, reparentBone, uniqueBone, uniqueConstraint } from '../model/ops';
 import type { Editor, Sel } from './state';
 import { button, clear, h, toast } from './ui';
+import { animationDuration } from '../pose/skeleton';
+import { josa } from '../model/korean';
 
-const ICON: Record<string, string> = { transform: '⇄', skeleton: '◆', bone: '🦴', slot: '▭', region: '🖼', mesh: '◈', point: '•', boundingbox: '⬚', ik: '⤳', physics: '〰', clipping: '✂', path: '∿' };
+const ICON: Record<string, string> = { transform: '⇄', skeleton: '◆', bone: '🦴', slot: '▭', region: '🖼', mesh: '◈', point: '•', boundingbox: '⬚', ik: '⤳', physics: '〰', slider: '⊶', clipping: '✂', path: '∿' };
 
 export class TreePanel {
   el = h('div', { class: 'panel tree' });
@@ -126,7 +128,8 @@ export class TreePanel {
     if (doc.bones[0]) visit(doc.bones[0].name, 0);
 
     const cons = [...(doc.ik ?? []).map((c) => ['ik', c.name] as const), ...(doc.transform ?? []).map((c) => ['transform', c.name as string] as const),
-      ...(doc.path ?? []).map((c) => ['path', c.name as string] as const), ...(doc.physics ?? []).map((c) => ['physics', c.name] as const)];
+      ...(doc.path ?? []).map((c) => ['path', c.name as string] as const), ...(doc.physics ?? []).map((c) => ['physics', c.name] as const),
+      ...(doc.slider ?? []).map((c) => ['slider', c.name] as const)];
     if (cons.length) {
       this.body.append(h('div', { class: 'tree-sep' }, '제약'));
       for (const [k, n] of cons) if (match(n)) this.body.append(this.row(0, ICON[k], n, { kind: k, name: n } as Sel));
@@ -229,6 +232,27 @@ export class TreePanel {
     ed.edit('물리 추가', () => { (ed.doc.physics ??= []).push({ name, order: (ed.doc.ik?.length ?? 0) + (ed.doc.physics?.length ?? 0), bone, rotate: 1, inertia: 0.5, strength: 120, damping: 0.85, mass: 1, gravity: 0 } as any); });
     ed.select({ kind: 'physics', name });
     toast('물리는 애니메이션 모드에서 재생할 때 흔들려요. 4.2보다 낮은 버전으로 내보내면 빠져요.');
+  }
+
+  /** A 4.3 slider: plays an animation at a time set by a key, or by the selected bone's rotation. */
+  addSlider() {
+    const ed = this.ed;
+    const anims = Object.keys(ed.doc.animations ?? {});
+    if (!anims.length) { toast('슬라이더는 다른 애니메이션을 틀어 줘요. 먼저 틀 애니메이션(예: 표정, 몸 돌리기)을 만드세요.'); return; }
+    const animation = ed.anim && anims.includes(ed.anim) ? ed.anim : anims[0];
+    const bone = ed.sel?.kind === 'bone' && ed.sel.name !== ed.doc.bones[0].name ? ed.sel.name : null;
+    const name = uniqueConstraint(ed.doc, (bone ?? animation) + '-슬라이더');
+    const all = [...(ed.doc.ik ?? []), ...(ed.doc.transform ?? []), ...(ed.doc.path ?? []), ...(ed.doc.physics ?? []), ...(ed.doc.slider ?? [])] as { order?: number }[];
+    const order = all.reduce((m, c) => Math.max(m, Number(c.order ?? 0) + 1), 0);
+    ed.edit('슬라이더 추가', () => {
+      const dur = Math.max(animationDuration(ed.doc.animations![animation]), 1 / 30);
+      const c: any = { name, order, animation };
+      // A bone's local rotation from 0 to 90 degrees runs the whole animation.
+      if (bone) Object.assign(c, { bone, property: 'rotate', local: true, scale: Math.round((dur / 90) * 1e6) / 1e6 });
+      (ed.doc.slider ??= []).push(c);
+    });
+    ed.select({ kind: 'slider', name });
+    toast(bone ? `"${bone}" 뼈를 0도에서 90도로 돌리면 "${animation}"${josa(animation, '이', '가')} 처음부터 끝까지 재생돼요. 4.3으로 내보낼 때 들어가요.` : `시간 값이나 키로 "${animation}"의 어느 순간을 보여 줄지 정해요. 4.3으로 내보낼 때 들어가요.`, 5000);
   }
 
   deleteSel() {

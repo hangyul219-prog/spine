@@ -70,6 +70,7 @@ function renderToolbar() {
       ['새 뼈', () => tree.addBone()],
       ['IK 만들기 (Shift로 뼈 고른 뒤)', () => tree.addIk()],
       ['물리(흔들림) 추가', () => tree.addPhysics()],
+      ['슬라이더 추가 (4.3, 고른 뼈로 애니메이션 움직이기)', () => tree.addSlider()],
       null,
       ['사람 뼈대 틀 넣기…', () => humanRigDialog(ed)],
       ['그림에 사람 뼈대 맞추기…', () => fitArtDialog(ed)],

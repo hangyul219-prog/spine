@@ -17,6 +17,7 @@ export type Sel =
   | { kind: 'transform'; name: string }
   | { kind: 'path'; name: string }
   | { kind: 'physics'; name: string }
+  | { kind: 'slider'; name: string }
   | { kind: 'skeleton' }
   | null;
 
@@ -267,6 +268,7 @@ export class Editor {
     if (s?.kind === 'slot' && !this.doc.slots?.some((b) => b.name === s.name)) this.sel = null;
     if (s?.kind === 'ik' && !this.doc.ik?.some((b) => b.name === s.name)) this.sel = null;
     if (s?.kind === 'physics' && !this.doc.physics?.some((b) => b.name === s.name)) this.sel = null;
+    if (s?.kind === 'slider' && !this.doc.slider?.some((b) => b.name === s.name)) this.sel = null;
     if (s?.kind === 'transform' && !this.doc.transform?.some((b) => b.name === s.name)) this.sel = null;
     if (s?.kind === 'path' && !this.doc.path?.some((b) => b.name === s.name)) this.sel = null;
     if (this.anim && !this.doc.animations?.[this.anim]) this.anim = Object.keys(this.doc.animations ?? {})[0] ?? null;

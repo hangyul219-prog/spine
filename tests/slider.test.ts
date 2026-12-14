@@ -140,3 +140,23 @@ describe.skipIf(!CORE)('4.3 slider against the official runtime', () => {
     check(new spine.SkeletonBinary(loader).readSkeletonData(bytes));
   });
 });
+
+describe('slider editing', () => {
+  it('follows animation renames, goes with its animation, and keeps working when its bone goes', async () => {
+    const { renameAnimation, deleteAnimation, deleteBone, renameBone } = await import('../src/model/ops');
+    const doc: any = importJson(src43({ bone: 'knob', property: 'x', scale: 0.005 })).doc;
+    doc.skins = [{ name: 'default', attachments: {} }, { name: 'x', slider: ['wave-slider'], attachments: {} }];
+    expect(renameAnimation(doc, 'wave', 'wave2')).toBe(true);
+    expect(doc.slider[0].animation).toBe('wave2');
+    expect(Object.keys(doc.animations)).toEqual(['wave2', 'drive']);
+    renameBone(doc, 'knob', 'dial');
+    expect(doc.slider[0].bone).toBe('dial');
+    deleteBone(doc, 'dial');
+    expect(doc.slider[0].bone).toBeUndefined();
+    expect(doc.slider[0].property).toBeUndefined();
+    expect(deleteAnimation(doc, 'wave2')).toEqual(['wave-slider']);
+    expect(doc.slider).toBeUndefined();
+    expect(doc.animations.drive.slider).toBeUndefined();
+    expect(doc.skins[1].slider).toBeUndefined();
+  });
+});

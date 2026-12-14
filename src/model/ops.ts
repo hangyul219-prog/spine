@@ -5,7 +5,7 @@ import { defaultSkin, isMesh, isRegion, isWeighted, uniqueName, type BoneData, t
 import { readWeights, writeWeights } from './mesh';
 import { offsetsFromDrawOrder, drawOrderFromOffsets, type Skeleton } from '../pose/skeleton';
 
-const constraintLists = (doc: SpineDoc) => [doc.ik ?? [], (doc.transform ?? []) as any[], (doc.path ?? []) as any[], doc.physics ?? []] as any[][];
+const constraintLists = (doc: SpineDoc) => [doc.ik ?? [], (doc.transform ?? []) as any[], (doc.path ?? []) as any[], doc.physics ?? [], doc.slider ?? []] as any[][];
 
 export function boneTaken(doc: SpineDoc, n: string) { return doc.bones.some((b) => b.name === n); }
 export function slotTaken(doc: SpineDoc, n: string) { return (doc.slots ?? []).some((b) => b.name === n); }
@@ -102,6 +102,8 @@ export function deleteBone(doc: SpineDoc, name: string) {
     for (const c of [...list]) if (c.bones?.some((n: string) => gone.has(n)) || gone.has(c.target)) deleteConstraint(doc, c.name);
   }
   for (const c of [...(doc.physics ?? [])]) if (gone.has(c.bone)) deleteConstraint(doc, c.name);
+  // A slider whose bone goes keeps working from its own time.
+  for (const c of doc.slider ?? []) if (c.bone && gone.has(c.bone)) for (const k of ['bone', 'property', 'from', 'to', 'scale', 'max', 'local']) delete c[k];
   for (const s of doc.skins ?? []) if (Array.isArray(s.bones)) s.bones = (s.bones as string[]).filter((n) => !gone.has(n));
   for (const a of Object.values(doc.animations ?? {})) for (const n of gone) delete a.bones?.[n];
   remapWeights(doc, old);
@@ -124,15 +126,20 @@ export function deleteSlot(doc: SpineDoc, name: string) {
 }
 
 export function deleteConstraint(doc: SpineDoc, name: string) {
-  for (const key of ['ik', 'transform', 'path', 'physics'] as const) {
+  for (const key of ['ik', 'transform', 'path', 'physics', 'slider'] as const) {
     const list = doc[key] as any[] | undefined;
     if (!list) continue;
     const i = list.findIndex((c) => c.name === name);
     if (i >= 0) list.splice(i, 1);
     if (!list.length) delete doc[key];
   }
+  for (const s of doc.skins ?? []) for (const key of ['ik', 'transform', 'path', 'physics', 'slider']) {
+    const l = (s as any)[key] as string[] | undefined;
+    if (l?.includes(name)) { const r = l.filter((n) => n !== name); if (r.length) (s as any)[key] = r; else delete (s as any)[key]; }
+  }
   for (const a of Object.values(doc.animations ?? {})) {
-    delete a.ik?.[name]; delete a.physics?.[name];
+    delete a.ik?.[name]; delete a.physics?.[name]; delete a.slider?.[name];
+    if (a.slider && !Object.keys(a.slider).length) delete a.slider;
     delete (a as any).transform?.[name]; delete (a as any).path?.[name];
   }
 }
@@ -288,7 +295,7 @@ export function setSkinBone(doc: SpineDoc, bone: string, skin: string, on: boole
 }
 
 /** Puts a constraint in or out of a skin's list; a constraint in any skin runs only while such a skin is active. */
-export function setSkinConstraint(doc: SpineDoc, kind: 'ik' | 'transform' | 'path' | 'physics', name: string, skin: string, on: boolean) {
+export function setSkinConstraint(doc: SpineDoc, kind: 'ik' | 'transform' | 'path' | 'physics' | 'slider', name: string, skin: string, on: boolean) {
   const list0 = (doc as any)[kind] as { name: string; skin?: boolean }[] | undefined;
   const d = list0?.find((c) => c.name === name);
   const s = (doc.skins ?? []).find((k) => k.name === skin) as any;
@@ -298,4 +305,22 @@ export function setSkinConstraint(doc: SpineDoc, kind: 'ik' | 'transform' | 'pat
   if (list.length) s[kind] = list; else delete s[kind];
   const anywhere = (doc.skins ?? []).some((k: any) => ((k[kind] as string[] | undefined) ?? []).includes(name));
   if (anywhere) d.skin = true; else delete d.skin;
+}
+
+/** Renames an animation, keeping its place in the list and the sliders that play it. */
+export function renameAnimation(doc: SpineDoc, from: string, to: string) {
+  if (!to || from === to || doc.animations?.[to] || !doc.animations?.[from]) return false;
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(doc.animations)) out[k === from ? to : k] = v;
+  doc.animations = out;
+  for (const c of doc.slider ?? []) if (c.animation === from) c.animation = to;
+  return true;
+}
+
+/** Deletes an animation and the sliders that played it. Returns those sliders' names. */
+export function deleteAnimation(doc: SpineDoc, name: string): string[] {
+  delete doc.animations?.[name];
+  const gone = (doc.slider ?? []).filter((c) => c.animation === name).map((c) => c.name);
+  for (const n of gone) deleteConstraint(doc, n);
+  return gone;
 }
