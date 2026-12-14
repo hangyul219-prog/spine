@@ -1,5 +1,6 @@
 // Timeline: animation list, playback, dopesheet (select / move / delete keys) and the curve editor.
 
+import { mirrorClipboard } from '../model/mirrorpaste';
 import { josa } from '../model/korean';
 import { GraphView } from './graph';
 import { uniqueName, type Key } from '../model/doc';
@@ -81,6 +82,7 @@ export class TimelinePanel {
       button('키 삭제', () => this.deleteSelected(), { disabled: !ed.selKeys.size, title: 'Delete' }),
       button('키 복사', () => this.copyKeys(), { disabled: !ed.selKeys.size, title: 'Ctrl+C' }),
       button('붙여넣기', () => this.pasteKeys(), { disabled: !clipboard.length, title: 'Ctrl+V (지금 시간에)' }),
+      button('반대쪽에', () => this.pasteKeys(true), { disabled: !clipboard.length, title: 'Ctrl+Shift+V: 앞다리 키는 뒷다리에, 왼팔 키는 오른팔에 붙여요. 걷기 반 박자 뒤 자세를 만들 때 써요.' }),
       button('간격', () => this.askScale(), { disabled: ed.selKeys.size < 2, title: '고른 키들 사이 시간을 늘리거나 줄여요 (맨 앞 키는 그대로)' }),
       button('시간차', () => this.askStagger(), { disabled: ed.selKeys.size < 2, title: '고른 키를 뼈마다 조금씩 늦춰요. 꼬리, 머리카락, 망토가 뿌리부터 끝까지 따라오게 할 때 써요' }),
       button('뒤집기', () => this.reverseSelected(), { disabled: ed.selKeys.size < 2, title: '고른 키들을 거꾸로 재생되게 뒤집어요' }),
@@ -559,13 +561,20 @@ export class TimelinePanel {
     this.renderBar();
   }
 
-  pasteKeys() {
+  pasteKeys(otherSide = false) {
     const ed = this.ed;
     if (!clipboard.length) return;
     if (ed.mode !== 'animate') ed.setMode('animate');
     const a = ed.current!;
-    ed.edit('키 붙여넣기', () => {
-      for (const c of clipboard) {
+    let list0 = clipboard;
+    if (otherSide) {
+      const m = mirrorClipboard(ed.doc, clipboard);
+      if (!m.swapped && !m.front) { toast('복사한 키에 반대쪽 짝(앞·뒤, 왼·오른, L·R)이 있는 뼈가 없어요. 그냥 붙였어요.'); }
+      else toast(m.front ? `정면 캐릭터라 좌우를 거울처럼 바꿔 붙였어요 (짝 바꾼 키 ${m.swapped}개).` : `짝이 있는 뼈끼리 바꿔 붙였어요 (키 ${m.swapped}개). 가운데 뼈는 그대로예요.`);
+      list0 = m.keys;
+    }
+    ed.edit(otherSide ? '반대쪽에 붙여넣기' : '키 붙여넣기', () => {
+      for (const c of list0) {
         const [group, owner, name, skin, att] = c.path.split('|');
         const t = round4(ed.time + c.dt);
         const key = { ...c.key, time: t || undefined };
