@@ -377,20 +377,27 @@ function to43(d: any) {
 export function exportJson(doc: SpineDoc, target: ExportVersion, opts: ExportOptions = {}): { json: any; warnings: string[] } {
   const tv = parseVersion(target)!;
   const warn = new Set<string>();
-  if (target !== '4.2' && target !== '4.3' && opts.bake !== false) {
-    const res = bakeConstraints(doc, { physics: true, transform: lt(tv, 3, 0), path: lt(tv, 3, 4), fps: opts.bakeFps, shear: !lt(tv, 3, 0) });
-    const label: Record<string, string> = { physics: '물리', transform: 'transform', path: 'path' };
-    for (const kind of ['physics', 'transform', 'path']) {
+  let slidersBaked = !!opts.slidersBaked;
+  if (target !== '4.3' && opts.bake !== false) {
+    const older = target !== '4.2';
+    const res = bakeConstraints(doc, { physics: older, transform: older && lt(tv, 3, 0), path: older && lt(tv, 3, 4), slider: true, fps: opts.bakeFps, shear: !lt(tv, 3, 0) });
+    const label: Record<string, string> = { physics: '물리 제약', transform: 'transform 제약', path: 'path 제약', slider: '슬라이더' };
+    for (const kind of ['physics', 'transform', 'path', 'slider']) {
       const list = res.baked.filter((b) => b.kind === kind);
-      if (list.length) warn.add(`${label[kind]} 제약 ${list.length}개는 ${target}에 없어서, 움직임을 뼈 키로 구워 넣었어요.`);
+      if (list.length) warn.add(`${label[kind]} ${list.length}개는 ${target}에 없어서, 움직임을 키로 구워 넣었어요.`);
     }
+    if (res.baked.some((b) => b.kind === 'slider')) {
+      slidersBaked = true;
+      warn.add('구운 슬라이더 움직임은 애니메이션을 재생할 때 보여요. 애니메이션 없이 셋업 자세만 쓰는 곳에서는 안 보여요.');
+    }
+    res.lost?.forEach((l) => warn.add(l));
     doc = res.doc;
   }
   const d: any = clone(doc);
   d.skeleton.spine = FULL[target];
   if (target !== '4.3') {
     // Sliders arrived in 4.3. Their motion is baked into keys above for older versions; the constraint itself goes.
-    if (d.slider?.length && !opts.slidersBaked) warn.add(`슬라이더 ${d.slider.length}개는 ${target}에 없어서 뺐어요.`);
+    if (d.slider?.length && !slidersBaked) warn.add(`슬라이더 ${d.slider.length}개는 ${target}에 없어서 뺐어요.`);
     delete d.slider;
     for (const skin of d.skins ?? []) delete skin.slider;
     for (const a of Object.values(d.animations ?? {}) as any[]) delete a.slider;

@@ -132,7 +132,7 @@ export async function exportDialog(ed: Editor) {
     selectField('스파인 버전', st.version, EXPORT_VERSIONS.map((v) => [v, v === '4.3' ? '4.3 (최신 베타)' : v === '4.2' ? '4.2 (물리 포함)' : v === '2.1' ? '2.1 (다키스트 던전 등 옛 게임)' : v]), (v) => { st.version = v as ExportVersion; renderFmt(); }),
     fmtRow,
     checkField('JSON 보기 좋게 줄바꿈', st.pretty, (v) => { st.pretty = v; }),
-    checkField('물리·제약을 키로 구워 움직임 남기기 (낮은 버전)', st.bake, (v) => { st.bake = v; }),
+    checkField('물리·제약·슬라이더를 키로 구워 움직임 남기기 (낮은 버전)', st.bake, (v) => { st.bake = v; }),
     checkField('아틀라스(.atlas + .png)도 만들기', st.atlas, (v) => { st.atlas = v; }),
     h('div', { class: 'pair' },
       selectField('아틀라스 최대 크기', String(st.max), [['1024', '1024'], ['2048', '2048'], ['4096', '4096'], ['8192', '8192']], (v) => { st.max = +v; }),

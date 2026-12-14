@@ -76,6 +76,34 @@ describe('4.3 slider', () => {
     expect(old.json.slider).toBeUndefined();
     expect(old.json.animations.drive.slider).toBeUndefined();
     expect(old.warnings.join()).toContain('슬라이더 1개');
+    // Without baking, the slider is simply dropped.
+    expect(exportJson(doc, '4.2', { bake: false }).warnings.join()).toContain('뺐어요');
+  });
+
+  it('bakes slider motion into keys for 4.2 and older, so the pose stays the same', () => {
+    // Keyed time ("drive"), a bone-driven slider moved by an animation ("turn"), and a slot colour and image.
+    const base: any = src43({ bone: 'knob', property: 'rotate', local: true, scale: 1 / 90 }, {
+      turn: { bones: { knob: { rotate: [{ value: 0 }, { time: 1, value: 90 }] } } },
+    });
+    base.slots = [{ name: 'hand', bone: 'arm', attachment: 'a' }];
+    base.skins = [{ name: 'default', attachments: { hand: { a: { width: 10, height: 10 }, b: { width: 10, height: 10 } } } }];
+    base.animations.wave.slots = { hand: { rgba: [{ color: 'ffffffff' }, { time: 1, color: 'ff000080' }], attachment: [{ name: 'a' }, { time: 0.5, name: 'b' }] } };
+    const { doc } = importJson(base);
+    for (const target of ['4.2', '3.8', '2.1'] as const) {
+      const out = exportJson(doc, target);
+      expect(out.json.slider).toBeUndefined();
+      expect(out.warnings.join()).toContain('구워');
+      expect(out.warnings.join()).not.toContain('뺐어요');
+      const back = importJson(out.json).doc as any;
+      expect(back.slider).toBeUndefined();
+      for (const t of [0, 0.25, 0.6, 1]) {
+        const a = posed(doc, 'turn', t), b = posed(back, 'turn', t);
+        expect(armRot(b)).toBeCloseTo(armRot(a), 1);
+        const ca = a.slotByName.get('hand')!, cb = b.slotByName.get('hand')!;
+        expect(cb.attachmentName).toBe(ca.attachmentName);
+        ca.color.forEach((v, i) => expect(cb.color[i]).toBeCloseTo(v, 2));
+      }
+    }
   });
 
   it('writes a keyed-time slider to binary with mix 0 and its skin', () => {
