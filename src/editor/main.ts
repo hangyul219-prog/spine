@@ -6,6 +6,7 @@ import { Viewport, isTyping } from './viewport';
 import { TreePanel } from './tree';
 import { PropsPanel } from './props';
 import { TimelinePanel } from './timeline';
+import { humanRigDialog, motionDialog } from './human';
 import { DrawOrderPanel, ImagesPanel } from './panels';
 import { PreviewPanel } from './preview';
 import { ddDialog, mediaDialog, exportDialog, importFromFiles, newProject, openDialog, saveProjectFile } from './files';
@@ -59,7 +60,7 @@ function renderToolbar() {
       null,
       ['내보내기 (스파인 2.1~4.3)…', () => exportDialog(ed), 'Ctrl+E'],
       ['다키스트 던전으로 내보내기…', () => ddDialog(ed)],
-      ['그림·영상으로 내보내기 (PNG 묶음, WebM)…', () => mediaDialog(ed)],
+      ['그림·영상으로 내보내기 (PNG, GIF, WebM)…', () => mediaDialog(ed)],
     ]),
     menu('편집', [
       ['되돌리기', () => ed.doUndo(), 'Ctrl+Z'],
@@ -68,6 +69,9 @@ function renderToolbar() {
       ['새 뼈', () => tree.addBone()],
       ['IK 만들기 (Shift로 뼈 고른 뒤)', () => tree.addIk()],
       ['물리(흔들림) 추가', () => tree.addPhysics()],
+      null,
+      ['사람 뼈대 틀 넣기…', () => humanRigDialog(ed)],
+      ['자동 동작 만들기 (대기, 걷기, 뛰기, 깜빡임)…', () => motionDialog(ed)],
       ['선택한 것 삭제', () => del(), 'Delete'],
     ]),
     menu('보기', [

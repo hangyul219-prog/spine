@@ -1,0 +1,425 @@
+// A human rig template and procedural motions for human-shaped skeletons.
+//
+// addHumanRig builds a side-view body (pelvis, spine, chest, neck, head, hair chain, two arms, two legs with IK and
+// level feet, hair physics) sized to a height. findHuman reads any skeleton's bone names and hierarchy to learn which
+// bone is which, and makeMotion writes looping idle (breathing), blink, walk and run animations for it. Legs follow a
+// real gait: the planted foot slides back at a steady ground speed, the swinging foot lifts and reaches forward, the
+// pelvis dips on each contact, arms swing against the legs with the forearms trailing. With foot IK targets the
+// targets get the keys; without them the leg rotations are solved per frame so the feet still land where they should.
+
+import type { AnimationData, BoneData, IkData, Key, PhysicsData, SpineDoc } from './doc';
+import { applyAnimation, Skeleton } from '../pose/skeleton';
+
+const RAD = Math.PI / 180;
+
+export interface Limb { side: 'front' | 'back'; upper: string; lower: string; end?: string; target?: string; ik?: string; level?: string }
+export interface HumanRoles {
+  root: string; hip?: string; spine?: string; chest?: string; neck?: string; head?: string;
+  legs: Limb[]; arms: Limb[];
+  /** Slots with an open and a closed eye picture. */
+  eyes: { slot: string; open: string; closed: string }[];
+  /** +1 when the character faces +x, -1 when it faces -x. */
+  facing: 1 | -1;
+  /** Hip-to-ankle length in the setup pose, world units. */
+  legLength: number;
+}
+
+// ---------------------------------------------------------------- template
+
+export interface RigOptions { height?: number; prefix?: string; hairBones?: number }
+
+/** Adds a side-view human skeleton (facing +x, feet on y = 0) and returns the names used. */
+export function addHumanRig(doc: SpineDoc, o: RigOptions = {}): { bones: string[]; prefix: string } {
+  const H = o.height ?? 360, u = H / 7.9;
+  let prefix = o.prefix ?? '';
+  const have = new Set(doc.bones.map((b) => b.name));
+  if (!o.prefix && ['hip', 'torso', 'head', 'front-thigh'].some((n) => have.has(n))) { let i = 2; while (have.has(`human${i}-hip`)) i++; prefix = `human${i}-`; }
+  const P = (n: string) => prefix + n;
+  const rootName = doc.bones[0]?.name ?? 'root';
+  if (!doc.bones.length) doc.bones.push({ name: 'root' });
+  const thigh = 1.95 * u, shin = 1.85 * u, ankle = 0.2 * u, hipY = ankle + thigh + shin;
+  const red = 'ff3f00ff', blue = '3fa9ffff', green = '4fd36bff';
+  const bones: BoneData[] = [
+    { name: P('hip'), parent: rootName, y: r(hipY), color: red, length: r(0.5 * u) },
+    { name: P('torso'), parent: P('hip'), rotation: 90, length: r(1.3 * u) },
+    { name: P('chest'), parent: P('torso'), x: r(1.3 * u), rotation: -2, length: r(1.2 * u) },
+    { name: P('neck'), parent: P('chest'), x: r(1.2 * u), rotation: 6, length: r(0.4 * u) },
+    { name: P('head'), parent: P('neck'), x: r(0.4 * u), rotation: -4, length: r(1.05 * u) },
+  ];
+  const hairN = o.hairBones ?? 3;
+  for (let i = 1; i <= hairN; i++) bones.push({ name: P('hair' + i), parent: i === 1 ? P('head') : P('hair' + (i - 1)), x: r(i === 1 ? 0.78 * u : 0.45 * u), y: i === 1 ? r(0.38 * u) : 0, rotation: i === 1 ? 178 : 4, length: r(0.45 * u), color: green });
+  for (const side of ['back', 'front'] as const) {
+    const s = side === 'front' ? 1 : -1;
+    bones.push(
+      { name: P(`${side}-upper-arm`), parent: P('chest'), x: r(0.95 * u), y: r(-0.08 * u * s), rotation: 182 - 4 * s, length: r(1.4 * u), color: blue },
+      { name: P(`${side}-forearm`), parent: P(`${side}-upper-arm`), x: r(1.4 * u), rotation: 12, length: r(1.25 * u), color: blue },
+      { name: P(`${side}-hand`), parent: P(`${side}-forearm`), x: r(1.25 * u), rotation: 4, length: r(0.45 * u), color: blue },
+    );
+  }
+  for (const side of ['back', 'front'] as const) {
+    const s = side === 'front' ? 1 : -1;
+    // Thigh angled a little forward, shin a little back: the knee points the way the body faces, so IK bends it right.
+    const tr = -88, sr = -4, fx = s * 0.12 * u;
+    const kx = fx + Math.cos(tr * RAD) * thigh, ky = hipY + Math.sin(tr * RAD) * thigh;
+    const ax = kx + Math.cos((tr + sr) * RAD) * shin, ay = ky + Math.sin((tr + sr) * RAD) * shin;
+    bones.push(
+      { name: P(`${side}-foot-target`), parent: rootName, x: r(ax), y: r(ay), color: red },
+      { name: P(`${side}-thigh`), parent: P('hip'), x: r(fx), rotation: tr, length: r(thigh), color: blue },
+      { name: P(`${side}-shin`), parent: P(`${side}-thigh`), x: r(thigh), rotation: sr, length: r(shin), color: blue },
+      { name: P(`${side}-foot`), parent: P(`${side}-shin`), x: r(shin), rotation: -(tr + sr), length: r(0.75 * u), color: blue },
+    );
+  }
+  doc.bones.push(...bones);
+  const order = () => Math.max(-1, ...[...(doc.ik ?? []), ...((doc.transform ?? []) as { order?: number }[]), ...((doc.path ?? []) as { order?: number }[]), ...(doc.physics ?? [])].map((c) => c.order ?? 0)) + 1;
+  for (const side of ['back', 'front']) {
+    (doc.ik ??= []).push({ name: P(`${side}-leg-ik`), order: order(), bones: [P(`${side}-thigh`), P(`${side}-shin`)], target: P(`${side}-foot-target`), bendPositive: false } as IkData);
+    (doc.transform ??= []).push({ name: P(`${side}-foot-level`), order: order(), bones: [P(`${side}-foot`)], target: P(`${side}-foot-target`), rotation: 0, mixRotate: 1, mixX: 0, mixScaleX: 0, mixShearY: 0 });
+  }
+  for (let i = 1; i <= hairN; i++) (doc.physics ??= []).push({ name: P('hair' + i), order: order(), bone: P('hair' + i), rotate: 1, inertia: 0.5 + i * 0.1, strength: 80 - i * 8, damping: 0.85, gravity: 30 } as PhysicsData);
+  return { bones: bones.map((b) => b.name), prefix };
+}
+
+// ---------------------------------------------------------------- finding the body parts
+
+const lower = (s: string) => s.toLowerCase();
+const has = (n: string, re: RegExp) => re.test(lower(n));
+const SIDE_FRONT = /(^|[-_ .])(front|fr|f|right|r|near)([-_ .]|$)|^(front|right)|(front|right)$|앞|오른/;
+const SIDE_BACK = /(^|[-_ .])(back|bk|b|left|l|far|rear)([-_ .]|$)|^(back|left|rear)|(back|left|rear)$|뒤|왼/;
+const RE = {
+  hip: /hip|pelvi|골반|엉덩/, spine: /torso|spine|body|waist|belly|abdom|허리|몸통|배/, chest: /chest|ribs|upper[-_ ]?body|가슴/,
+  neck: /neck|목/, head: /head|skull|머리/,
+  thigh: /thigh|upper[-_ ]?leg|up[-_]?leg|femur|허벅/, shin: /shin|calf|lower[-_ ]?leg|low[-_]?leg|정강|종아리/, foot: /foot|feet|ankle|발/,
+  upperArm: /upper[-_ ]?arm|up[-_]?arm|bicep|shoulder|윗팔|위팔|어깨/, forearm: /fore[-_ ]?arm|lower[-_ ]?arm|low[-_]?arm|아래팔/, hand: /hand|wrist|fist|손/,
+  target: /target|ik|ctrl|control/,
+};
+
+/** Learns which bone plays which part, from names and the hierarchy. */
+export function findHuman(doc: SpineDoc): HumanRoles {
+  const bones = doc.bones, kids = new Map<string, BoneData[]>();
+  for (const b of bones) if (b.parent) (kids.get(b.parent) ?? kids.set(b.parent, []).get(b.parent)!).push(b);
+  const named = (re: RegExp, not?: RegExp) => bones.filter((b) => has(b.name, re) && !has(b.name, RE.target) && !(not && has(b.name, not)));
+  const first = (re: RegExp, not?: RegExp) => named(re, not)[0]?.name;
+  const roles: HumanRoles = { root: bones[0]?.name ?? 'root', legs: [], arms: [], eyes: [], facing: 1, legLength: 100 };
+  roles.hip = first(RE.hip, /thigh|leg/);
+  roles.spine = first(RE.spine, /upper|chest/);
+  roles.chest = first(RE.chest, /bust|breast/);
+  roles.neck = first(RE.neck);
+  roles.head = first(RE.head, /hair|band|hat/);
+  const chain = (top: BoneData, midRe: RegExp, endRe: RegExp): Limb | null => {
+    const mid = (kids.get(top.name) ?? []).find((b) => has(b.name, midRe)) ?? (kids.get(top.name) ?? []).find((b) => !has(b.name, RE.target));
+    if (!mid) return null;
+    const end = (kids.get(mid.name) ?? []).find((b) => has(b.name, endRe)) ?? (kids.get(mid.name) ?? [])[0];
+    return { side: 'front', upper: top.name, lower: mid.name, end: end?.name };
+  };
+  const limbs = (topRe: RegExp, midRe: RegExp, endRe: RegExp, not?: RegExp) => {
+    const out: Limb[] = [];
+    for (const top of named(topRe, not)) {
+      if (out.some((l) => l.lower === top.name || l.end === top.name)) continue;
+      const c = chain(top, midRe, endRe); if (c) out.push(c);
+    }
+    return assignSides(doc, out.slice(0, 2));
+  };
+  roles.legs = limbs(RE.thigh, RE.shin, RE.foot);
+  roles.arms = limbs(RE.upperArm, RE.forearm, RE.hand, /fore|lower/);
+  for (const l of [...roles.legs, ...roles.arms]) {
+    const ik = (doc.ik ?? []).find((c) => c.bones.length === 2 && c.bones[0] === l.upper && c.bones[1] === l.lower);
+    if (ik) { l.ik = ik.name; l.target = ik.target; }
+    const lv = ((doc.transform ?? []) as { name: string; bones: string[]; target: string; mixRotate?: number }[]).find((c) => l.end && c.bones.includes(l.end) && c.target === l.target && (c.mixRotate ?? 1) > 0);
+    if (lv) l.level = lv.name;
+  }
+  // Eyes: a slot named like an eye that has a closed picture in some skin.
+  for (const s of doc.slots ?? []) {
+    if (!/eye|눈/.test(lower(s.name)) || /brow|lash|눈썹/.test(lower(s.name))) continue;
+    const names = new Set<string>();
+    for (const sk of doc.skins ?? []) for (const a of Object.keys(sk.attachments?.[s.name] ?? {})) names.add(a);
+    const closed = [...names].find((n) => /clos|blink|shut|감/.test(lower(n)));
+    const open = s.attachment ?? [...names].find((n) => n !== closed);
+    if (closed && open) roles.eyes.push({ slot: s.name, open, closed });
+  }
+  // Facing and leg length from the setup pose.
+  const sk = new Skeleton(doc); sk.setToSetup(); sk.updateWorld();
+  const leg = roles.legs[0];
+  if (leg) {
+    const top = sk.findBone(leg.upper), end = sk.findBone(leg.end ?? leg.lower), mid = sk.findBone(leg.lower);
+    const ankle: [number, number] = leg.end ? [end.worldX, end.worldY] : mid.tip();
+    roles.legLength = Math.hypot(ankle[0] - top.worldX, ankle[1] - top.worldY) || 100;
+    if (leg.end && (end.data.length ?? 0) > 0) { const tip = end.tip(); if (Math.abs(tip[0] - end.worldX) > 1e-3) roles.facing = tip[0] >= end.worldX ? 1 : -1; }
+    else { const knee = [mid.worldX, mid.worldY]; const lean = knee[0] - (top.worldX + ankle[0]) / 2; if (Math.abs(lean) > 1e-3) roles.facing = lean > 0 ? 1 : -1; }
+  } else if (roles.head) {
+    const h = sk.findBone(roles.head); const t = h.tip(); if (Math.abs(t[0] - h.worldX) > 1e-3 && Math.abs(t[1] - h.worldY) < Math.abs(t[0] - h.worldX)) roles.facing = t[0] > h.worldX ? 1 : -1;
+  }
+  return roles;
+}
+
+/** Front is the limb named front/right, else the one drawn later. */
+function assignSides(doc: SpineDoc, limbs: Limb[]): Limb[] {
+  if (!limbs.length) return limbs;
+  const named = (l: Limb) => (has(l.upper, SIDE_FRONT) && !has(l.upper, SIDE_BACK) ? 'front' : has(l.upper, SIDE_BACK) && !has(l.upper, SIDE_FRONT) ? 'back' : null);
+  const draw = (l: Limb) => { const slots = doc.slots ?? []; let best = -1; slots.forEach((s, i) => { if (s.bone === l.upper || s.bone === l.lower || s.bone === l.end) best = Math.max(best, i); }); return best; };
+  if (limbs.length === 1) { limbs[0].side = named(limbs[0]) ?? 'front'; return limbs; }
+  const [a, b] = limbs, na = named(a), nb = named(b);
+  if (na && nb && na !== nb) { a.side = na; b.side = nb; }
+  else if (na) { a.side = na; b.side = na === 'front' ? 'back' : 'front'; }
+  else if (nb) { b.side = nb; a.side = nb === 'front' ? 'back' : 'front'; }
+  else { const fa = draw(a) >= draw(b); a.side = fa ? 'front' : 'back'; b.side = fa ? 'back' : 'front'; }
+  return limbs.sort((p, q) => (p.side === 'front' ? 1 : 0) - (q.side === 'front' ? 1 : 0)).reverse();
+}
+
+// ---------------------------------------------------------------- motions
+
+export type MotionKind = 'idle' | 'blink' | 'walk' | 'run';
+export interface MotionOptions { name?: string; duration?: number; stride?: number; energy?: number }
+export const MOTION_NAMES: Record<MotionKind, string> = { idle: 'idle', blink: 'blink', walk: 'walk', run: 'run' };
+
+/** Writes (replacing) a looping animation for a human-shaped skeleton. Returns the animation name and notes on what it could not do. */
+export function makeMotion(doc: SpineDoc, kind: MotionKind, o: MotionOptions = {}): { name: string; notes: string[] } {
+  const roles = findHuman(doc), notes: string[] = [];
+  const name = o.name ?? MOTION_NAMES[kind];
+  const a: AnimationData = {};
+  const e = o.energy ?? 1;
+  if (kind === 'blink') {
+    const d = o.duration ?? 0.4;
+    if (!blink(a, roles, 0, d)) notes.push('눈 슬롯에 감은 눈 그림(이름에 closed, blink, 감은 등)이 없어서 깜빡임을 넣지 못했어요.');
+  } else if (kind === 'idle') {
+    const d = o.duration ?? 3.2;
+    idle(a, roles, d, e, notes);
+    if (!blink(a, roles, d * 0.62, d)) notes.push('감은 눈 그림이 있는 눈 슬롯이 없어 깜빡임은 빠졌어요.');
+  } else {
+    gait(doc, a, roles, kind, o, notes);
+  }
+  (doc.animations ??= {})[name] = a;
+  return { name, notes };
+}
+
+type Fn = (p: number) => number;
+/** Periodic channel sampled at n keys over one loop, joined by Catmull-Rom beziers so it stays smooth across the loop. */
+function cyc(a: AnimationData, bone: string, tl: 'rotate' | 'translate' | 'scale', d: number, n: number, fx: Fn, fy?: Fn, base?: [number, number]) {
+  const ks: Key[] = [];
+  const vals = (p: number) => (tl === 'rotate' ? [fx(p)] : [fx(p) + (base?.[0] ?? 0), fy!(p) + (base?.[1] ?? 0)]);
+  const samples = Array.from({ length: n + 1 }, (_, i) => vals(i / n));
+  for (let i = 0; i <= n; i++) {
+    const t = r(d * i / n), v = samples[i];
+    const k: Key = tl === 'rotate' ? { time: t, value: r(v[0]) } : { time: t, x: r(v[0]), y: r(v[1]) };
+    if (t === 0) delete k.time;
+    if (i < n) {
+      const dt = d / n, c: number[] = [];
+      v.forEach((_, j) => {
+        const s0 = slope(samples, i, j, n, dt), s1 = slope(samples, i + 1, j, n, dt);
+        c.push(r(t + dt / 3), r(v[j] + s0 * dt / 3), r(t + dt * 2 / 3), r(samples[i + 1][j] - s1 * dt / 3));
+      });
+      // A straight, steady stretch stays linear; anything else gets the bezier.
+      const straight = v.every((x, j) => Math.abs(c[j * 4 + 1] - (x + (samples[i + 1][j] - x) / 3)) < 1e-4 && Math.abs(c[j * 4 + 3] - (x + (2 * (samples[i + 1][j] - x)) / 3)) < 1e-4);
+      if (!straight) k.curve = c;
+    }
+    ks.push(k);
+  }
+  ((a.bones ??= {})[bone] ??= {})[tl] = ks;
+}
+function slope(s: number[][], i: number, j: number, n: number, dt: number) {
+  // samples[n] repeats samples[0]: neighbours wrap around the loop.
+  const prev = i === 0 ? s[n - 1][j] : s[i - 1][j], next = i === n ? s[1][j] : s[i + 1][j];
+  return (next - prev) / (2 * dt);
+}
+
+const wave = (amp: number, phase = 0, freq = 1): Fn => (p) => amp * Math.sin(2 * Math.PI * (p * freq + phase));
+
+function idle(a: AnimationData, R: HumanRoles, d: number, e: number, notes: string[]) {
+  const L = R.legLength, f = R.facing;
+  // Breathing: chest fills and lifts, shoulders rise a touch, the head settles against it; the pelvis sinks slightly on the out-breath.
+  if (R.chest ?? R.spine) cyc(a, (R.chest ?? R.spine)!, 'scale', d, 4, (p) => 1 + 0.022 * e * (0.5 - 0.5 * Math.cos(2 * Math.PI * p)), (p) => 1 + 0.012 * e * (0.5 - 0.5 * Math.cos(2 * Math.PI * p)));
+  else notes.push('가슴이나 몸통 뼈를 찾지 못해 숨쉬기가 약해요.');
+  if (R.spine) cyc(a, R.spine, 'rotate', d, 4, (p) => f * 1.2 * e * (0.5 - 0.5 * Math.cos(2 * Math.PI * p)));
+  if (R.head) cyc(a, R.head, 'rotate', d, 4, (p) => -f * 1.6 * e * (0.5 - 0.5 * Math.cos(2 * Math.PI * (p - 0.08))));
+  if (R.hip) cyc(a, R.hip, 'translate', d, 4, () => 0, (p) => -0.006 * L * e * (0.5 + 0.5 * Math.cos(2 * Math.PI * p)));
+  for (const arm of R.arms) {
+    const s = arm.side === 'front' ? 1 : -1;
+    cyc(a, arm.upper, 'rotate', d, 4, (p) => f * s * 1.5 * e * (0.5 - 0.5 * Math.cos(2 * Math.PI * (p - 0.05))));
+    cyc(a, arm.lower, 'rotate', d, 4, (p) => f * 2 * e * (0.5 - 0.5 * Math.cos(2 * Math.PI * (p - 0.12))));
+  }
+}
+
+function blink(a: AnimationData, R: HumanRoles, at: number, d: number): boolean {
+  if (!R.eyes.length) return false;
+  for (const eye of R.eyes) {
+    const keys: Key[] = [{ name: eye.open }, { time: r(at), name: eye.closed }, { time: r(Math.min(d, at + 0.1)), name: eye.open }];
+    ((a.slots ??= {})[eye.slot] ??= {}).attachment = keys;
+  }
+  return true;
+}
+
+/** Hermite blend between two values with the given end slopes (per unit s). */
+const herm = (s: number, p0: number, p1: number, m0: number, m1: number) => {
+  const s2 = s * s, s3 = s2 * s;
+  return (2 * s3 - 3 * s2 + 1) * p0 + (s3 - 2 * s2 + s) * m0 + (-2 * s3 + 3 * s2) * p1 + (s3 - s2) * m1;
+};
+
+function gait(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: 'walk' | 'run', o: MotionOptions, notes: string[]) {
+  const run = kind === 'run', L = R.legLength, f = R.facing, e = o.energy ?? 1;
+  const d = o.duration ?? (run ? 0.66 : 1.05);
+  const S = L * (o.stride ?? (run ? 1.1 : 0.72));
+  const beta = run ? 0.36 : 0.6; // share of the cycle each foot is on the ground
+  const lift = L * (run ? 0.32 : 0.13);
+  const N = 16;
+  // Foot path relative to its setup spot: x forward along facing, y up; q is the leg's own phase, 0 = heel contact.
+  const footX = (q: number) => {
+    q = ((q % 1) + 1) % 1;
+    if (q < beta) return S / 2 - (S * q) / beta;
+    const s = (q - beta) / (1 - beta), m = (-S * (1 - beta)) / beta;
+    return herm(s, -S / 2, S / 2, m, m);
+  };
+  const footY = (q: number) => {
+    q = ((q % 1) + 1) % 1;
+    if (q < beta) return 0;
+    const s = (q - beta) / (1 - beta);
+    // A run kicks the heel up behind early in the swing; a walk peaks nearer the middle.
+    return lift * Math.pow(Math.sin(Math.PI * Math.pow(s, run ? 0.6 : 0.85)), 1.2);
+  };
+  // Toe angle: heel strike toe-up, flat, heel peels off, toe points down leaving the ground, swings back level.
+  const footRot = (q: number) => {
+    q = ((q % 1) + 1) % 1;
+    const up = run ? 6 : 14, off = run ? -38 : -28;
+    const pts: [number, number][] = [[0, up], [0.12 * beta / 0.6, 0], [beta - 0.18 * beta / 0.6, 0], [beta, off], [beta + (1 - beta) * 0.45, off * 0.25], [1, up]];
+    for (let i = 0; i < pts.length - 1; i++) if (q <= pts[i + 1][0]) { const [t0, v0] = pts[i], [t1, v1] = pts[i + 1], s = (q - t0) / (t1 - t0 || 1); return v0 + (v1 - v0) * (0.5 - 0.5 * Math.cos(Math.PI * s)); }
+    return up;
+  };
+  const phaseOf = (l: Limb) => (l.side === 'front' ? 0 : 0.5);
+
+  // Body: pelvis dips just after each contact and rises at passing (in a run, it rises in the flight). It never rises so high
+  // that a planted foot can't be reached with a slightly bent knee: that's what keeps the feet glued to the ground.
+  const bob = L * (run ? 0.05 : 0.03), sink = L * (run ? 0.07 : 0.025);
+  const hipX = (p: number) => f * L * 0.01 * Math.sin(4 * Math.PI * p);
+  const reach = legGeometry(doc, R);
+  const hipY = (p: number) => {
+    let y = -sink - bob * Math.cos(4 * Math.PI * (p - (run ? 0.1 : 0.05)));
+    for (const g of reach) {
+      const q = ((p - phaseOf(g.leg)) % 1 + 1) % 1;
+      const dx = g.dx + f * footX(q) - hipX(p), lift = footY(q);
+      const room = g.reach * (run ? 0.97 : 0.985);
+      const most = dx * dx < room * room ? Math.sqrt(room * room - dx * dx) - g.down + lift : -g.down + lift;
+      y = Math.min(y, most);
+    }
+    return y;
+  };
+  if (R.hip) {
+    cyc(a, R.hip, 'translate', d, N, hipX, hipY);
+    cyc(a, R.hip, 'rotate', d, 8, wave(f * (run ? 3 : 2.5) * e, 0.25));
+  } else notes.push('골반 뼈를 찾지 못해 몸이 위아래로 움직이지 않아요.');
+  const lean = run ? 14 : 3;
+  if (R.spine) cyc(a, R.spine, 'rotate', d, 8, (p) => -f * lean * e - f * (run ? 2 : 1.5) * e * Math.sin(2 * Math.PI * (p + 0.25)) + f * 0.8 * Math.cos(4 * Math.PI * p));
+  if (R.chest) cyc(a, R.chest, 'rotate', d, 8, (p) => f * (run ? 2.5 : 2) * e * Math.sin(2 * Math.PI * (p + 0.25)));
+  // The neck carries the lean on a little; the head tips back up to look ahead and soaks up each step.
+  if (R.neck) cyc(a, R.neck, 'rotate', d, 8, () => -f * lean * 0.2 * e);
+  if (R.head) cyc(a, R.head, 'rotate', d, 8, (p) => f * lean * 0.55 * e - f * 1.2 * Math.cos(4 * Math.PI * (p - 0.12)));
+  // Arms swing against the legs: the front arm is back when the front foot lands. Forearms and hands trail behind.
+  const swing = (run ? 34 : 18) * e;
+  for (const arm of R.arms) {
+    const s = arm.side === 'front' ? 1 : -1;
+    const g = (p: number) => -s * Math.cos(2 * Math.PI * p); // +1 = arm forward
+    cyc(a, arm.upper, 'rotate', d, 8, (p) => f * swing * g(p - 0.03));
+    const bend0 = run ? 70 : 6, bend = run ? 22 : 16;
+    cyc(a, arm.lower, 'rotate', d, 8, (p) => f * (bend0 + bend * (0.5 + 0.5 * g(p - 0.1))));
+    if (arm.end) cyc(a, arm.end, 'rotate', d, 8, (p) => f * 4 * g(p - 0.18));
+  }
+  if (!R.arms.length) notes.push('팔 뼈를 찾지 못해 팔 흔들기는 빠졌어요.');
+
+  // Legs.
+  if (!R.legs.length) { notes.push('다리 뼈(허벅지, 정강이)를 찾지 못해 다리는 움직이지 않아요.'); return; }
+  const legsWithTarget = R.legs.filter((l) => l.target);
+  for (const leg of legsWithTarget) {
+    const q0 = phaseOf(leg);
+    const t = doc.bones.find((b) => b.name === leg.target)!;
+    // Target keys are offsets in its parent's space: turn the world offsets through the parent's setup rotation.
+    const sk = new Skeleton(doc); sk.setToSetup(); sk.updateWorld();
+    const parent = t.parent ? sk.findBone(t.parent) : null;
+    const toLocal = (dx: number, dy: number): [number, number] => { if (!parent) return [dx, dy]; const [x0, y0] = parent.worldToLocal(0, 0), [x1, y1] = parent.worldToLocal(dx, dy); return [x1 - x0, y1 - y0]; };
+    cyc(a, leg.target!, 'translate', d, N, (p) => toLocal(f * footX(p - q0), footY(p - q0))[0], (p) => toLocal(f * footX(p - q0), footY(p - q0))[1]);
+    if (leg.level) cyc(a, leg.target!, 'rotate', d, N, (p) => f * footRot(p - q0));
+    else if (leg.end) cyc(a, leg.end, 'rotate', d, N, (p) => f * footRot(p - q0));
+  }
+  const fkLegs = R.legs.filter((l) => !l.target);
+  if (fkLegs.length) bakeFkLegs(doc, a, R, fkLegs, d, N, (l, p) => [f * footX(p - phaseOf(l)), footY(p - phaseOf(l))], (l, p) => f * footRot(p - phaseOf(l)));
+  a.events = [{ name: 'footstep' }, { time: r(d / 2), name: 'footstep' }];
+  ensureEvent(doc, 'footstep');
+}
+
+/** For each leg: setup horizontal offset hip→ankle, drop hip→ankle, and straight-leg reach (world units). */
+function legGeometry(doc: SpineDoc, R: HumanRoles) {
+  const sk = new Skeleton(doc); sk.setToSetup(); sk.updateWorld();
+  return R.legs.map((leg) => {
+    const top = sk.findBone(leg.upper), mid = sk.findBone(leg.lower), end = leg.end ? sk.findBone(leg.end) : null;
+    const ankle = end ? [end.worldX, end.worldY] : mid.tip();
+    const l1 = Math.hypot(mid.worldX - top.worldX, mid.worldY - top.worldY), l2 = Math.hypot(ankle[0] - mid.worldX, ankle[1] - mid.worldY);
+    return { leg, dx: ankle[0] - top.worldX, down: top.worldY - ankle[1], reach: l1 + l2 };
+  });
+}
+
+function ensureEvent(doc: SpineDoc, name: string) { (doc.events ??= {})[name] ??= {}; }
+
+/** Legs without IK: solve thigh and shin angles at each sample so the ankle follows the path, then key them. */
+function bakeFkLegs(doc: SpineDoc, a: AnimationData, R: HumanRoles, legs: Limb[], d: number, n: number, path: (l: Limb, p: number) => [number, number], rot: (l: Limb, p: number) => number) {
+  const draft: AnimationData = { ...a, bones: { ...(a.bones ?? {}) } };
+  for (const l of legs) { delete draft.bones![l.upper]; delete draft.bones![l.lower]; if (l.end) delete draft.bones![l.end]; }
+  const sk = new Skeleton(doc);
+  sk.setToSetup(); sk.updateWorld();
+  const setup = new Map(legs.map((l) => {
+    const top = sk.findBone(l.upper), mid = sk.findBone(l.lower), end = l.end ? sk.findBone(l.end) : null;
+    const ankle: [number, number] = end ? [end.worldX, end.worldY] : mid.tip();
+    const footW = end ? end.worldRotationX : 0;
+    // Where the child joints sit in each bone's own frame, and the bone lengths in world units.
+    const midLocal = top.worldToLocal(mid.worldX, mid.worldY), endLocal = mid.worldToLocal(ankle[0], ankle[1]);
+    return [l, { ankle, footW, l1: Math.hypot(mid.worldX - top.worldX, mid.worldY - top.worldY), l2: Math.hypot(ankle[0] - mid.worldX, ankle[1] - mid.worldY), midLocal, endLocal }];
+  }));
+  const out = new Map<string, number[]>();
+  for (let i = 0; i <= n; i++) {
+    const p = i / n, t = (d * i) / n;
+    applyAnimation(sk, draft, t);
+    sk.updateWorld();
+    for (const l of legs) {
+      const S = setup.get(l)!, top = sk.findBone(l.upper), mid = sk.findBone(l.lower);
+      const [dx, dy] = path(l, p);
+      let tx = S.ankle[0] + dx, ty = S.ankle[1] + dy;
+      const px = top.worldX, py = top.worldY;
+      let dist = Math.hypot(tx - px, ty - py);
+      const reach = (S.l1 + S.l2) * 0.999;
+      if (dist > reach) { tx = px + ((tx - px) * reach) / dist; ty = py + ((ty - py) * reach) / dist; dist = reach; }
+      dist = Math.max(dist, Math.abs(S.l1 - S.l2) + 1e-3);
+      const base = Math.atan2(ty - py, tx - px);
+      const cosA = (S.l1 * S.l1 + dist * dist - S.l2 * S.l2) / (2 * S.l1 * dist);
+      const alpha = Math.acos(Math.max(-1, Math.min(1, cosA)));
+      // Knee forward of the hip-ankle line, the way the body faces.
+      const k1 = [px + S.l1 * Math.cos(base + alpha), py + S.l1 * Math.sin(base + alpha)], k2 = [px + S.l1 * Math.cos(base - alpha), py + S.l1 * Math.sin(base - alpha)];
+      const knee = R.facing * (k1[0] - k2[0]) >= 0 ? k1 : k2;
+      // Thigh: rotate so its child joint lands on the knee. Work in the parent's frame so scale and flips carry over.
+      const par = top.parent!;
+      const angLocal = (b: typeof top, wx: number, wy: number, ox: number, oy: number) => { const [ax, ay] = b.worldToLocal(ox, oy), [bx, by] = b.worldToLocal(wx, wy); return Math.atan2(by - ay, bx - ax) / RAD; };
+      const wantThigh = angLocal(par, knee[0], knee[1], px, py);
+      const haveThigh = angLocal(par, mid.worldX, mid.worldY, px, py);
+      top.rotation += wrap(wantThigh - haveThigh);
+      sk.updateWorld();
+      const midNow = sk.findBone(l.lower);
+      const ankleNow = l.end ? [sk.findBone(l.end).worldX, sk.findBone(l.end).worldY] : midNow.tip();
+      const wantShin = angLocal(top, tx, ty, midNow.worldX, midNow.worldY);
+      const haveShin = angLocal(top, ankleNow[0], ankleNow[1], midNow.worldX, midNow.worldY);
+      midNow.rotation += wrap(wantShin - haveShin);
+      sk.updateWorld();
+      push(out, l.upper, top.rotation - (top.data.rotation ?? 0));
+      push(out, l.lower, midNow.rotation - (midNow.data.rotation ?? 0));
+      if (l.end) {
+        const foot = sk.findBone(l.end);
+        const want = S.footW + rot(l, p);
+        foot.rotation += wrap(want - foot.worldRotationX) * (midNow.det < 0 ? -1 : 1);
+        sk.updateWorld();
+        push(out, l.end, foot.rotation - (foot.data.rotation ?? 0));
+      }
+    }
+  }
+  for (const [bone, vals] of out) {
+    // Unwrap so the keys never jump a full turn, then sample-key with smooth tangents.
+    for (let i = 1; i < vals.length; i++) vals[i] = vals[i - 1] + wrap(vals[i] - vals[i - 1]);
+    vals[n] = vals[0];
+    cyc(a, bone, 'rotate', d, n, (p) => vals[Math.round(p * n)]);
+  }
+}
+const push = (m: Map<string, number[]>, k: string, v: number) => (m.get(k) ?? m.set(k, []).get(k)!).push(v);
+const wrap = (x: number) => { x = ((x + 180) % 360 + 360) % 360 - 180; return x; };
+const r = (v: number) => Math.round(v * 1e4) / 1e4;

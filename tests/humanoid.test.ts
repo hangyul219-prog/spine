@@ -1,0 +1,80 @@
+import { describe, expect, it } from 'vitest';
+import { newDoc } from '../src/model/doc';
+import { addHumanRig, findHuman, makeMotion } from '../src/model/humanoid';
+import { applyAnimation, Skeleton } from '../src/pose/skeleton';
+import { buildHeroine } from '../examples/heroine';
+
+const ankleAt = (doc: ReturnType<typeof newDoc>, anim: string, t: number, bone: string) => {
+  const sk = new Skeleton(doc); applyAnimation(sk, doc.animations![anim], t); sk.updateWorld();
+  const b = sk.findBone(bone); return [b.worldX, b.worldY, b.worldRotationX];
+};
+
+describe('human rig and motions', () => {
+  it('builds a rig and recognises its parts', () => {
+    const doc = newDoc();
+    addHumanRig(doc, { height: 360 });
+    const R = findHuman(doc);
+    expect([R.hip, R.spine, R.chest, R.neck, R.head]).toEqual(['hip', 'torso', 'chest', 'neck', 'head']);
+    expect(R.legs.map((l) => [l.side, l.upper, l.lower, l.end, l.target, !!l.level])).toEqual([
+      ['front', 'front-thigh', 'front-shin', 'front-foot', 'front-foot-target', true],
+      ['back', 'back-thigh', 'back-shin', 'back-foot', 'back-foot-target', true]]);
+    expect(R.arms.map((l) => [l.side, l.upper, l.lower, l.end])).toEqual([['front', 'front-upper-arm', 'front-forearm', 'front-hand'], ['back', 'back-upper-arm', 'back-forearm', 'back-hand']]);
+    expect(R.facing).toBe(1);
+    // Feet stand on the ground in the setup pose.
+    const sk = new Skeleton(doc); sk.setToSetup(); sk.updateWorld();
+    expect(Math.abs(sk.findBone('front-foot').worldY - 360 / 7.9 * 0.2)).toBeLessThan(0.5);
+    // A second rig gets its own names.
+    expect(addHumanRig(doc).prefix).toBe('human2-');
+  });
+
+  it('walks with IK: the planted foot stays on the ground and slides back steadily, then lifts and swings forward', () => {
+    const doc = newDoc(); addHumanRig(doc);
+    const { name, notes } = makeMotion(doc, 'walk');
+    expect(notes).toEqual([]);
+    const d = 1.05, ys: number[] = [], xs: number[] = [];
+    for (let i = 0; i <= 20; i++) { const [x, y] = ankleAt(doc, name, (d * i) / 20, 'front-foot'); xs.push(x); ys.push(y); }
+    const ground = ys[0];
+    // Stance (first 60%): on the ground, moving back at an even pace.
+    for (let i = 0; i <= 11; i++) expect(Math.abs(ys[i] - ground)).toBeLessThan(0.6);
+    const steps = xs.slice(1, 12).map((x, i) => x - xs[i]);
+    for (const s of steps) expect(s).toBeLessThan(0);
+    expect(Math.max(...steps) - Math.min(...steps)).toBeLessThan(1.5);
+    // Swing: off the ground, comes back to where it started.
+    expect(Math.max(...ys.slice(13, 19)) - ground).toBeGreaterThan(10);
+    expect(Math.abs(xs[20] - xs[0])).toBeLessThan(0.01);
+  });
+
+  it('walks without IK by solving the leg angles, landing the ankle on the same path', () => {
+    const ik = newDoc(); addHumanRig(ik); makeMotion(ik, 'walk');
+    const fk = newDoc(); addHumanRig(fk);
+    fk.ik = []; fk.transform = [];
+    fk.bones = fk.bones.filter((b) => !b.name.endsWith('-target'));
+    const R = findHuman(fk);
+    expect(R.legs.every((l) => !l.target)).toBe(true);
+    makeMotion(fk, 'walk');
+    let worst = 0;
+    for (let i = 0; i <= 64; i++) {
+      const t = (1.05 * i) / 64;
+      for (const foot of ['front-foot', 'back-foot']) {
+        const a = ankleAt(ik, 'walk', t, foot), b = ankleAt(fk, 'walk', t, foot);
+        worst = Math.max(worst, Math.hypot(a[0] - b[0], a[1] - b[1]));
+      }
+    }
+    // Same feet within a couple of units between the keys too (leg is ~170 units long).
+    expect(worst).toBeLessThan(2.5);
+  });
+
+  it('works on a hand-made skeleton: heroine idle with blink, run', { timeout: 60000 }, () => {
+    const doc = buildHeroine();
+    const R = findHuman(doc);
+    expect(R.legs.map((l) => l.target)).toEqual(['front-foot-target', 'back-foot-target']);
+    expect(R.eyes.map((e) => [e.slot, e.closed])).toEqual([['eye', 'eye-closed']]);
+    const idle = makeMotion(doc, 'idle', { name: 'auto-idle' });
+    expect(idle.notes).toEqual([]);
+    expect(doc.animations!['auto-idle'].slots!.eye.attachment!.map((k) => k.name)).toEqual(['eye', 'eye-closed', 'eye']);
+    const run = makeMotion(doc, 'run', { name: 'auto-run' });
+    expect(run.notes).toEqual([]);
+    const ys = Array.from({ length: 13 }, (_, i) => ankleAt(doc, 'auto-run', (0.66 * i) / 12, 'front-foot')[1]);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(30);
+  });
+});
