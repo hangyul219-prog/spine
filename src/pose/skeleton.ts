@@ -274,6 +274,11 @@ export class Slot {
   attachmentName: string | null = null;
   /** Deform deltas for the current mesh attachment, or null. */
   deform: number[] | null = null;
+  /** Tint black colour for slots set up with one (rgb), else null. */
+  darkColor: number[] | null = null;
+  /** Bookkeeping for AnimationState: which track last keyed this slot's attachment. */
+  attachmentState = 0;
+  sequenceIndex = -1;
   constructor(public data: SlotData, public bone: Bone, public index: number, public skeleton: Skeleton) {}
   /** The current attachment; a path comes wrapped for the path solver. */
   getAttachment(): any {
@@ -284,6 +289,8 @@ export class Slot {
     parseColor(this.data.color, this.color);
     this.attachmentName = this.data.attachment ?? null;
     this.deform = null;
+    this.darkColor = this.data.dark ? parseColor(this.data.dark, this.darkColor ?? [0, 0, 0, 1]) : null;
+    this.sequenceIndex = -1;
   }
 }
 
@@ -528,7 +535,7 @@ export function meshWorld(sk: Skeleton, slot: Slot, m: MeshAttachment, deform: n
   return out;
 }
 
-function pathDeformLength(p: RtPath): number {
+export function pathDeformLength(p: RtPath): number {
   if (!p.bones) return p.worldVerticesLength;
   let n = 0;
   for (let i = 0; i < p.bones.length; i += p.bones[i] + 1) n += p.bones[i] * 2;
