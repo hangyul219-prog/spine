@@ -72,12 +72,32 @@ describe('fitting the human rig to a cut-out picture', () => {
     expect(res.ok).toBe(true);
     const boneOf = (n: string) => art.slots!.find((s) => s.name === n)!.bone;
     expect(boneOf('axe_head')).toMatch(/-hand$/);
-    expect(boneOf('cape')).toBe('chest');
+    // Cloth swings on its own bone under the chest, driven by physics.
+    expect(boneOf('cape')).toBe('cape-cloth');
+    expect(art.bones.find((b) => b.name === 'cape-cloth')!.parent).toBe('chest');
+    expect(art.physics!.some((p) => p.bone === 'cape-cloth')).toBe(true);
     expect(boneOf('backpack')).toBe('chest');
-    expect(boneOf('spaulder_front')).toMatch(/-upper-arm$/);
+    // A shoulder plate rides the chest and turns only partly with the arm.
+    const pad = boneOf('spaulder_front');
+    expect(pad).toMatch(/-upper-arm-pad$/);
+    expect(art.bones.find((b) => b.name === pad)!.parent).toBe('chest');
+    const tc = (art.transform as { bones: string[]; target: string; mixRotate: number }[]).find((c) => c.bones.includes(pad))!;
+    expect(tc.target).toMatch(/-upper-arm$/);
+    expect(tc.mixRotate).toBeLessThan(1);
     expect(boneOf('kneecap_back')).toMatch(/-shin$/);
     expect(boneOf('trinket')).not.toMatch(/^hair/);
     expect(res.notes.join(' ')).toContain('trinket는');
+    expect(art.bones.some((b) => b.name.startsWith('hair'))).toBe(false);
+    // Pictures did not move on screen.
+    const sk = new Skeleton(art); sk.setToSetup(); sk.updateWorld();
+    const capeAtt = art.skins![0].attachments!.cape.cape as RegionAttachment, cb = sk.findBone('cape-cloth');
+    const at = cb.localToWorld(capeAtt.x ?? 0, capeAtt.y ?? 0);
+    expect(Math.hypot(at[0] - hf[0], at[1] - (hf[1] - 10))).toBeLessThan(0.01);
+    // The arm with the axe leads the attack, and an axe chops from overhead.
+    const r = makeMotion(art, 'attack');
+    expect(r.notes.join(' ')).toContain('내려찍');
+    const keys = art.animations!.attack.bones![findHuman(art).arms.find((l) => l.end === boneOf('axe_head'))!.upper].rotate!;
+    expect(Math.max(...keys.map((k) => Math.abs(Number(k.value ?? 0))))).toBeGreaterThan(120);
   });
   for (const [label, height, mirror, shift] of [['right-facing', 360, false, [0, 0]], ['left-facing, larger, moved', 520, true, [240, 35]]] as const) {
     it(`${label}: joints land on the drawn joints, pictures stay put, and the motions run`, () => {

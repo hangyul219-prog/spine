@@ -27,7 +27,7 @@ const DEFAULT_LEN: Record<MotionKind, number> = { idle: 3.2, walk: 1.05, run: 0.
 
 export async function motionDialog(ed: Editor) {
   const R = findHuman(ed.doc);
-  const st = { kind: 'walk' as MotionKind, name: '', duration: 0, stride: 100, energy: 100, view: 0 };
+  const st = { kind: 'walk' as MotionKind, name: '', duration: 0, stride: 100, energy: 100, view: 0, swing: 'auto' };
   const parts = [
     R.hip ? '골반' : '', R.spine ? '허리' : '', R.chest ? '가슴' : '', R.head ? '머리' : '',
     R.legs.length ? `다리 ${R.legs.length}개${R.legs.some((l) => l.target) ? '(IK)' : ''}` : '', R.arms.length ? `팔 ${R.arms.length}개` : '', R.eyes.length ? '눈 깜빡임 그림' : '',
@@ -40,12 +40,13 @@ export async function motionDialog(ed: Editor) {
     h('div', { class: 'pair' },
       numField('움직임 크기 %', st.energy, (v) => { st.energy = v; }, { min: 0, max: 300, digits: 0 }),
       numField('비스듬한 시점 % (걷기, 뛰기)', st.view, (v) => { st.view = v; }, { min: 0, max: 100, digits: 0 })),
+    selectField('공격 방식', st.swing, [['auto', '무기 이름으로 정하기'], ['chop', '머리 위에서 내려찍기 (도끼, 망치)'], ['swing', '앞으로 베기 (검, 창)']], (v) => { st.swing = v; }),
     h('div', { class: 'info' }, `찾은 부위: ${parts.join(', ') || '없음'}. ${R.facing > 0 ? '오른쪽' : '왼쪽'}을 보는 캐릭터로 만들어요. 같은 이름의 애니메이션이 있으면 바꿔요. 발이 바닥에서 미끄러지지 않게 골반 높이를 맞추고, 팔은 다리와 반대로, 아래팔과 손은 조금 늦게 따라와요.`));
   await dialog('자동 동작 만들기', body, [['만들기', () => {
     if (!R.legs.length && !R.arms.length && !R.spine && !R.chest && !R.eyes.length) { toast('사람 부위로 보이는 뼈가 없어요. 먼저 사람 뼈대 틀을 넣거나 뼈 이름을 thigh, shin, arm처럼 지어 주세요.', 6000); return false; }
     let res = { name: '', notes: [] as string[] };
     const stride = DEFAULT_STRIDE[st.kind] * st.stride / 100;
-    ed.edit('자동 동작', () => { res = makeMotion(ed.doc, st.kind, { duration: st.duration || DEFAULT_LEN[st.kind], stride: stride || undefined, energy: st.energy / 100, view: st.view / 100, ...(st.name ? { name: st.name } : {}) }); });
+    ed.edit('자동 동작', () => { res = makeMotion(ed.doc, st.kind, { duration: st.duration || DEFAULT_LEN[st.kind], stride: stride || undefined, energy: st.energy / 100, view: st.view / 100, ...(st.swing !== 'auto' ? { swing: st.swing as 'chop' | 'swing' } : {}), ...(st.name ? { name: st.name } : {}) }); });
     ed.setMode('animate');
     ed.anim = res.name; ed.time = 0; ed.selKeys.clear(); ed.sk.resetPhysics(); ed.pose(); ed.emit('anim');
     toast(`"${res.name}" 애니메이션을 만들었어요.` + (res.notes.length ? ' ' + res.notes.join(' ') : ''), res.notes.length ? 8000 : 3500);

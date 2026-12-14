@@ -6,9 +6,9 @@
 // toes, shoulders, elbows, wrists, neck), builds the human rig with its bones on those joints, then moves every part
 // onto its bone without moving it on screen. After that the automatic motions drive the drawn character.
 
-import type { Attachment, MeshAttachment, RegionAttachment, SpineDoc } from './doc';
+import type { Attachment, MeshAttachment, PhysicsData, RegionAttachment, SpineDoc } from './doc';
 import { Skeleton } from '../pose/skeleton';
-import { addHumanRig } from './humanoid';
+import { addHumanRig, WEAPON_RE } from './humanoid';
 
 type P = [number, number];
 type PartKind = 'eye' | 'hair' | 'head' | 'neck' | 'chest' | 'hip' | 'torso' | 'hand' | 'forearm' | 'upperArm' | 'arm' | 'foot' | 'shin' | 'thigh' | 'leg';
@@ -38,7 +38,7 @@ const KINDS: [PartKind, RegExp][] = [
  * 'hand', 'upper-arm' and 'shin' pick the nearer side.
  */
 const GEAR: [RegExp, 'hand' | 'upper-arm' | 'shin' | 'chest' | 'neck' | 'hip' | 'head'][] = [
-  [/axe|sword|blade|shaft|haft|handle|spear|lance|mace|hammer|staff|wand|shield|dagger|knife|bow(?!l)|gun|pistol|rifle|musket|club|flail|whip|scythe|torch|lantern|weapon|도끼|검|칼|창(?!문)|방패|지팡이|망치|활|총|무기|횃불|등불/, 'hand'],
+  [WEAPON_RE, 'hand'],
   [/pauldron|spaulder|shoulder|어깨/, 'upper-arm'],
   [/knee|poleyn|무릎/, 'shin'],
   [/cape|cloak|mantle|망토|케이프/, 'chest'],
@@ -47,6 +47,9 @@ const GEAR: [RegExp, 'hand' | 'upper-arm' | 'shin' | 'chest' | 'neck' | 'hip' | 
   [/tabard|loin|apron|sash|faul|허리천|앞치마|천자락/, 'hip'],
   [/crown|horn|plume|뿔|왕관|깃털/, 'head'],
 ];
+
+/** Gear that hangs loose and swings: capes, tabards, scarves, sashes. */
+const CLOTH = /cape|cloak|mantle|tabard|loin|apron|sash|scarf|stole|faul|망토|케이프|앞치마|허리천|천자락|목도리|스카프/;
 
 const SKIP = /shadow|ground|floor|\bbg\b|background|그림자|바닥|배경/;
 const FRONT = /(^|[-_ .])(front|fr|f|near|right|r)([-_ .]|$)|^(front|near)|(front|near)$|앞|오른/;
@@ -224,7 +227,7 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string } = {}): FitRe
   if (!arms.back) { arms.back = arms.front; res.guessed.push('뒤쪽 팔'); }
 
   // 5. Build the template, then move every bone onto the measured joints.
-  const made = addHumanRig(doc, { height: Math.max(1, H), prefix: o.prefix });
+  const made = addHumanRig(doc, { height: Math.max(1, H), prefix: o.prefix, hairBones: of('hair').length ? 3 : 0 });
   const N = (n: string) => made.prefix + n;
   res.prefix = made.prefix;
   const bone = (n: string) => doc.bones.find((b) => b.name === N(n))!;
@@ -275,7 +278,7 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string } = {}): FitRe
   if (!hairN) target.hair = () => 'head';
   const sideOfPart = new Map<string, 'front' | 'back'>();
   for (const k of ['hand', 'forearm', 'upperArm', 'arm', 'foot', 'shin', 'thigh', 'leg'] as PartKind[]) { const s = sides(k); for (const p of s.front) sideOfPart.set(p.slot, 'front'); for (const p of s.back) sideOfPart.set(p.slot, 'back'); }
-  const after = new Skeleton(doc); after.setToSetup(); after.updateWorld();
+  let after = new Skeleton(doc); after.setToSetup(); after.updateWorld();
   const move = (slotName: string, to: string) => {
     const slot = slots.find((s) => s.name === slotName)!;
     const from = sk.findBone(slot.bone), into = after.findBone(to);
@@ -292,6 +295,15 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string } = {}): FitRe
   const segs = [...world.entries()].filter(([n]) => n.startsWith(made.prefix) && !n.endsWith('-target')).map(([n, w]) => {
     const b = doc.bones.find((x) => x.name === n)!; return { n, a: w.at, b: add(w.at, [Math.cos(w.rot * RAD) * (b.length ?? 0), Math.sin(w.rot * RAD) * (b.length ?? 0)]) as P };
   });
+  const nextOrder = () => 1 + Math.max(-1, ...[...(doc.ik ?? []), ...(doc.transform ?? []), ...(doc.path ?? []), ...(doc.physics ?? [])].map((c) => (c as { order?: number }).order ?? 0));
+  const newBone = (base: string, parent: string, at: P, wr: number, length: number) => {
+    let name = N(base); for (let i = 2; doc.bones.some((b) => b.name === name); i++) name = N(`${base}${i}`);
+    const par = world.get(parent)!, d = sub(at, par.at), c = Math.cos(-par.rot * RAD), s = Math.sin(-par.rot * RAD);
+    doc.bones.push({ name, parent, x: r(d[0] * c - d[1] * s), y: r(d[0] * s + d[1] * c), rotation: r(wrap(wr - par.rot)), length: r(length), color: 'e0a040ff' });
+    world.set(name, { at, rot: wr });
+    after = new Skeleton(doc); after.setToSetup(); after.updateWorld();
+    return name;
+  };
   const usable = segs.filter((s) => !s.n.startsWith(N('hair')) || of('hair').length);
   const nearest = (c: P, among = usable) => among.reduce((m, s) => { const dd = segDist(c, s.a, s.b); return dd < m.d ? { d: dd, n: s.n } : m; }, { d: Infinity, n: '' });
   for (const l of loose) {
@@ -302,6 +314,20 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string } = {}): FitRe
     if (gear) {
       const two = gear === 'hand' || gear === 'upper-arm' || gear === 'shin';
       const n = two ? nearest(c, usable.filter((s) => s.n === N(`front-${gear}`) || s.n === N(`back-${gear}`))).n : N(gear);
+      if (n && gear === 'upper-arm') {
+        // A shoulder plate sits on the shoulder and only partly turns with the arm, so a raised arm
+        // does not lift it off the body like a wing.
+        const arm = world.get(n)!, b = newBone(`${n.slice(made.prefix.length)}-pad`, N('chest'), arm.at, arm.rot, 0.06 * H);
+        (doc.transform ??= []).push({ name: b, order: nextOrder(), bones: [b], target: n, rotation: 0, mixRotate: 0.35, mixX: 0, mixScaleX: 0, mixShearY: 0 });
+        move(l.slot, b); continue;
+      }
+      if (n && CLOTH.test(nm)) {
+        // Hanging cloth swings on its own bone from where it is fastened, driven by physics.
+        const bx = box(l.pts), top: P = [bx.cx, bx.y1], low: P = [bx.cx, bx.y0];
+        const b = newBone(`${l.slot}-cloth`, n, top, Math.atan2(low[1] - top[1], low[0] - top[0]) / RAD, Math.max(1, dist(top, low) * 0.8));
+        (doc.physics ??= []).push({ name: b, order: nextOrder(), bone: b, rotate: 1, inertia: 0.6, strength: 60, damping: 0.8, gravity: 20 } as PhysicsData);
+        move(l.slot, b); continue;
+      }
       if (n) { move(l.slot, n); continue; }
     }
     const best = nearest(c);

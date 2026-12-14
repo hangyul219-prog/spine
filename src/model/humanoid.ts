@@ -170,10 +170,18 @@ function assignSides(doc: SpineDoc, limbs: Limb[]): Limb[] {
 
 export type MotionKind = 'idle' | 'blink' | 'walk' | 'run' | 'combat' | 'attack' | 'hit' | 'jump' | 'defend' | 'sit' | 'death';
 type ActKind = 'combat' | 'attack' | 'hit' | 'jump' | 'defend' | 'sit' | 'death';
+/** Names of held weapons (and tools held like one). */
+export const WEAPON_RE = /axe|sword|blade|shaft|haft|handle|spear|lance|mace|hammer|staff|wand|shield|dagger|knife|bow(?!l)|gun|pistol|rifle|musket|club|flail|whip|scythe|torch|lantern|weapon|도끼|검|칼|창(?!문)|방패|지팡이|망치|활|총|무기|횃불|등불/;
+
+/** Heavy weapons that are brought down from overhead. */
+export const HEAVY_RE = /axe|hammer|mace|maul|club|flail|scythe|pick|도끼|망치|철퇴|곤봉|낫/;
+
 export interface MotionOptions {
   name?: string; duration?: number; stride?: number; energy?: number;
   /** Walk and run only: 0 = flat side view, 1 = turned three-quarters toward the viewer (far foot plants higher, hips and shoulders counter-twist). */
   view?: number;
+  /** Attack only: 'chop' raises the weapon overhead and brings it down (axes, hammers), 'swing' is the quick forward cut. Left out, the weapon's name decides. */
+  swing?: 'chop' | 'swing';
 }
 export const MOTION_NAMES: Record<MotionKind, string> = { idle: 'idle', blink: 'blink', walk: 'walk', run: 'run', combat: 'combat', attack: 'attack', hit: 'hit', jump: 'jump', defend: 'defend', sit: 'sit', death: 'death' };
 
@@ -409,8 +417,12 @@ function keyed(a: AnimationData, bone: string, tl: 'rotate' | 'translate', spec:
 function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: ActKind, o: MotionOptions, notes: string[]) {
   const L = R.legLength, f = R.facing, e = o.energy ?? 1;
   const m = (v: number) => v * e; // motion size
-  const front = R.arms.find((x) => x.side === 'front'), back = R.arms.find((x) => x.side === 'back');
+  let front = R.arms.find((x) => x.side === 'front'), back = R.arms.find((x) => x.side === 'back');
   const legF = R.legs.find((x) => x.side === 'front'), legB = R.legs.find((x) => x.side === 'back');
+  // The arm that holds the weapon leads the guard and the strike, even when it is the far arm.
+  const held = (l?: Limb) => (l ? (doc.slots ?? []).filter((s) => WEAPON_RE.test(s.name.toLowerCase()) && (s.bone === l.end || s.bone === l.lower)).map((s) => s.name.toLowerCase()) : []);
+  const holds = (l?: Limb) => held(l).length > 0;
+  if (holds(back) && !holds(front)) { [front, back] = [back, front]; notes.push('무기를 든 뒤쪽 팔을 앞세웠어요.'); }
   // The battle stance everything else starts from: feet apart, knees bent, leaning in, guard up.
   const stance = {
     hip: [f * -0.04 * L, -0.09 * L] as [number, number], hipR: f * 3, spine: -f * 8, chest: -f * 2, head: f * 8,
@@ -442,7 +454,14 @@ function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: ActKind, o
     T(R.spine, 'rotate', [[0, S.spine, IN], [w, f * m(10), SNAP], [k, -f * m(20), OUT], [ft, -f * m(16), EASE], [d, S.spine]]);
     T(R.chest, 'rotate', [[0, S.chest, IN], [w, f * m(8), SNAP], [k, -f * m(8), OUT], [d, S.chest]]);
     T(R.head, 'rotate', [[0, S.head, IN], [w, f * 2, SNAP], [k, f * m(16), OUT], [ft, f * m(14), EASE], [d, S.head]]);
-    if (front) {
+    const chop = o.swing ? o.swing === 'chop' : held(front).some((n) => HEAVY_RE.test(n));
+    if (front && chop) {
+      // Overhead chop: the weapon goes up behind the head, then comes down hard in front and sinks low.
+      T(front.upper, 'rotate', [[0, S.fUp, IN], [w, -f * m(165), SNAP], [k, f * m(70), OUT], [ft, f * m(60), EASE], [d, S.fUp]]);
+      T(front.lower, 'rotate', [[0, S.fLo, IN], [w, f * m(45), SNAP], [k + d * 0.03, f * 5, OUT], [ft, f * 12, EASE], [d, S.fLo]]);
+      if (front.end) T(front.end, 'rotate', [[0, 0, IN], [w, -f * m(35), SNAP], [k + d * 0.04, f * m(20), OUT], [d, 0]]);
+      notes.push('무거운 무기라서 머리 위에서 내려찍게 했어요.');
+    } else if (front) {
       T(front.upper, 'rotate', [[0, S.fUp, IN], [w, -f * m(40), SNAP], [k, f * m(95), OUT], [ft, f * m(72), EASE], [d, S.fUp]]);
       T(front.lower, 'rotate', [[0, S.fLo, IN], [w, f * m(105), SNAP], [k + d * 0.03, f * 4, OUT], [ft, f * 22, EASE], [d, S.fLo]]);
       if (front.end) T(front.end, 'rotate', [[0, 0, IN], [w, f * m(25), SNAP], [k + d * 0.05, -f * m(15), OUT], [d, 0]]);
