@@ -45,6 +45,7 @@ export class PreviewPanel {
       h('label', { class: 'pv-inline', title: '섞기 표에 없는 두 동작 사이를 섞는 시간' }, '기본 섞기',
         numInput(ed.previewMixDefault, 0.05, (v) => { ed.previewMixDefault = Math.max(0, v); ed.previewMixChanged(); }), '초'),
       h('span', { class: 'grow' }),
+      skinPicker(ed) ?? '',
       button('트랙 추가', () => { if (ed.previewTracks.length < MAX_TRACKS) { ed.previewTracks.push(null); this.render(); } }, { disabled: ed.previewTracks.length >= MAX_TRACKS, title: '위 트랙일수록 아래 트랙 위에 덮여요' }));
 
     clear(this.tracksBox);
@@ -76,6 +77,18 @@ export class PreviewPanel {
     add.addEventListener('change', () => { t.additive = add.checked; keep(); });
     const fade = h('input', { type: 'checkbox', checked: !!t.fadeOut }) as HTMLInputElement;
     fade.addEventListener('change', () => { t.fadeOut = fade.checked; keep(); });
+    const speed = h('select', { title: '이 트랙만 빠르게 또는 느리게 (게임 코드의 timeScale)' },
+      [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => h('option', { value: String(v), selected: v === (t.speed ?? 1) }, `${v}배`))) as HTMLSelectElement;
+    speed.addEventListener('change', () => {
+      t.speed = parseFloat(speed.value); keep();
+      const cur = ed.previewState?.getCurrent(i);
+      if (cur) cur.timeScale = t.speed;
+    });
+    const flag = (key: 'reverse' | 'hold' | 'shortest', label: string, title: string) => {
+      const box = h('input', { type: 'checkbox', checked: !!t[key] }) as HTMLInputElement;
+      box.addEventListener('change', () => { t[key] = box.checked; keep(); });
+      return h('label', { class: 'pv-inline', title }, box, label);
+    };
     const status = h('div', { class: 'pv-status' });
     this.statusEls[i] = status;
     return h('div', { class: 'pv-track' },
@@ -92,6 +105,12 @@ export class PreviewPanel {
         button('뒤에 잇기', () => ed.previewSet(i, t, true), { title: '지금 동작이 끝나면 이어서 재생해요' }),
         button('비우기', () => ed.previewEmpty(i), { title: '섞기 시간 동안 서서히 빼요' }),
         i > 0 && i === ed.previewTracks.length - 1 ? button('✕', () => { ed.previewEmpty(i); ed.previewTracks.pop(); this.render(); }, { title: '트랙 지우기' }) : null),
+      h('div', { class: 'pv-row pv-opts' },
+        h('label', { class: 'pv-inline' }, '속도', speed),
+        flag('reverse', '거꾸로', '끝에서 처음으로 재생해요'),
+        flag('hold', '앞 동작 붙잡기', '섞는 동안 앞 동작을 줄이지 않고 그대로 둬요. 위 트랙과 아래 트랙이 같은 뼈를 움직일 때 끊김이 줄어요'),
+        flag('shortest', '짧은 쪽으로 돌기', '섞을 때 회전이 가까운 쪽으로 돌게 해요'),
+        h('span', { class: 'muted' }, '바꾼 설정은 지금 재생이나 뒤에 잇기를 누르면 들어가요 (속도와 세기는 바로)')),
       status);
   }
 
@@ -121,7 +140,12 @@ export class PreviewPanel {
     this.lastStatus = now;
     this.statusEls.forEach((el, i) => {
       const e = st?.getCurrent(i);
-      el.textContent = e ? describe(e) : '비어 있음';
+      const dur = e ? e.animationEnd - e.animationStart : 0;
+      const at = e && dur > 0 && e.delay <= 0 ? Math.min(1, Math.max(0, (e.getAnimationTime() - e.animationStart) / dur)) : 0;
+      const fill = h('span', { class: 'pv-fill' });
+      fill.style.width = `${(e?.reverse ? 1 - at : at) * 100}%`;
+      clear(el);
+      el.append(h('span', { class: 'pv-prog' }, fill), h('span', {}, e ? describe(e) : '비어 있음'));
     });
     const log = this.side.querySelector('.pv-log');
     if (log && ed.previewEvents.length && log.childElementCount !== Math.min(ed.previewEvents.length, 30)) this.renderSide();
@@ -136,6 +160,9 @@ function describe(e: TrackEntry): string {
   if (e.loop && dur > 0) s += ` · ${Math.floor(e.trackTime / dur) + 1}바퀴`;
   if (e.mixingFrom && e.mixDuration > 0) s += ` · ${e.mixingFrom.animation.name}에서 섞는 중 ${pct(Math.min(1, e.mixTime / e.mixDuration))}`;
   if (e.alpha !== 1) s += ` · 세기 ${pct(e.alpha)}`;
+  if (e.timeScale !== 1) s += ` · ${e.timeScale}배`;
+  if (e.reverse) s += ' · 거꾸로';
+  if (e.holdPrevious) s += ' · 앞 동작 붙잡기';
   if (e.mixBlend === 3) s += ' · 더하기';
   const queued: string[] = [];
   for (let n = e.next; n; n = n.next) queued.push(n.animation.name === '<empty>' ? '빼기' : n.animation.name);
@@ -160,4 +187,24 @@ function speedSelect(ed: Editor) {
   const sel = h('select', { title: '재생 속도' }, [0.1, 0.25, 0.5, 1, 1.5, 2].map((v) => h('option', { value: String(v), selected: v === ed.speed }, `${v}배`))) as HTMLSelectElement;
   sel.addEventListener('change', () => { ed.speed = parseFloat(sel.value); });
   return sel;
+}
+
+/** Skins to combine over the current one while previewing, as in Spine's preview: a later skin's attachment wins. */
+function skinPicker(ed: Editor) {
+  const skins = (ed.doc.skins ?? []).map((k) => k.name).filter((n) => n !== 'default' && n !== ed.skin);
+  if (!skins.length) return null;
+  const on = ed.previewSkins.filter((n) => skins.includes(n));
+  const box = h('details', { class: 'pv-skins' }, h('summary', { title: '지금 스킨 위에 다른 스킨을 겹쳐 봐요 (예: 몸 + 옷 + 무기). 문서는 바뀌지 않아요' }, on.length ? `스킨 섞기 (${on.length})` : '스킨 섞기'),
+    h('div', { class: 'pv-skinlist' }, skins.map((n) => {
+      const c = h('input', { type: 'checkbox', checked: on.includes(n) }) as HTMLInputElement;
+      c.addEventListener('change', () => {
+        ed.previewSkins = ed.previewSkins.filter((x) => x !== n);
+        if (c.checked) ed.previewSkins.push(n);
+        const sum = box.querySelector('summary');
+        if (sum) sum.textContent = ed.previewSkins.length ? `스킨 섞기 (${ed.previewSkins.length})` : '스킨 섞기';
+        ed.pose(); ed.emit('pose');
+      });
+      return h('label', { class: 'pv-inline' }, c, n);
+    })));
+  return box;
 }

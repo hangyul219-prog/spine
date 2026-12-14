@@ -400,7 +400,7 @@ export function deformOwner(sk: Skeleton, slot: Slot): string | null {
   const name = slot.attachmentName;
   if (!name) return null;
   const doc = sk.doc, sn = slot.data.name;
-  const own = sk.skin && doc.skins?.find((k) => k.name === sk.skin)?.attachments?.[sn]?.[name] ? sk.skin : 'default';
+  const own = sk.ownSkin(sn, name);
   const raw: any = doc.skins?.find((k) => k.name === own)?.attachments?.[sn]?.[name];
   if (!raw) return null;
   if (raw.type === 'linkedmesh') {
@@ -416,7 +416,7 @@ export function seqOwner(sk: Skeleton, slot: Slot): string | null {
   const name = slot.attachmentName;
   if (!name) return null;
   const doc = sk.doc, sn = slot.data.name;
-  const own = sk.skin && doc.skins?.find((k) => k.name === sk.skin)?.attachments?.[sn]?.[name] ? sk.skin : 'default';
+  const own = sk.ownSkin(sn, name);
   const raw: any = doc.skins?.find((k) => k.name === own)?.attachments?.[sn]?.[name];
   if (!raw) return null;
   if (raw.type === 'linkedmesh' && raw.timelines !== false) return ((raw.skin as string | undefined) ?? 'default') + '/' + raw.parent;

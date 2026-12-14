@@ -1,6 +1,6 @@
 import { seqIndexAt, type SequenceData } from '../model/sequence';
 import {
-  getAttachment, resolveLinked, isMesh, isRegion, isWeighted, parseColor,
+  findSkin, getAttachment, resolveLinked, isMesh, isRegion, isWeighted, parseColor,
   type AnimationData, type Attachment, type BoneData, type IkData, type Inherit, type Key,
   type MeshAttachment, type PhysicsData, type RegionAttachment, type SlotData, type SpineDoc,
 } from '../model/doc';
@@ -310,6 +310,8 @@ export class Skeleton {
   boneByName = new Map<string, Bone>();
   slotByName = new Map<string, Slot>();
   skin: string | null = null;
+  /** Skins laid over `skin` (Spine's combined skins, used by the preview). A later skin's attachment wins. */
+  extraSkins: string[] = [];
   x = 0; y = 0; scaleX = 1; scaleY = 1;
   /** Seconds physics has run; advanced by physicsDelta on each updateWorld. */
   time = 0;
@@ -317,7 +319,7 @@ export class Skeleton {
   physicsDelta = 0;
   data: { referenceScale: number };
   private cache: Updatable[] = [];
-  private cacheSkin: string | null | undefined = undefined;
+  private cacheSkin: string | undefined = undefined;
   private resetNext = false;
   private paths = new WeakMap<object, RtPath>();
 
@@ -370,7 +372,7 @@ export class Skeleton {
 
   /** Builds world transforms and applies every constraint in the runtime's update order. */
   updateWorld() {
-    if (this.cacheSkin !== this.skin) this.updateCache();
+    if (this.cacheSkin !== this.skinKey) this.updateCache();
     for (const b of this.bones) b.resetApplied();
     let mode = Physics.pose;
     if (this.resetNext) mode = Physics.reset;
@@ -384,21 +386,37 @@ export class Skeleton {
   /** Starts physics over on the next update, from wherever the bones are then. */
   resetPhysics() { this.resetNext = true; }
 
+  /** The skin and any skins combined over it, first to last. */
+  get activeSkins(): string[] {
+    const list = this.skin ? [this.skin] : [];
+    for (const s of this.extraSkins) if (!list.includes(s)) list.push(s);
+    return list;
+  }
+  private get skinKey() { return (this.skin ?? '') + '|' + this.extraSkins.join('|'); }
+
+  /** Which skin supplies the slot's attachment of this name: the last active skin that has it, else default. */
+  ownSkin(slot: string, key: string): string {
+    const list = this.activeSkins;
+    for (let i = list.length - 1; i >= 0; i--) if (findSkin(this.doc, list[i])?.attachments?.[slot]?.[key]) return list[i];
+    return 'default';
+  }
+
   attachment(slot: Slot): Attachment | undefined {
     if (!slot.attachmentName) return undefined;
-    const a = getAttachment(this.doc, this.skin, slot.data.name, slot.attachmentName);
-    return resolveLinked(this.doc, this.skin, slot.data.name, slot.attachmentName, a);
+    const own = this.extraSkins.length ? this.ownSkin(slot.data.name, slot.attachmentName) : this.skin;
+    const a = getAttachment(this.doc, own, slot.data.name, slot.attachmentName);
+    return resolveLinked(this.doc, own, slot.data.name, slot.attachmentName, a);
   }
 
   // ---- Update order, ported from the runtime's Skeleton.updateCache. ----
   updateCache() {
-    this.cacheSkin = this.skin;
+    this.cacheSkin = this.skinKey;
     const cache = this.cache;
     cache.length = 0;
-    const skin = this.skin ? this.doc.skins?.find((s) => s.name === this.skin) : undefined;
-    const skinCons = new Set<string>([...((skin as any)?.ik ?? []), ...((skin as any)?.transform ?? []), ...((skin as any)?.path ?? []), ...((skin as any)?.physics ?? []), ...((skin as any)?.slider ?? [])]);
+    const skins = this.activeSkins.map((n) => this.doc.skins?.find((s) => s.name === n)).filter(Boolean) as any[];
+    const skinCons = new Set<string>(skins.flatMap((skin) => [...(skin.ik ?? []), ...(skin.transform ?? []), ...(skin.path ?? []), ...(skin.physics ?? []), ...(skin.slider ?? [])]));
     for (const bone of this.bones) { bone.sorted = !!bone.data.skin; bone.active = !bone.sorted; }
-    for (const name of ((skin as any)?.bones ?? []) as string[]) {
+    for (const name of skins.flatMap((skin) => (skin.bones ?? []) as string[])) {
       let bone: Bone | null = this.boneByName.get(name) ?? null;
       while (bone) { bone.sorted = false; bone.active = true; bone = bone.parent; }
     }
@@ -731,9 +749,9 @@ export function applyAnimation(sk: Skeleton, anim: AnimationData | undefined, t:
     if (first(tls.time)) c.time = sample(tls.time, t, 0, (k) => num(k, 'value', 1));
     if (first(tls.mix)) c.mix = sample(tls.mix, t, 0, (k) => num(k, 'value', 1));
   }
-  const skinName = sk.skin ?? 'default';
+  const skinNames = new Set(['default', ...sk.activeSkins]);
   for (const [skin, slots] of Object.entries(anim.attachments ?? {})) {
-    if (skin !== skinName && skin !== 'default') continue;
+    if (!skinNames.has(skin)) continue;
     for (const [slotName, atts] of Object.entries(slots)) {
       const s = sk.slotByName.get(slotName);
       if (!s || !s.attachmentName) continue;

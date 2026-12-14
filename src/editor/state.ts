@@ -25,7 +25,11 @@ export type Tool = 'rotate' | 'translate' | 'scale' | 'shear' | 'length' | 'crea
 export type Mode = 'setup' | 'animate' | 'preview';
 
 /** What a preview track should play, kept so the preview can be rebuilt after the document changes. */
-export interface PreviewTrack { anim: string; loop: boolean; alpha: number; additive: boolean; mix: number | null; fadeOut?: boolean }
+export interface PreviewTrack {
+  anim: string; loop: boolean; alpha: number; additive: boolean; mix: number | null; fadeOut?: boolean;
+  /** Track speed (the entry's timeScale), played backwards, hold the previous track while mixing in, shortest way round for rotations. */
+  speed?: number; reverse?: boolean; hold?: boolean; shortest?: boolean;
+}
 
 type Listener = (why: string) => void;
 
@@ -88,6 +92,8 @@ export class Editor {
   previewTracks: (PreviewTrack | null)[] = [{ anim: '', loop: true, alpha: 1, additive: false, mix: null }];
   previewEvents: { time: number; text: string }[] = [];
   previewClock = 0;
+  /** Skins combined over the current one while previewing, like checking several skins in Spine's preview. */
+  previewSkins: string[] = [];
 
   constructor() { this.rebuild(); }
 
@@ -143,6 +149,10 @@ export class Editor {
     this.previewTracks[track] = { ...t };
     const e = queue ? st.addAnimation(track, t.anim, t.loop, 0) : st.setAnimation(track, t.anim, t.loop);
     e.alpha = t.alpha;
+    e.timeScale = t.speed ?? 1;
+    e.reverse = !!t.reverse;
+    e.holdPrevious = !!t.hold;
+    e.shortestRotation = !!t.shortest;
     if (t.additive && track > 0) e.mixBlend = 3;
     if (t.mix !== null) { if (queue) e.setMixDurationWithDelay(t.mix, 0); else e.mixDuration = t.mix; }
     // The usual game pattern for a one-shot on an upper track: play it, then mix back to whatever is below.
@@ -169,6 +179,7 @@ export class Editor {
   /** Poses the skeleton for the current mode and time. */
   pose(physicsDt = 0) {
     const sk = this.sk;
+    sk.extraSkins = this.mode === 'preview' ? this.previewSkins.filter((n) => n !== this.skin && this.doc.skins?.some((k) => k.name === n)) : [];
     if (this.mode === 'preview' && this.previewState) {
       this.previewClock += physicsDt;
       this.previewState.update(physicsDt);

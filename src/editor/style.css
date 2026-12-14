@@ -187,3 +187,12 @@ button.on.preview { background: #1f5a3c; border-color: #3fbf7f; }
 .wtable .wdel { padding: 0 4px; }
 .bindpick .field.check { display: inline-flex; margin: 0 8px 2px 0; }
 .bindpick .field.check span { font-size: 12px; }
+.pv-opts { margin-top: 3px; font-size: 12px; }
+.pv-opts .muted { font-size: 11px; }
+.pv-status { display: flex; align-items: center; gap: 8px; }
+.pv-prog { flex: 0 0 90px; height: 5px; border-radius: 3px; background: #2a3442; overflow: hidden; }
+.pv-fill { display: block; height: 100%; background: #6fa8ff; }
+.pv-skins { position: relative; }
+.pv-skins > summary { cursor: pointer; padding: 2px 8px; border: 1px solid #3a4658; border-radius: 4px; list-style: none; white-space: nowrap; }
+.pv-skins[open] > summary { background: #2a3442; }
+.pv-skinlist { position: absolute; top: 100%; right: 0; z-index: 30; background: #1b222c; border: 1px solid #3a4658; border-radius: 4px; padding: 6px 8px; display: flex; flex-direction: column; gap: 3px; min-width: 140px; max-height: 260px; overflow: auto; }
