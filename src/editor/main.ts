@@ -7,6 +7,7 @@ import { TreePanel } from './tree';
 import { PropsPanel } from './props';
 import { TimelinePanel } from './timeline';
 import { DrawOrderPanel, ImagesPanel } from './panels';
+import { PreviewPanel } from './preview';
 import { ddDialog, exportDialog, importFromFiles, newProject, openDialog, saveProjectFile } from './files';
 import { autosave, loadAutosave } from './project';
 import { button, dialog, h, readFiles, toast } from './ui';
@@ -16,6 +17,7 @@ const vp = new Viewport(ed);
 const tree = new TreePanel(ed);
 const props = new PropsPanel(ed, vp);
 const timeline = new TimelinePanel(ed);
+const preview = new PreviewPanel(ed);
 const fit = () => vp.fit();
 const images = new ImagesPanel(ed, vp, () => openDialog(ed, fit));
 const order = new DrawOrderPanel(ed);
@@ -72,7 +74,8 @@ function renderToolbar() {
     menu('도움말', [['단축키와 사용법', help], ['스파인 버전 지원 안내', versions]]),
     h('div', { class: 'modes' },
       button('셋업', () => ed.setMode('setup'), { class: ed.mode === 'setup' ? 'on' : '', title: '뼈대와 이미지 배치 (Tab)' }),
-      button('애니메이션', () => ed.setMode('animate'), { class: ed.mode === 'animate' ? 'on anim' : '', title: '키를 넣어 움직임 만들기 (Tab)' })),
+      button('애니메이션', () => ed.setMode('animate'), { class: ed.mode === 'animate' ? 'on anim' : '', title: '키를 넣어 움직임 만들기 (Tab)' }),
+      button('미리보기', () => ed.setMode('preview'), { class: ed.mode === 'preview' ? 'on preview' : '', title: '게임처럼 트랙을 겹치고 동작 사이를 섞어서 재생 (Shift+Tab)' })),
     h('div', { class: 'tools' }, TOOLS.map(([t, label, key, tip]) => button(`${label}`, () => { ed.tool = t; ed.emit('tool'); }, { class: ed.tool === t ? 'on' : '', title: `${tip} (${key})` }))),
     h('span', { class: 'grow' }),
     button('↶', () => ed.doUndo(), { disabled: !ed.canUndo(), title: '되돌리기 (Ctrl+Z)' }),
@@ -81,6 +84,9 @@ function renderToolbar() {
 }
 ed.on((why) => { if (why !== 'time' && why !== 'pose') renderToolbar(); });
 renderToolbar();
+const showBottom = () => { timeline.el.style.display = ed.mode === 'preview' ? 'none' : ''; preview.el.style.display = ed.mode === 'preview' ? '' : 'none'; if (ed.mode === 'preview') preview.render(); };
+ed.on((why) => { if (why === 'mode' || why === 'load') showBottom(); });
+showBottom();
 
 // ---------- layout ----------
 const app = document.getElementById('app')!;
@@ -88,7 +94,7 @@ app.append(
   toolbar,
   h('div', { class: 'main' },
     h('div', { class: 'left' }, tree.el, images.el),
-    h('div', { class: 'center' }, vp.el, timeline.el),
+    h('div', { class: 'center' }, vp.el, timeline.el, preview.el),
     h('div', { class: 'right' }, props.el, order.el)));
 
 // ---------- shortcuts ----------
@@ -112,7 +118,9 @@ window.addEventListener('keydown', (e) => {
   const tool: Record<string, Tool> = { r: 'rotate', t: 'translate', s: 'scale', p: 'pose', b: 'create', m: 'mesh', w: 'weights' };
   if (tool[k]) { ed.tool = tool[k]; ed.emit('tool'); return; }
   if (k === 'f') { fit(); return; }
+  if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); ed.setMode(ed.mode === 'preview' ? 'animate' : 'preview'); return; }
   if (e.key === 'Tab') { e.preventDefault(); ed.setMode(ed.mode === 'setup' ? 'animate' : 'setup'); return; }
+  if (e.code === 'Space' && ed.mode === 'preview') { e.preventDefault(); ed.playing = !ed.playing; preview.render(); return; }
   if (e.code === 'Space' && ed.mode === 'animate') { e.preventDefault(); timeline.togglePlay(); return; }
   if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); del(); return; }
   if (k === 'k' && ed.mode === 'animate' && ed.sel?.kind === 'bone') { const n = ed.sel.name; ed.edit('키', () => ed.keyBone(n, ['rotate', 'translate', 'scale'])); return; }
@@ -185,7 +193,7 @@ function help() {
       h('li', {}, '파일 > 내보내기에서 게임에 맞는 스파인 버전을 골라요. 다키스트 던전은 전용 메뉴를 써요.')),
     h('h4', {}, '단축키'),
     h('div', { class: 'kbd-list' },
-      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], [', .', '이전 / 다음 프레임'], ['K', '선택한 뼈 키 넣기'], ['F / 더블클릭', '화면 맞추기'], ['Shift+클릭', '여러 개 고르기'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
+      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], [', .', '이전 / 다음 프레임'], ['K', '선택한 뼈 키 넣기'], ['F / 더블클릭', '화면 맞추기'], ['Shift+클릭', '여러 개 고르기'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
     [['닫기', () => {}]]);
 }
 function versions() {
@@ -197,4 +205,4 @@ function versions() {
 }
 
 // For automation and debugging from the browser console.
-(window as any).studio = { ed, vp, tree, props, timeline, images, order };
+(window as any).studio = { ed, vp, tree, props, timeline, preview, images, order, importFiles: (files: Record<string, Uint8Array>) => importFromFiles(ed, files, fit) };

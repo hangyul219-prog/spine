@@ -3,6 +3,8 @@
 import { newDoc, defaultSkin, type AnimationData, type SpineDoc } from '../model/doc';
 import { prune, setKey } from '../model/keys';
 import { Skeleton, animationDuration, applyAnimation } from '../pose/skeleton';
+import { buildAnimations, type SpineEvent } from '../pose/animation';
+import { AnimationState, AnimationStateData, type TrackEntry } from '../pose/state';
 
 export interface ImageEntry { name: string; canvas: HTMLCanvasElement; w: number; h: number; version: number }
 
@@ -16,7 +18,10 @@ export type Sel =
   | null;
 
 export type Tool = 'rotate' | 'translate' | 'scale' | 'create' | 'pose' | 'mesh' | 'weights';
-export type Mode = 'setup' | 'animate';
+export type Mode = 'setup' | 'animate' | 'preview';
+
+/** What a preview track should play, kept so the preview can be rebuilt after the document changes. */
+export interface PreviewTrack { anim: string; loop: boolean; alpha: number; additive: boolean; mix: number | null; fadeOut?: boolean }
 
 type Listener = (why: string) => void;
 
@@ -48,6 +53,14 @@ export class Editor {
   private listeners = new Set<Listener>();
   private pending: string | null = null;
 
+  /** Preview mode: the runtime's track player, its crossfade settings and what each track was last told. */
+  previewState: AnimationState | null = null;
+  previewMixDefault = 0.2;
+  previewMixes: { from: string; to: string; duration: number }[] = [];
+  previewTracks: (PreviewTrack | null)[] = [{ anim: '', loop: true, alpha: 1, additive: false, mix: null }];
+  previewEvents: { time: number; text: string }[] = [];
+  previewClock = 0;
+
   constructor() { this.rebuild(); }
 
   on(f: Listener) { this.listeners.add(f); return () => this.listeners.delete(f); }
@@ -60,13 +73,79 @@ export class Editor {
   rebuild() {
     this.sk = new Skeleton(this.doc);
     this.sk.skin = this.skin;
+    if (this.mode === 'preview') this.startPreview();
     this.pose();
+  }
+
+  /** A fresh track player on the current skeleton, replaying what each track was set to. */
+  startPreview() {
+    const data = new AnimationStateData(buildAnimations(this.sk));
+    data.defaultMix = this.previewMixDefault;
+    for (const m of this.previewMixes) data.setMix(m.from, m.to, m.duration);
+    const st = new AnimationState(data);
+    st.listeners.push({
+      event: (e: TrackEntry, ev: SpineEvent) => this.logPreview(`${e.trackIndex}번 트랙 ${e.animation.name}: 이벤트 "${ev.name}"` + (ev.stringValue ? ` (${ev.stringValue})` : '')),
+      complete: (e: TrackEntry) => this.logPreview(`${e.trackIndex}번 트랙 ${e.animation.name} 한 바퀴 끝`),
+    });
+    this.previewState = st;
+    this.sk.setToSetup();
+    this.sk.resetPhysics();
+    this.previewTracks.forEach((t, i) => { if (t?.anim && data.animations.has(t.anim)) this.previewSet(i, t, false); });
+  }
+
+  private logPreview(text: string) {
+    this.previewEvents.unshift({ time: this.previewClock, text });
+    this.previewEvents.length = Math.min(this.previewEvents.length, 30);
+  }
+
+  /** Mix settings changed: carry them into the running player without restarting it. */
+  previewMixChanged() {
+    const d = this.previewState?.data;
+    if (!d) return;
+    d.defaultMix = this.previewMixDefault;
+    d.mixes.clear();
+    for (const m of this.previewMixes) d.setMix(m.from, m.to, m.duration);
+    this.emit('preview');
+  }
+
+  /** Plays an animation on a track now (crossfading from what was there), or queues it after the current one. */
+  previewSet(track: number, t: PreviewTrack, queue: boolean) {
+    const st = this.previewState;
+    if (!st || !st.data.animations.has(t.anim)) return;
+    this.previewTracks[track] = { ...t };
+    const e = queue ? st.addAnimation(track, t.anim, t.loop, 0) : st.setAnimation(track, t.anim, t.loop);
+    e.alpha = t.alpha;
+    if (t.additive && track > 0) e.mixBlend = 3;
+    if (t.mix !== null) { if (queue) e.setMixDurationWithDelay(t.mix, 0); else e.mixDuration = t.mix; }
+    // The usual game pattern for a one-shot on an upper track: play it, then mix back to whatever is below.
+    if (t.fadeOut && !t.loop) st.addEmptyAnimation(track, t.mix ?? st.data.defaultMix, 0);
+    this.emit('preview');
+  }
+
+  /** Fades a track out to nothing over its mix time. */
+  previewEmpty(track: number) {
+    const st = this.previewState;
+    if (!st) return;
+    st.setEmptyAnimation(track, this.previewTracks[track]?.mix ?? this.previewMixDefault);
+    this.emit('preview');
+  }
+
+  previewRestart() {
+    this.previewEvents = [];
+    this.previewClock = 0;
+    this.startPreview();
+    this.pose();
+    this.emit('preview');
   }
 
   /** Poses the skeleton for the current mode and time. */
   pose(physicsDt = 0) {
     const sk = this.sk;
-    if (this.mode === 'animate' && this.current) applyAnimation(sk, this.current, this.time);
+    if (this.mode === 'preview' && this.previewState) {
+      this.previewClock += physicsDt;
+      this.previewState.update(physicsDt);
+      this.previewState.apply(sk);
+    } else if (this.mode === 'animate' && this.current) applyAnimation(sk, this.current, this.time);
     else sk.setToSetup();
     sk.physicsDelta = physicsDt;
     sk.updateWorld();
@@ -168,6 +247,17 @@ export class Editor {
     this.mode = m;
     if (m === 'animate' && !this.anim) this.ensureAnimation();
     if (m === 'setup') this.playing = false;
+    if (m === 'preview') {
+      const first = this.previewTracks[0];
+      if (first && !first.anim) first.anim = this.anim ?? Object.keys(this.doc.animations ?? {})[0] ?? '';
+      this.previewEvents = [];
+      this.previewClock = 0;
+      this.startPreview();
+      this.playing = true;
+    } else {
+      this.previewState = null;
+      if (m === 'animate') this.playing = false;
+    }
     this.pose();
     this.emit('mode');
   }
@@ -220,6 +310,7 @@ export class Editor {
 
   /** Physics springs need a stepped pose each frame while playing. */
   tick(dt: number) {
+    if (this.mode === 'preview') { this.pose(this.playing ? dt * this.speed : 0); if (this.playing) this.emit('time'); return; }
     if (!this.playing || !this.current) { this.pose(dt); return; }
     let t = this.time + dt * this.speed;
     const dur = this.duration;

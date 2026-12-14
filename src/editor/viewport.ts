@@ -45,7 +45,7 @@ export class Viewport {
     const loop = (now: number) => {
       const dt = Math.min(0.1, (now - this.last) / 1000);
       this.last = now;
-      if (ed.playing) ed.tick(dt);
+      if (ed.playing || ed.mode === 'preview') ed.tick(dt);
       else if (ed.sk.physics.length && ed.mode === 'animate') ed.pose(dt);
       this.draw();
       requestAnimationFrame(loop);
@@ -162,7 +162,7 @@ export class Viewport {
       c.strokeStyle = '#7dff9a'; c.beginPath(); c.moveTo(ax, ay); c.lineTo(this.mouse.x, this.mouse.y); c.stroke();
     }
     // Mode frame and hint.
-    if (ed.mode === 'animate') { c.strokeStyle = '#e0544b'; c.lineWidth = 3; c.strokeRect(1.5, 1.5, this.w - 3, this.h - 3); c.lineWidth = 1; }
+    if (ed.mode !== 'setup') { c.strokeStyle = ed.mode === 'animate' ? '#e0544b' : '#3fbf7f'; c.lineWidth = 3; c.strokeRect(1.5, 1.5, this.w - 3, this.h - 3); c.lineWidth = 1; }
     c.fillStyle = '#9aa3b5'; c.font = '12px system-ui, sans-serif';
     c.fillText(`${this.hint}  x ${this.mouse.wx.toFixed(1)}  y ${this.mouse.wy.toFixed(1)}  ${Math.round(this.cam.zoom * 100)}%`, 10, this.h - 10);
   }
@@ -304,7 +304,7 @@ export class Viewport {
     this.ov.focus();
     this.ov.setPointerCapture(e.pointerId);
     const ed = this.ed, sx = e.offsetX, sy = e.offsetY, [wx, wy] = this.toWorld(sx, sy);
-    if (e.button === 1 || e.button === 2 || this.spaceDown) { this.drag = { kind: 'pan', sx, sy, wx, wy, data: { ...this.cam } }; return; }
+    if (e.button === 1 || e.button === 2 || this.spaceDown || ed.mode === 'preview') { this.drag = { kind: 'pan', sx, sy, wx, wy, data: { ...this.cam } }; return; }
     if (e.button !== 0) return;
     const tool = ed.tool;
 
