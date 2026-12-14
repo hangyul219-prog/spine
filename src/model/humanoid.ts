@@ -168,9 +168,10 @@ function assignSides(doc: SpineDoc, limbs: Limb[]): Limb[] {
 
 // ---------------------------------------------------------------- motions
 
-export type MotionKind = 'idle' | 'blink' | 'walk' | 'run' | 'combat' | 'attack' | 'hit' | 'jump';
+export type MotionKind = 'idle' | 'blink' | 'walk' | 'run' | 'combat' | 'attack' | 'hit' | 'jump' | 'defend' | 'sit' | 'death';
+type ActKind = 'combat' | 'attack' | 'hit' | 'jump' | 'defend' | 'sit' | 'death';
 export interface MotionOptions { name?: string; duration?: number; stride?: number; energy?: number }
-export const MOTION_NAMES: Record<MotionKind, string> = { idle: 'idle', blink: 'blink', walk: 'walk', run: 'run', combat: 'combat', attack: 'attack', hit: 'hit', jump: 'jump' };
+export const MOTION_NAMES: Record<MotionKind, string> = { idle: 'idle', blink: 'blink', walk: 'walk', run: 'run', combat: 'combat', attack: 'attack', hit: 'hit', jump: 'jump', defend: 'defend', sit: 'sit', death: 'death' };
 
 /** Writes (replacing) a looping animation for a human-shaped skeleton. Returns the animation name and notes on what it could not do. */
 export function makeMotion(doc: SpineDoc, kind: MotionKind, o: MotionOptions = {}): { name: string; notes: string[] } {
@@ -196,7 +197,7 @@ export function makeMotion(doc: SpineDoc, kind: MotionKind, o: MotionOptions = {
 
 type Fn = (p: number) => number;
 /** Periodic channel sampled at n keys over one loop, joined by Catmull-Rom beziers so it stays smooth across the loop. */
-function cyc(a: AnimationData, bone: string, tl: 'rotate' | 'translate' | 'scale', d: number, n: number, fx: Fn, fy?: Fn, base?: [number, number]) {
+function cyc(a: AnimationData, bone: string, tl: 'rotate' | 'translate' | 'scale', d: number, n: number, fx: Fn, fy?: Fn, base?: [number, number], loop = true) {
   const ks: Key[] = [];
   const vals = (p: number) => (tl === 'rotate' ? [fx(p)] : [fx(p) + (base?.[0] ?? 0), fy!(p) + (base?.[1] ?? 0)]);
   const samples = Array.from({ length: n + 1 }, (_, i) => vals(i / n));
@@ -207,7 +208,7 @@ function cyc(a: AnimationData, bone: string, tl: 'rotate' | 'translate' | 'scale
     if (i < n) {
       const dt = d / n, c: number[] = [];
       v.forEach((_, j) => {
-        const s0 = slope(samples, i, j, n, dt), s1 = slope(samples, i + 1, j, n, dt);
+        const s0 = slope(samples, i, j, n, dt, loop), s1 = slope(samples, i + 1, j, n, dt, loop);
         c.push(r(t + dt / 3), r(v[j] + s0 * dt / 3), r(t + dt * 2 / 3), r(samples[i + 1][j] - s1 * dt / 3));
       });
       // A straight, steady stretch stays linear; anything else gets the bezier.
@@ -218,8 +219,10 @@ function cyc(a: AnimationData, bone: string, tl: 'rotate' | 'translate' | 'scale
   }
   ((a.bones ??= {})[bone] ??= {})[tl] = ks;
 }
-function slope(s: number[][], i: number, j: number, n: number, dt: number) {
-  // samples[n] repeats samples[0]: neighbours wrap around the loop (Catmull-Rom).
+function slope(s: number[][], i: number, j: number, n: number, dt: number, loop = true) {
+  // samples[n] repeats samples[0]: neighbours wrap around the loop (Catmull-Rom). An open (one-shot) curve uses one-sided ends.
+  if (!loop && i === 0) return (s[1][j] - s[0][j]) / dt;
+  if (!loop && i === n) return (s[n][j] - s[n - 1][j]) / dt;
   const prev = i === 0 ? s[n - 1][j] : s[i - 1][j], here = s[i][j], next = i === n ? s[1][j] : s[i + 1][j];
   void here;
   return (next - prev) / (2 * dt);
@@ -380,7 +383,7 @@ function keyed(a: AnimationData, bone: string, tl: 'rotate' | 'translate', spec:
 }
 
 /** Battle stance, attack, hit reaction and jump: posed keys with eases, feet planted through IK targets or solved FK. */
-function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: 'combat' | 'attack' | 'hit' | 'jump', o: MotionOptions, notes: string[]) {
+function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: ActKind, o: MotionOptions, notes: string[]) {
   const L = R.legLength, f = R.facing, e = o.energy ?? 1;
   const m = (v: number) => v * e; // motion size
   const front = R.arms.find((x) => x.side === 'front'), back = R.arms.find((x) => x.side === 'back');
@@ -439,6 +442,54 @@ function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: 'combat' |
     if (back) { T(back.upper, 'rotate', [[0, S.bUp, SNAP], [h * 1.4, -f * m(25), OUT], [d, S.bUp]]); T(back.lower, 'rotate', [[0, S.bLo, SNAP], [h * 1.6, f * 40, OUT], [d, S.bLo]]); }
     F(legF, [[0, S.footF]], [[0, 0, SNAP], [h, f * m(12), OUT], [d, 0]]);
     F(legB, [[0, S.footB]], [[0, f * -4]]);
+  } else if (kind === 'defend') {
+    // Brace behind the guard: drop low, turn the shoulder in, arms up in front of the face; a small shudder, then back.
+    d = o.duration ?? 1;
+    const b = d * 0.16, j = d * 0.3, hold = d * 0.62;
+    T(R.hip, 'translate', [[0, S.hip, SNAP], [b, hipXY(-0.07, -0.17 * e - 0.02), OUT], [j, hipXY(-0.09, -0.18 * e - 0.02), EASE], [hold, hipXY(-0.07, -0.17 * e - 0.02), EASE], [d, S.hip]]);
+    T(R.hip, 'rotate', [[0, S.hipR, SNAP], [b, f * m(6), OUT], [d, S.hipR]]);
+    T(R.spine, 'rotate', [[0, S.spine, SNAP], [b, -f * m(16), OUT], [j, -f * m(13), EASE], [hold, -f * m(16), EASE], [d, S.spine]]);
+    T(R.chest, 'rotate', [[0, S.chest, SNAP], [b, -f * m(6), OUT], [d, S.chest]]);
+    T(R.head, 'rotate', [[0, S.head, SNAP], [b, f * m(22), OUT], [j, f * m(18), EASE], [hold, f * m(22), EASE], [d, S.head]]);
+    if (front) { T(front.upper, 'rotate', [[0, S.fUp, SNAP], [b, f * m(80), OUT], [j, f * m(74), EASE], [hold, f * m(80), EASE], [d, S.fUp]]); T(front.lower, 'rotate', [[0, S.fLo, SNAP], [b, f * 105, OUT], [d, S.fLo]]); }
+    if (back) { T(back.upper, 'rotate', [[0, S.bUp, SNAP], [b, f * m(60), OUT], [j, f * m(54), EASE], [hold, f * m(60), EASE], [d, S.bUp]]); T(back.lower, 'rotate', [[0, S.bLo, SNAP], [b, f * 115, OUT], [d, S.bLo]]); }
+    F(legF, [[0, S.footF]], [[0, 0]]);
+    F(legB, [[0, S.footB]], [[0, f * -4, SNAP], [b, f * -12, OUT], [hold, f * -12, EASE], [d, f * -4]]);
+  } else if (kind === 'sit') {
+    // Sit down on the ground (a camp pose): hips go back and down, knees come up, forearms rest on the knees, then breathe.
+    d = o.duration ?? 2.4;
+    const dn = d * 0.3, st = d * 0.4, br = (d - st) / 2;
+    const seat = hipXY(-0.18, -0.8), breath = hipXY(-0.18, -0.8 + 0.008 * e);
+    T(R.hip, 'translate', [[0, [0, 0], IN], [dn * 0.55, hipXY(-0.1, -0.35), EASE], [dn, hipXY(-0.18, -0.82), OUT], [st, seat, EASE], [st + br, breath, EASE], [d, seat]]);
+    T(R.hip, 'rotate', [[0, 0, IN], [dn, f * 10, OUT], [d, f * 10]]);
+    T(R.spine, 'rotate', [[0, 0, IN], [dn * 0.55, -f * 30, EASE], [dn, -f * 12, OUT], [st, -f * 16, EASE], [st + br, -f * (16 - m(2)), EASE], [d, -f * 16]]);
+    T(R.chest, 'rotate', [[0, 0, IN], [dn, -f * 4, OUT], [st + br, -f * (4 - m(1.5)), EASE], [d, -f * 4]]);
+    T(R.head, 'rotate', [[0, 0, IN], [dn * 0.55, f * 12, EASE], [st, f * 8, EASE], [st + br, f * 6, EASE], [d, f * 8]]);
+    for (const arm of R.arms) {
+      const k = arm.side === 'front' ? 1 : 0.8;
+      T(arm.upper, 'rotate', [[0, 0, IN], [dn * 0.55, -f * 30 * k, EASE], [dn, f * 35 * k, OUT], [st, f * 40 * k, EASE], [d, f * 40 * k]]);
+      T(arm.lower, 'rotate', [[0, 0, IN], [dn, f * 50, OUT], [st, f * 45, EASE], [d, f * 45]]);
+    }
+    const seated = (x: number): Spec => [[0, [0, 0], IN], [dn * 0.55, [0, 0], EASE], [dn, [x * L, 0], OUT], [d, [x * L, 0]]];
+    F(legF, seated(0.38), [[0, 0, IN], [dn, f * 20, OUT], [d, f * 20]]);
+    F(legB, seated(0.3), [[0, 0, IN], [dn, f * 16, OUT], [d, f * 16]]);
+  } else if (kind === 'death') {
+    // Knees give, the body folds back and hits the ground, a small bounce, then still. Ends lying down: does not loop.
+    d = o.duration ?? 1.4;
+    const g = d * 0.22, fl = d * 0.48, hit = d * 0.62, bo = d * 0.7, rest = d * 0.82;
+    T(R.hip, 'translate', [[0, S.hip, OUT], [g, hipXY(-0.06, -0.3), IN], [fl, hipXY(-0.24, -0.62), IN], [hit, hipXY(-0.34, -0.86), SNAP], [bo, hipXY(-0.35, -0.82), IN], [rest, hipXY(-0.36, -0.86), EASE], [d, hipXY(-0.36, -0.86)]]);
+    T(R.hip, 'rotate', [[0, S.hipR, OUT], [g, f * 6, IN], [hit, f * 20, SNAP], [d, f * 20]]);
+    T(R.spine, 'rotate', [[0, S.spine, OUT], [g, -f * m(24), IN], [fl, f * 26, IN], [hit, f * 66, SNAP], [bo, f * 58, IN], [rest, f * 66, EASE], [d, f * 66]]);
+    T(R.chest, 'rotate', [[0, S.chest, OUT], [g, -f * 6, IN], [hit, f * 4, SNAP], [bo, f * 10, IN], [rest, f * 2, EASE], [d, f * 2]]);
+    T(R.head, 'rotate', [[0, S.head, OUT], [g, f * 28, IN], [fl, -f * 10, IN], [hit, -f * 2, SNAP], [bo, -f * 16, IN], [rest, -f * 2, EASE], [d, -f * 2]]);
+    for (const arm of R.arms) {
+      const k = arm.side === 'front' ? 1 : 0.7;
+      T(arm.upper, 'rotate', [[0, arm.side === 'front' ? S.fUp : S.bUp, OUT], [g, f * 20 * k, IN], [fl, f * 110 * k, IN], [hit, f * 150 * k, SNAP], [bo, f * 135 * k, IN], [rest, f * 150 * k, EASE], [d, f * 150 * k]]);
+      T(arm.lower, 'rotate', [[0, arm.side === 'front' ? S.fLo : S.bLo, OUT], [g, f * 30, IN], [hit, f * 10, SNAP], [bo, f * 30, IN], [rest, f * 8, EASE], [d, f * 8]]);
+    }
+    const slide = (x: number): Spec => [[0, [x, 0] as [number, number], OUT], [g, [x, 0], IN], [hit, [x + 0.42 * L, 0], SNAP], [bo, [x + 0.42 * L, 0.06 * L], IN], [rest, [x + 0.42 * L, 0], EASE], [d, [x + 0.42 * L, 0]]];
+    F(legF, slide(S.footF[0]), [[0, 0, OUT], [g, 0, IN], [hit, f * 40, SNAP], [d, f * 40]]);
+    F(legB, slide(S.footB[0] + 0.25 * L), [[0, f * -4, OUT], [g, 0, IN], [hit, f * 36, SNAP], [d, f * 36]]);
   } else {
     // Jump: crouch, push off with the arms thrown up, tuck in the air, land soft, stand.
     d = o.duration ?? 1.1;
@@ -477,7 +528,7 @@ function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: 'combat' |
     const n = Math.max(24, Math.round(d * 90));
     const pathOf = new Map(fkLegs.map((l) => [l, worldFoot(tracks.find((t) => t.leg === l && !t.foot)!.spec)]));
     const rotOf = new Map(fkLegs.map((l) => [l, tracks.find((t) => t.leg === l && t.foot)?.spec]));
-    bakeFkLegs(doc, a, R, fkLegs, d, n, (l, p) => evalSpec(pathOf.get(l)!, p * d), (l, p) => { const sp = rotOf.get(l); return sp ? evalSpec(sp, p * d)[0] : 0; });
+    bakeFkLegs(doc, a, R, fkLegs, d, n, (l, p) => evalSpec(pathOf.get(l)!, p * d), (l, p) => { const sp = rotOf.get(l); return sp ? evalSpec(sp, p * d)[0] : 0; }, kind !== 'sit' && kind !== 'death');
   }
   if (!R.legs.length) notes.push('다리 뼈를 찾지 못해 다리는 움직이지 않아요.');
   if (!R.arms.length) notes.push('팔 뼈를 찾지 못해 팔 동작은 빠졌어요.');
@@ -497,7 +548,7 @@ function legGeometry(doc: SpineDoc, R: HumanRoles) {
 function ensureEvent(doc: SpineDoc, name: string) { (doc.events ??= {})[name] ??= {}; }
 
 /** Legs without IK: solve thigh and shin angles at each sample so the ankle follows the path, then key them. */
-function bakeFkLegs(doc: SpineDoc, a: AnimationData, R: HumanRoles, legs: Limb[], d: number, n: number, path: (l: Limb, p: number) => [number, number], rot: (l: Limb, p: number) => number) {
+function bakeFkLegs(doc: SpineDoc, a: AnimationData, R: HumanRoles, legs: Limb[], d: number, n: number, path: (l: Limb, p: number) => [number, number], rot: (l: Limb, p: number) => number, loop = true) {
   const draft: AnimationData = { ...a, bones: { ...(a.bones ?? {}) } };
   for (const l of legs) { delete draft.bones![l.upper]; delete draft.bones![l.lower]; if (l.end) delete draft.bones![l.end]; }
   const sk = new Skeleton(doc);
@@ -557,8 +608,8 @@ function bakeFkLegs(doc: SpineDoc, a: AnimationData, R: HumanRoles, legs: Limb[]
   for (const [bone, vals] of out) {
     // Unwrap so the keys never jump a full turn, then sample-key with smooth tangents.
     for (let i = 1; i < vals.length; i++) vals[i] = vals[i - 1] + wrap(vals[i] - vals[i - 1]);
-    vals[n] = vals[0];
-    cyc(a, bone, 'rotate', d, n, (p) => vals[Math.round(p * n)]);
+    if (loop) vals[n] = vals[0];
+    cyc(a, bone, 'rotate', d, n, (p) => vals[Math.round(p * n)], undefined, undefined, loop);
   }
 }
 const push = (m: Map<string, number[]>, k: string, v: number) => (m.get(k) ?? m.set(k, []).get(k)!).push(v);

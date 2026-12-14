@@ -80,7 +80,7 @@ describe('human rig and motions', () => {
 });
 
 describe('posed actions', () => {
-  for (const kind of ['combat', 'attack', 'hit', 'jump'] as const) {
+  for (const kind of ['combat', 'attack', 'hit', 'jump', 'defend', 'sit', 'death'] as const) {
     it(`${kind}: IK and solved-FK rigs put the feet in the same places`, () => {
       const ik = newDoc(); addHumanRig(ik); const made = makeMotion(ik, kind);
       expect(made.notes).toEqual([]);
@@ -93,7 +93,8 @@ describe('posed actions', () => {
         worst = Math.max(worst, Math.hypot(a[0] - b[0], a[1] - b[1]));
       }
       expect(worst).toBeLessThan(4);
-      // Starts and ends on the same pose so it loops or hands back cleanly.
+      // Starts and ends on the same pose so it loops or hands back cleanly (sitting and dying end in a new pose).
+      if (kind === 'sit' || kind === 'death') return;
       const s = ankleAt(ik, kind, 0, 'front-hand'), e = ankleAt(ik, kind, d, 'front-hand');
       expect(Math.hypot(s[0] - e[0], s[1] - e[1])).toBeLessThan(0.01);
     });

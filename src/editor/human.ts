@@ -21,8 +21,8 @@ export async function humanRigDialog(ed: Editor) {
   }], ['취소', () => {}]]);
 }
 
-const KINDS: [MotionKind, string][] = [['idle', '대기 (숨쉬기 + 눈 깜빡임)'], ['walk', '걷기'], ['run', '뛰기'], ['combat', '전투 대기 (자세 잡고 숨쉬기)'], ['attack', '공격 (뒤로 당겼다 내지르기)'], ['hit', '맞기 (뒤로 밀렸다 돌아오기)'], ['jump', '점프'], ['blink', '눈 깜빡임만']];
-const DEFAULT_LEN: Record<MotionKind, number> = { idle: 3.2, walk: 1.05, run: 0.66, blink: 0.4, combat: 1.2, attack: 0.9, hit: 0.6, jump: 1.1 };
+const KINDS: [MotionKind, string][] = [['idle', '대기 (숨쉬기 + 눈 깜빡임)'], ['walk', '걷기'], ['run', '뛰기'], ['combat', '전투 대기 (자세 잡고 숨쉬기)'], ['attack', '공격 (뒤로 당겼다 내지르기)'], ['hit', '맞기 (뒤로 밀렸다 돌아오기)'], ['jump', '점프'], ['defend', '막기 (웅크리고 버티기)'], ['sit', '앉기 (땅에 앉아 쉬기)'], ['death', '쓰러지기 (뒤로 넘어져 눕기)'], ['blink', '눈 깜빡임만']];
+const DEFAULT_LEN: Record<MotionKind, number> = { idle: 3.2, walk: 1.05, run: 0.66, blink: 0.4, combat: 1.2, attack: 0.9, hit: 0.6, jump: 1.1, defend: 1, sit: 2.4, death: 1.4 };
 
 export async function motionDialog(ed: Editor) {
   const R = findHuman(ed.doc);
@@ -48,7 +48,7 @@ export async function motionDialog(ed: Editor) {
     toast(`"${res.name}" 애니메이션을 만들었어요.` + (res.notes.length ? ' ' + res.notes.join(' ') : ''), res.notes.length ? 8000 : 3500);
   }], ['취소', () => {}]]);
 }
-const DEFAULT_STRIDE: Record<MotionKind, number> = { idle: 0, walk: 0.72, run: 1.1, blink: 0, combat: 0, attack: 0, hit: 0, jump: 0 };
+const DEFAULT_STRIDE: Record<MotionKind, number> = { idle: 0, walk: 0.72, run: 1.1, blink: 0, combat: 0, attack: 0, hit: 0, jump: 0, defend: 0, sit: 0, death: 0 };
 
 /** Wooden-mannequin pictures on every body bone, so the rig can be seen moving before real art goes on. */
 export function dressMannequin(ed: Editor, prefix: string, u: number) {
