@@ -268,3 +268,31 @@ export function unweight(m: MeshAttachment, world: (i: number) => [number, numbe
 
 const round = (v: number) => Math.round(v * 100) / 100;
 const round6 = (v: number) => Math.round(v * 1e5) / 1e5;
+
+/**
+ * An outline mesh with inside points every `spacing` pixels, so a piece can bend smoothly where weights change
+ * (a limb at its joints). Inside points too close to the outline are left out to avoid sliver triangles.
+ */
+export function denseOutlineMesh(r: RegionAttachment, imgW: number, imgH: number, alpha: (x: number, y: number) => number, spacing: number, detail = 14): MeshAttachment {
+  const base = outlineMesh(r, imgW, imgH, alpha, detail, 1);
+  const hull = base.hull ?? base.uvs.length / 2;
+  const poly = base.uvs.slice(0, hull * 2);
+  const uvs = poly.slice();
+  const step = Math.max(2, spacing);
+  const near = (x: number, y: number) => {
+    for (let i = 0; i < hull; i++) {
+      const j = (i + 1) % hull;
+      const ax = poly[i * 2] * imgW, ay = poly[i * 2 + 1] * imgH, bx = poly[j * 2] * imgW, by = poly[j * 2 + 1] * imgH;
+      const dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy;
+      const t = l ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l)) : 0;
+      if (Math.hypot(x - ax - dx * t, y - ay - dy * t) < step * 0.45) return true;
+    }
+    return false;
+  };
+  const nx = Math.max(1, Math.round(imgW / step)), ny = Math.max(1, Math.round(imgH / step));
+  for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) {
+    const x = (i / nx) * imgW, y = (j / ny) * imgH;
+    if (pointInPolygon(x / imgW, y / imgH, poly) && !near(x, y)) uvs.push(x / imgW, y / imgH);
+  }
+  return finishMesh(r, uvs, hull);
+}

@@ -404,17 +404,18 @@ export class PropsPanel {
             const ax = this.artAxis(img); if (ax === null) return;
             ed.edit('그림 세우기', () => { r.rotation = round(-ax); if (!r.rotation) delete r.rotation; });
           }, { title: '그림의 긴 축이 뼈 방향(오른쪽)과 같아지게 이미지를 돌려요' }))));
-      const cut = { overlap: 12 };
+      const cut = { overlap: 12, mesh: true };
       this.body.append(this.section('뼈대로 나누기',
         h('div', { class: 'info' }, '캐릭터가 한 장으로 그려진 그림이면, 위에 뼈를 그려 두고 누르세요. 뼈마다 가까운 부분을 잘라 따로 슬롯을 만들어요. 관절은 조금씩 겹치게 잘라서 굽혀도 틈이 안 보여요.'),
         numField('겹치는 폭 (픽셀)', cut.overlap, (v) => { cut.overlap = v; }, { min: 0, max: 80, digits: 0 }),
+        checkField('조각을 메시로 만들어 관절에서 휘게', cut.mesh, (v) => { cut.mesh = v; }),
         h('div', { class: 'row' }, button('뼈대로 나누기', () => {
-          const res = splitPicture(ed, slot, key, r, img, cut.overlap);
+          const res = splitPicture(ed, slot, key, r, img, cut.overlap, cut.mesh);
           if (res.error) toast(res.error, 6000);
           else {
             const miss = res.missing ?? [];
             const more = miss.length ? ` 뼈 ${miss.length > 4 ? miss.slice(0, 4).join(', ') + ` 외 ${miss.length - 4}개` : miss.join(', ')}는 그림에서 보이는 부분이 거의 없어 조각을 만들지 않았어요. 가려진 뒤쪽 팔다리라면 따로 그려 넣으면 돼요.` : '';
-            toast(`그림을 ${res.pieces}조각으로 나눴어요. 원래 그림은 슬롯 "${slot}"에 꺼 둔 채로 남아 있어요.` + more, miss.length ? 10000 : 6000);
+            toast(`그림을 ${res.pieces}조각으로 나눴어요${cut.mesh ? '. 조각은 메시라서 팔꿈치·무릎을 굽히면 이웃 뼈와 같이 휘어요' : ''}. 원래 그림은 슬롯 "${slot}"에 꺼 둔 채로 남아 있어요.` + more, miss.length ? 10000 : 6000);
           }
         }, { class: 'primary' }))));
       const cols = { c: 4, r: 4, detail: 10, inner: 3 };

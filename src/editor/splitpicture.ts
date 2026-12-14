@@ -4,6 +4,8 @@
 
 import { defaultSkin, uniqueName, type RegionAttachment } from '../model/doc';
 import { slotTaken } from '../model/ops';
+import { autoWeights, denseOutlineMesh, type BoneLike } from '../model/mesh';
+import type { Piece } from '../model/splitart';
 import { pieceOrder, sideOf, splitByBones, type Segment } from '../model/splitart';
 import { regionWorld } from '../pose/skeleton';
 import { entryFromCanvas } from './images';
@@ -13,7 +15,7 @@ const NOT_BODY = /target|(^|[-_])ik([-_]|$)|ctrl|control/i;
 const EXTRA = /hair|tail|cape|cloak|skirt|scarf|ribbon|(^|[-_ ])ears?([-_ \d]|$)|wing|머리카락|꼬리|망토|치마|목도리|리본|날개/i;
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
-export function splitPicture(ed: Editor, slot: string, key: string, r: RegionAttachment, img: string, overlap: number): { pieces: number; error?: string; missing?: string[] } {
+export function splitPicture(ed: Editor, slot: string, key: string, r: RegionAttachment, img: string, overlap: number, mesh = false): { pieces: number; error?: string; missing?: string[] } {
   const e = ed.images.get(img);
   if (!e) return { pieces: 0, error: '그림 파일이 없어서 나눌 수 없어요.' };
   const so = ed.sk.slotByName.get(slot);
@@ -70,11 +72,34 @@ export function splitPicture(ed: Editor, slot: string, key: string, r: RegionAtt
       if (src.color) ns.color = src.color;
       if (src.blend) ns.blend = src.blend;
       doc.slots!.splice(at++, 0, ns);
-      (skin.attachments![slotName] ??= {})[name] = region;
+      (skin.attachments![slotName] ??= {})[name] = mesh ? bendingMesh(ed, p, region, bone, segs) : region;
     }
     // The whole picture stays in its slot, switched off, for comparing or going back.
     delete src.attachment;
   });
   ed.emit('images');
   return { pieces: pieces.length, missing: segs.map((g) => g.name).filter((nm) => !pieces.some((p) => p.bone === nm)) };
+}
+
+/**
+ * The piece as a mesh weighted to its own bone and to the bones it meets at its joints (its parent, and its
+ * children in the same limb), so the overlap at an elbow or knee bends with both bones instead of folding.
+ * A limb does not pull the body: the body piece only blends along its own chain.
+ */
+function bendingMesh(ed: Editor, p: Piece, region: RegionAttachment, bone: string, segs: Segment[]) {
+  const sk = ed.sk, b = sk.boneByName.get(bone)!;
+  const alpha = (x: number, y: number) => p.data[(y * p.w + x) * 4 + 3];
+  const spacing = Math.max(8, Math.min(32, Math.min(p.w, p.h) / 3));
+  const m = denseOutlineMesh(region, p.w, p.h, alpha, spacing);
+  const group = segs.find((g) => g.name === bone)?.group;
+  const names = [bone];
+  const parent = b.parent;
+  // Only joints inside one limb or along the body blend; a limb's root (shoulder, hip) stays on its own bone,
+  // where blending into the body would pinch the limb when it swings.
+  if (parent?.parent && segs.some((g) => g.name === parent.data.name && g.group === group)) names.push(parent.data.name);
+  for (const g of segs) if (g.group === group && sk.boneByName.get(g.name)?.parent === b) names.push(g.name);
+  const like = (n: string): BoneLike => { const o = sk.boneByName.get(n)!; return { index: o.index, a: o.a, b: o.b, c: o.c, d: o.d, worldX: o.worldX, worldY: o.worldY, length: o.data.length ?? 0 }; };
+  const world = (i: number) => b.localToWorld(m.vertices[i * 2], m.vertices[i * 2 + 1]) as [number, number];
+  if (names.length > 1) m.vertices = autoWeights(m, world, names.map(like), 1.5);
+  return m;
 }
