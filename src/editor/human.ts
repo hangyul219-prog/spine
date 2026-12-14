@@ -5,7 +5,7 @@ import type { Editor } from './state';
 import { checkField, dialog, h, numField, selectField, toast } from './ui';
 import { entryFromCanvas } from './images';
 import type { RegionAttachment } from '../model/doc';
-import { fitHumanToArt, partKind } from '../model/fitrig';
+import { fitHumanToArt, josa, partKind } from '../model/fitrig';
 
 export async function humanRigDialog(ed: Editor) {
   const st = { height: 360, dress: true };
@@ -145,7 +145,7 @@ export async function fitArtDialog(ed: Editor) {
     ed.edit('그림에 사람 뼈대 맞추기', () => { res = fitHumanToArt(ed.doc); });
     if (!res.ok) { toast(res.notes.join(' '), 7000); return; }
     ed.select({ kind: 'bone', name: res.prefix + 'hip' });
-    const extra = [res.guessed.length ? `${res.guessed.join(', ')}은 그림이 없어 몸 비율로 짐작했어요.` : '', ...res.notes].filter(Boolean).join(' ');
+    const extra = [res.guessed.length ? `${res.guessed.join(', ')}${josa(res.guessed[res.guessed.length - 1], '은', '는')} 그림이 없어 몸 비율로 짐작했어요.` : '', ...res.notes].filter(Boolean).join(' ');
     toast(`조각 ${res.bound.length}개를 사람 뼈대에 붙였어요. 이제 자동 동작으로 움직여 보세요.` + (extra ? ' ' + extra : ''), extra ? 9000 : 4500);
   }], ['취소', () => {}]]);
 }

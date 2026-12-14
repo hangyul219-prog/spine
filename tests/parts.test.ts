@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { borderColor, crop, findParts, keyOut, principalAxis, removeSpecks } from '../src/model/parts';
+import { borderColor, crop, findParts, findPartsMasked, keyOut, principalAxis, removeSpecks } from '../src/model/parts';
 
 function sheet(w: number, h: number, bg: [number, number, number, number]) {
   const d = new Uint8ClampedArray(w * h * 4);
@@ -45,5 +45,21 @@ describe('parts sheets', () => {
     const a = principalAxis(d, w, h);
     expect(a.angle).toBeCloseTo(45, 0);
     expect(a.elongation).toBeGreaterThan(0.8);
+  });
+});
+
+describe('pieces whose boxes overlap', () => {
+  it('keeps a boot and a long handle apart and cuts each without the other', () => {
+    const w = 60, h = 60, d = new Uint8ClampedArray(w * h * 4);
+    const dot = (x: number, y: number, c: number) => { const i = (y * w + x) * 4; d[i] = c; d[i + 1] = c; d[i + 2] = c; d[i + 3] = 255; };
+    for (let y = 30; y < 40; y++) for (let x = 2; x < 22; x++) dot(x, y, 100); // boot
+    for (let k = 0; k < 50; k++) for (let t = 0; t < 3; t++) dot(8 + k, 58 - k + t > 59 ? 59 : 58 - k + t, 200); // handle crossing the boot's box diagonally
+    // The handle passes the boot's corner box but keeps a few pixels away from the boot itself.
+    const { boxes, labels } = findPartsMasked(d, w, h, { gap: 2, minArea: 20 });
+    expect(boxes.length).toBe(2);
+    const boot = boxes.find((b) => b.w === 20)!;
+    const piece = crop(d, w, boot, 0, labels);
+    let other = 0; for (let i = 0; i < piece.data.length; i += 4) if (piece.data[i + 3] && piece.data[i] === 200) other++;
+    expect(other).toBe(0);
   });
 });

@@ -2,7 +2,7 @@
 // image generators deliver them. Finds each piece, takes a flat background colour out, and removes small stray marks
 // such as joint pins or guide dots. Works on raw RGBA so it can be tested without a browser.
 
-export interface Box { x: number; y: number; w: number; h: number; area: number }
+export interface Box { x: number; y: number; w: number; h: number; area: number; ids?: number[] }
 export interface CutOptions { alphaMin?: number; gap?: number; minArea?: number; tolerance?: number; keepRatio?: number }
 
 /** The background colour if the border of the picture is mostly one opaque colour, else null. */
@@ -72,26 +72,57 @@ export function label(rgba: Uint8ClampedArray | Uint8Array, w: number, h: number
 }
 
 /**
- * Finds the pieces of a parts sheet: opaque islands, merged when closer than `gap` pixels (a shield and its strap),
- * dropping islands smaller than `minArea` pixels (joint pins, dots, stray marks). Sorted in reading order.
+ * Finds the pieces of a parts sheet: opaque islands, merged when their pixels come closer than `gap` pixels (a shield
+ * and its strap), dropping islands smaller than `minArea` pixels (joint pins, dots, stray marks). Two pieces whose boxes
+ * overlap but whose pixels stay apart (a boot tucked under a long axe handle) stay separate. Sorted in reading order.
+ * Each box carries `ids`: the island labels it is made of, for cutting it out with `crop(..., mask)`.
  */
 export function findParts(rgba: Uint8ClampedArray | Uint8Array, w: number, h: number, o: CutOptions = {}): Box[] {
-  const { boxes } = label(rgba, w, h, o.alphaMin ?? 16);
+  return findPartsMasked(rgba, w, h, o).boxes;
+}
+
+export function findPartsMasked(rgba: Uint8ClampedArray | Uint8Array, w: number, h: number, o: CutOptions = {}): { boxes: Box[]; labels: Int32Array } {
+  const { labels, boxes } = label(rgba, w, h, o.alphaMin ?? 16);
   const minArea = o.minArea ?? Math.max(64, (w * h) / 20000), gap = o.gap ?? 6;
-  let list = boxes.filter((b) => b.area >= minArea).map((b) => ({ ...b }));
-  for (let merged = true; merged;) {
-    merged = false;
-    for (let i = 0; i < list.length && !merged; i++) for (let j = i + 1; j < list.length; j++) {
-      const a = list[i], b = list[j];
-      if (a.x - gap <= b.x + b.w && b.x - gap <= a.x + a.w && a.y - gap <= b.y + b.h && b.y - gap <= a.y + a.h) {
-        const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
-        list[i] = { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y, area: a.area + b.area };
-        list.splice(j, 1); merged = true; break;
+  const keep = boxes.map((b) => b.area >= minArea);
+  // Grow every kept island by half the gap: islands within `gap` pixels of each other now touch.
+  const rad = Math.max(0, Math.ceil(gap / 2));
+  const grown = new Int32Array(w * h);
+  for (let i = 0; i < labels.length; i++) if (labels[i] && keep[labels[i] - 1]) grown[i] = labels[i];
+  const parent = boxes.map((_, i) => i + 1);
+  const find = (a: number): number => { while (parent[a - 1] !== a) { parent[a - 1] = parent[parent[a - 1] - 1]; a = parent[a - 1]; } return a; };
+  const join = (a: number, b: number) => { a = find(a); b = find(b); if (a !== b) parent[Math.max(a, b) - 1] = Math.min(a, b); };
+  if (rad) {
+    // Square dilation in two passes; where two islands' growth meets, they join.
+    const pass = (src: Int32Array, horizontal: boolean) => {
+      const out = new Int32Array(w * h);
+      const lines = horizontal ? h : w, len = horizontal ? w : h;
+      for (let l = 0; l < lines; l++) for (let k = 0; k < len; k++) {
+        const idx = horizontal ? l * w + k : k * w + l;
+        const v = src[idx];
+        if (!v) continue;
+        for (let d = -rad; d <= rad; d++) {
+          const kk = k + d;
+          if (kk < 0 || kk >= len) continue;
+          const j = horizontal ? l * w + kk : kk * w + l;
+          if (!out[j]) out[j] = v; else if (out[j] !== v) join(out[j], v);
+        }
       }
-    }
+      return out;
+    };
+    pass(pass(grown, true), false);
   }
+  const groups = new Map<number, Box & { ids: number[] }>();
+  boxes.forEach((b, i) => {
+    if (!keep[i]) return;
+    const root = find(i + 1), g = groups.get(root);
+    if (!g) { groups.set(root, { ...b, ids: [i + 1] }); return; }
+    const x = Math.min(g.x, b.x), y = Math.min(g.y, b.y);
+    g.w = Math.max(g.x + g.w, b.x + b.w) - x; g.h = Math.max(g.y + g.h, b.y + b.h) - y; g.x = x; g.y = y; g.area += b.area; g.ids.push(i + 1);
+  });
+  const list = [...groups.values()];
   const row = Math.max(8, Math.min(...list.map((b) => b.h), h) / 2);
-  return list.sort((a, b) => (Math.abs(a.y - b.y) < row ? a.x - b.x : a.y - b.y));
+  return { boxes: list.sort((a, b) => (Math.abs(a.y - b.y) < row ? a.x - b.x : a.y - b.y)), labels };
 }
 
 /**
@@ -111,14 +142,33 @@ export function removeSpecks(rgba: Uint8ClampedArray | Uint8Array, w: number, h:
   return n;
 }
 
-/** Copies a box out of a sheet, with `pad` empty pixels around it (texture packers bleed into the padding). */
-export function crop(rgba: Uint8ClampedArray | Uint8Array, w: number, b: Box, pad = 2): { data: Uint8ClampedArray; w: number; h: number } {
+/**
+ * Copies a box out of a sheet, with `pad` empty pixels around it (texture packers bleed into the padding). With the
+ * sheet's `labels` (from findPartsMasked), only the box's own islands are copied, so a neighbour reaching into the box
+ * stays out; faint edge pixels next to its islands come along.
+ */
+export function crop(rgba: Uint8ClampedArray | Uint8Array, w: number, b: Box, pad = 2, labels?: Int32Array): { data: Uint8ClampedArray; w: number; h: number } {
   const ow = b.w + pad * 2, oh = b.h + pad * 2, out = new Uint8ClampedArray(ow * oh * 4);
+  const own = labels && b.ids ? new Set(b.ids) : null;
   for (let y = 0; y < b.h; y++) {
     const src = ((b.y + y) * w + b.x) * 4;
-    out.set(rgba.subarray(src, src + b.w * 4), ((y + pad) * ow + pad) * 4);
+    if (!own) { out.set(rgba.subarray(src, src + b.w * 4), ((y + pad) * ow + pad) * 4); continue; }
+    for (let x = 0; x < b.w; x++) {
+      const i = (b.y + y) * w + b.x + x, id = labels![i];
+      if (id ? !own.has(id) : !nearOwn(labels!, w, i, own)) continue;
+      out.set(rgba.subarray(i * 4, i * 4 + 4), ((y + pad) * ow + pad + x) * 4);
+    }
   }
   return { data: out, w: ow, h: oh };
+}
+/** An unlabelled (faint) pixel that touches one of the piece's own islands. */
+function nearOwn(labels: Int32Array, w: number, i: number, own: Set<number>) {
+  const x = i % w;
+  for (const j of [i - 1, i + 1, i - w, i + w]) {
+    if (j < 0 || j >= labels.length || (Math.abs((j % w) - x) > 1)) continue;
+    if (own.has(labels[j])) return true;
+  }
+  return false;
 }
 
 /** Angle in degrees (y up, counter-clockwise) of the long axis of the opaque pixels, and how elongated they are (0..1). */

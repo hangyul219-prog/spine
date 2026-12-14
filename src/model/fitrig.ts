@@ -18,9 +18,9 @@ const RAD = Math.PI / 180;
 const KINDS: [PartKind, RegExp][] = [
   ['eye', /eye|pupil|iris|(^|[^가-힣])눈($|[^썹])/],
   ['hair', /hair|bang|ponytail|braid|머리카락|앞머리|뒷머리|옆머리|땋/],
-  ['hand', /hand|fist|palm|finger|glove|wrist|손|주먹/],
+  ['hand', /hand(?!le)|fist|palm|finger|glove|wrist|(^|[^손])손(?!잡)|주먹/],
   ['forearm', /fore[-_ ]?arm|lower[-_ ]?arm|arm[-_ ]?(lower|low|2|b)(?![a-z])|bracer|아래팔|팔뚝|전완/],
-  ['upperArm', /upper[-_ ]?arm|arm[-_ ]?(upper|up|1|a)(?![a-z])|bicep|shoulder|pauldron|윗팔|위팔|상완|어깨/],
+  ['upperArm', /upper[-_ ]?arm|arm[-_ ]?(upper|up|1|a)(?![a-z])|bicep|윗팔|위팔|상완/],
   ['arm', /arm(?!o)|sleeve|팔|소매/],
   ['foot', /foot|feet|shoe|boot|toe|sabaton|발|신발|구두/],
   ['shin', /shin|calf|lower[-_ ]?leg|leg[-_ ]?(lower|low|2|b)(?![a-z])|greave|정강|종아리/],
@@ -32,6 +32,22 @@ const KINDS: [PartKind, RegExp][] = [
   ['hip', /hip|pelvi|waist|belt|skirt|loin|tasset|골반|엉덩|허리띠|치마|벨트/],
   ['torso', /torso|body|spine|belly|abdom|trunk|tunic|coat|armou?r|몸|허리|배|갑옷|옷/],
 ];
+/**
+ * Worn and held things, by name: each follows the bone it is worn on rather than whatever bone its picture
+ * happens to sit nearest (a hanging cape is nearest the hand, an axe head nearest a foot).
+ * 'hand', 'upper-arm' and 'shin' pick the nearer side.
+ */
+const GEAR: [RegExp, 'hand' | 'upper-arm' | 'shin' | 'chest' | 'neck' | 'hip' | 'head'][] = [
+  [/axe|sword|blade|shaft|haft|handle|spear|lance|mace|hammer|staff|wand|shield|dagger|knife|bow(?!l)|gun|pistol|rifle|musket|club|flail|whip|scythe|torch|lantern|weapon|도끼|검|칼|창(?!문)|방패|지팡이|망치|활|총|무기|횃불|등불/, 'hand'],
+  [/pauldron|spaulder|shoulder|어깨/, 'upper-arm'],
+  [/knee|poleyn|무릎/, 'shin'],
+  [/cape|cloak|mantle|망토|케이프/, 'chest'],
+  [/backpack|pack|quiver|tank|satchel|배낭|화살통|등짐/, 'chest'],
+  [/scarf|collar|cowl|gorget|stole|목도리|스카프|옷깃/, 'neck'],
+  [/tabard|loin|apron|sash|faul|허리천|앞치마|천자락/, 'hip'],
+  [/crown|horn|plume|뿔|왕관|깃털/, 'head'],
+];
+
 const SKIP = /shadow|ground|floor|\bbg\b|background|그림자|바닥|배경/;
 const FRONT = /(^|[-_ .])(front|fr|f|near|right|r)([-_ .]|$)|^(front|near)|(front|near)$|앞|오른/;
 const BACK = /(^|[-_ .])(back|bk|b|far|rear|left|l)([-_ .]|$)|^(back|far|rear)|(back|far|rear)$|뒤|왼/;
@@ -53,6 +69,8 @@ interface Part { slot: string; kind: PartKind; order: number; side?: 'front' | '
 export function partKind(name: string): PartKind | null {
   const n = name.toLowerCase();
   if (SKIP.test(n)) return null;
+  // Worn or held gear is not a body part, whatever else its name says ('axe_head', 'kneecap').
+  if (GEAR.some(([re]) => re.test(n))) return null;
   for (const [k, re] of KINDS) if (re.test(n)) return k;
   return null;
 }
@@ -274,12 +292,20 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string } = {}): FitRe
   const segs = [...world.entries()].filter(([n]) => n.startsWith(made.prefix) && !n.endsWith('-target')).map(([n, w]) => {
     const b = doc.bones.find((x) => x.name === n)!; return { n, a: w.at, b: add(w.at, [Math.cos(w.rot * RAD) * (b.length ?? 0), Math.sin(w.rot * RAD) * (b.length ?? 0)]) as P };
   });
+  const usable = segs.filter((s) => !s.n.startsWith(N('hair')) || of('hair').length);
+  const nearest = (c: P, among = usable) => among.reduce((m, s) => { const dd = segDist(c, s.a, s.b); return dd < m.d ? { d: dd, n: s.n } : m; }, { d: Infinity, n: '' });
   for (const l of loose) {
     const slot = slots.find((s) => s.name === l.slot)!;
     if (slot.bone !== doc.bones[0].name) continue;
     const c = centroid(l.pts);
-    const best = segs.reduce((m, s) => { const dd = segDist(c, s.a, s.b); return dd < m.d ? { d: dd, n: s.n } : m; }, { d: Infinity, n: '' });
-    if (best.n) { move(l.slot, best.n); res.notes.push(`이름으로 부위를 알 수 없는 ${l.slot}은 가장 가까운 ${best.n}에 붙였어요.`); }
+    const nm = l.slot.toLowerCase(), gear = GEAR.find(([re]) => re.test(nm))?.[1];
+    if (gear) {
+      const two = gear === 'hand' || gear === 'upper-arm' || gear === 'shin';
+      const n = two ? nearest(c, usable.filter((s) => s.n === N(`front-${gear}`) || s.n === N(`back-${gear}`))).n : N(gear);
+      if (n) { move(l.slot, n); continue; }
+    }
+    const best = nearest(c);
+    if (best.n) { move(l.slot, best.n); res.notes.push(`이름으로 부위를 알 수 없는 ${l.slot}${josa(l.slot, '은', '는')} 가장 가까운 ${best.n}에 붙였어요.`); }
   }
   if (Object.keys(doc.animations ?? {}).length) res.notes.push('이미 있던 애니메이션의 메시 변형 키는 옮기지 않았어요.');
   res.ok = true;
@@ -370,6 +396,13 @@ function segDist(p: P, a: P, b: P) {
   const ab = sub(b, a), t = Math.max(0, Math.min(1, ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / (ab[0] ** 2 + ab[1] ** 2 || 1)));
   return dist(p, add(a, mul(ab, t)));
 }
+/** Korean particle after a word: 은/는, 이/가, 을/를 by whether its last syllable ends in a consonant. */
+export function josa(word: string, withFinal: string, without: string) {
+  const ch = word.trim().slice(-1), c = ch.charCodeAt(0);
+  if (c >= 0xac00 && c <= 0xd7a3) return (c - 0xac00) % 28 ? withFinal : without;
+  return /[a-z]/i.test(ch) ? (/[lmnr]/i.test(ch) ? withFinal : without) : /[0-9]/.test(ch) ? ('013678'.includes(ch) ? withFinal : without) : without;
+}
+
 function sideOf(name: string): 'front' | 'back' | undefined {
   const n = name.toLowerCase();
   const fr = FRONT.test(n), bk = BACK.test(n);

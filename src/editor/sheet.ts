@@ -1,7 +1,7 @@
 // Parts sheets and the reference underlay: cuts a sheet of pieces into separate images, and puts a finished
 // illustration under the stage so pieces can be lined up on it.
 
-import { borderColor, crop, findParts, keyOut, removeSpecks, type CutOptions } from '../model/parts';
+import { borderColor, crop, findPartsMasked, keyOut, removeSpecks, type CutOptions } from '../model/parts';
 import { canvasToPng, decodeImage, entryFromCanvas, stripExt } from './images';
 import type { Editor } from './state';
 import { checkField, dialog, h, numField, toast } from './ui';
@@ -18,11 +18,11 @@ export function cutSheet(ed: Editor, name: string, o: SheetOptions = {}): string
     const bg = borderColor(data, img.w, img.h);
     if (bg) keyOut(data, bg, o.tolerance ?? 60);
   }
-  const boxes = findParts(data, img.w, img.h, o);
+  const { boxes, labels } = findPartsMasked(data, img.w, img.h, o);
   const prefix = o.prefix ?? stripExt(name) + '_';
   const out: string[] = [];
   boxes.forEach((b, i) => {
-    const piece = crop(data, img.w, b, o.pad ?? 2);
+    const piece = crop(data, img.w, b, o.pad ?? 2, labels);
     if (o.removePins !== false) removeSpecks(piece.data, piece.w, piece.h, o.keepRatio ?? 0.02);
     const c = document.createElement('canvas');
     c.width = piece.w; c.height = piece.h;

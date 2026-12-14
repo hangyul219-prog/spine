@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { newDoc, type RegionAttachment, type SpineDoc } from '../src/model/doc';
 import { addHumanRig, findHuman, makeMotion } from '../src/model/humanoid';
-import { fitHumanToArt, partKind } from '../src/model/fitrig';
+import { fitHumanToArt, josa, partKind } from '../src/model/fitrig';
 import { applyAnimation, Skeleton } from '../src/pose/skeleton';
 
 type P = [number, number];
@@ -49,6 +49,35 @@ describe('fitting the human rig to a cut-out picture', () => {
     expect(partKind('머리카락')).toBe('hair');
     expect(partKind('armor_chest')).toBe('chest');
     expect(partKind('shadow')).toBeNull();
+    // Gear is not a body part, whatever else its name holds.
+    expect(partKind('axe_head')).toBeNull();
+    expect(partKind('sword_handle')).toBeNull();
+    expect(partKind('kneecap_front')).toBeNull();
+    expect(partKind('손잡이')).toBeNull();
+    expect(josa('허벅지', '은', '는')).toBe('는');
+    expect(josa('발', '은', '는')).toBe('은');
+  });
+  it('worn and held gear follows the bone it is worn on, not the nearest one', () => {
+    const { art, joints } = cutOut(400, false, [0, 0]);
+    const skin = art.skins![0].attachments!;
+    const add = (name: string, at: P, w = 30, h = 30) => { art.slots!.push({ name, bone: 'root', attachment: name }); skin[name] = { [name]: { x: at[0], y: at[1], width: w, height: h } }; };
+    const hb = joints.get('back-hand:tip')!, hf = joints.get('front-hand:tip')!, ft = joints.get('back-foot')!;
+    add('axe_head', [hb[0] + 4, ft[1] + 20]);        // hangs lowest, by the feet
+    add('cape', [hf[0], hf[1] - 10], 60, 140);       // hangs by the front hand
+    add('backpack', [joints.get('chest')![0] - 40, joints.get('chest:tip')![1]]);
+    add('spaulder_front', joints.get('front-upper-arm')!);
+    add('kneecap_back', joints.get('back-shin')!);
+    add('trinket', joints.get('head:tip')!, 10, 10);
+    const res = fitHumanToArt(art);
+    expect(res.ok).toBe(true);
+    const boneOf = (n: string) => art.slots!.find((s) => s.name === n)!.bone;
+    expect(boneOf('axe_head')).toMatch(/-hand$/);
+    expect(boneOf('cape')).toBe('chest');
+    expect(boneOf('backpack')).toBe('chest');
+    expect(boneOf('spaulder_front')).toMatch(/-upper-arm$/);
+    expect(boneOf('kneecap_back')).toMatch(/-shin$/);
+    expect(boneOf('trinket')).not.toMatch(/^hair/);
+    expect(res.notes.join(' ')).toContain('trinket는');
   });
   for (const [label, height, mirror, shift] of [['right-facing', 360, false, [0, 0]], ['left-facing, larger, moved', 520, true, [240, 35]]] as const) {
     it(`${label}: joints land on the drawn joints, pictures stay put, and the motions run`, () => {
