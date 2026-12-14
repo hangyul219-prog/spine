@@ -99,6 +99,8 @@ export function dialog(title: string, body: HTMLElement, actions: [string, () =>
     );
     back.append(box);
     back.addEventListener('pointerdown', (e) => { if (e.target === back) close(); });
+    // Esc closes from anywhere inside, even a field that keeps its own keys (caught before the field sees it).
+    back.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }, true);
     document.body.append(back);
     (box.querySelector('input,select,button') as HTMLElement | null)?.focus();
   });

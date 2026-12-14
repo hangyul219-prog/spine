@@ -134,6 +134,9 @@ function del() {
   else tree.deleteSel();
 }
 window.addEventListener('keydown', (e) => {
+  // An open dialog takes the keyboard: Esc closes it, and no editor shortcut runs underneath it.
+  const modal = document.querySelector('.modal-back');
+  if (modal) { if (e.key === 'Escape') modal.dispatchEvent(new PointerEvent('pointerdown')); return; }
   if (isTyping()) return;
   const mod = e.ctrlKey || e.metaKey;
   const k = e.key.toLowerCase();

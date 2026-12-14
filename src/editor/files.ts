@@ -28,7 +28,9 @@ export async function importFromFiles(ed: Editor, files: Record<string, Uint8Arr
     if (r.doc === ed.doc) { ed.images = r.images; ed.dirty = true; ed.rebuild(); ed.emit('doc:psd'); }
     else ed.load(r.doc, r.images, r.name);
     onFit();
-    if (r.notes.length) showNotes('불러오기', r.notes);
+    // One line is just what was loaded; warnings come as more lines and get a dialog so they aren't missed.
+    if (r.notes.length === 1) toast(r.notes[0], 5000);
+    else if (r.notes.length) showNotes('불러오기', r.notes);
   } catch (e) {
     console.error(e);
     toast('불러오지 못했어요: ' + (e as Error).message, 6000);

@@ -795,7 +795,14 @@ function dropDeforms(doc: SpineDoc, skin: string, slot: string, key: string) {
 
 async function ask(title: string, value: string): Promise<string | null> {
   const inp = h('input', { type: 'text', value }) as HTMLInputElement;
-  inp.addEventListener('keydown', (e) => e.stopPropagation());
+  // Enter confirms and Esc cancels, like any name box; the default name starts selected so typing replaces it.
+  inp.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    const box = inp.closest('.modal');
+    if (e.key === 'Enter') { e.preventDefault(); (box?.querySelector('.modal-actions button.primary') as HTMLElement | null)?.click(); }
+    else if (e.key === 'Escape') { e.preventDefault(); (box?.querySelectorAll('.modal-actions button')[1] as HTMLElement | null)?.click(); }
+  });
+  setTimeout(() => inp.select());
   let out: string | null = null;
   await dialog(title, h('div', {}, inp), [['확인', () => { out = inp.value.trim() || null; }], ['취소', () => {}]]);
   return out;

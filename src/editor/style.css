@@ -48,6 +48,9 @@ input[type=color] { padding: 0; width: 32px; height: 22px; }
 .images { flex: 1; border-top: 1px solid var(--line); }
 .props { flex: 1.6; }
 .draworder { flex: 1; border-top: 1px solid var(--line); }
+.draworder .info { padding: 0 8px; }
+.draworder .list-row.moved > .grow { color: var(--accent); }
+.draworder .row { padding: 0 8px 4px; }
 
 .tree-search { margin: 4px 6px; }
 .tree-body { overflow: auto; flex: 1; padding-bottom: 20px; }

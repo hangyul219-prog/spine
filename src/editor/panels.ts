@@ -87,9 +87,11 @@ export class DrawOrderPanel {
     const anim = ed.mode === 'animate' && ed.current;
     const order = (anim ? ed.sk.drawOrder : ed.sk.slots).map((s) => s.data.name);
     const top = [...order].reverse();
+    // In animate mode, slots that sit somewhere other than their setup place at this time are marked.
+    const moved = new Set(anim ? offsetsFromDrawOrder(ed.sk.slots.map((s) => s.data.name), order).map((o) => o.slot) : []);
     top.forEach((n, i) => {
       const sel = ed.sel?.kind === 'slot' && ed.sel.name === n;
-      const row = h('div', { class: 'list-row' + (sel ? ' sel' : ''), draggable: true },
+      const row = h('div', { class: 'list-row' + (sel ? ' sel' : '') + (moved.has(n) ? ' moved' : ''), draggable: true, title: moved.has(n) ? '이 슬롯을 셋업 자리에서 옮겼어요' : '' },
         h('span', { class: 'grow', onclick: () => ed.select({ kind: 'slot', name: n }) }, n),
         button('▲', () => this.move(n, +1), { title: '앞으로' }),
         button('▼', () => this.move(n, -1), { title: '뒤로' }));
@@ -98,7 +100,25 @@ export class DrawOrderPanel {
       row.addEventListener('drop', (e) => { const m = e.dataTransfer!.getData('text/x-order'); if (m && m !== n) this.moveTo(m, order.length - 1 - i); });
       this.body.append(row);
     });
-    if (anim) this.body.prepend(h('div', { class: 'info' }, '애니메이션 모드: 바꾸면 지금 시간에 순서 키가 들어가요.'));
+    if (anim) {
+      const a = ed.current!, t = Math.round(ed.time * 1e4) / 1e4;
+      const here = a.drawOrder?.findIndex((q) => Math.abs((q.time ?? 0) - t) < 1e-4) ?? -1;
+      const tools = h('div', { class: 'row' },
+        button('셋업 순서로', () => this.keySetup(), { title: '지금 시간에 셋업 순서 키를 넣어요 (앞에서 바꾼 순서를 여기서 되돌릴 때)' }),
+        here >= 0 ? button('이 시간 키 지우기', () => ed.edit('순서 키 지우기', () => { a.drawOrder!.splice(here, 1); if (!a.drawOrder!.length) delete a.drawOrder; })) : null);
+      this.body.prepend(h('div', { class: 'info' }, '애니메이션 모드: 바꾸면 지금 시간에 순서 키가 들어가요. 옮긴 슬롯은 색으로 보여요.'), tools);
+    }
+  }
+
+  private keySetup() {
+    const ed = this.ed, a = ed.current!;
+    const t = Math.round(ed.time * 1e4) / 1e4;
+    ed.edit('순서 키', () => {
+      a.drawOrder ??= [];
+      const k = a.drawOrder.find((q) => Math.abs((q.time ?? 0) - t) < 1e-4);
+      if (k) delete k.offsets;
+      else { a.drawOrder.push(t ? { time: t } : {}); a.drawOrder.sort((p, q) => (p.time ?? 0) - (q.time ?? 0)); }
+    });
   }
 
   private move(name: string, dir: number) {
