@@ -173,7 +173,8 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
     const d = box(pack.flatMap((l) => l.pts)).cx - chestBox.cx;
     if (Math.abs(d) > 0.02 * H) { facing = d > 0 ? -1 : 1; res.notes.push(`등에 멘 ${pack[0].slot}의 반대쪽을 앞으로 봤어요.`); }
   }
-  if (!facing) for (const l of [LF, LB]) if (l.toe) facing += Math.sign(l.toe[0] - l.ankle[0]);
+  // A toe counts only when the foot clearly points sideways: one drawn toward the viewer points down.
+  if (!facing) for (const l of [LF, LB]) if (l.toe && Math.abs(l.toe[0] - l.ankle[0]) > 0.35 * dist(l.toe, l.ankle)) facing += Math.sign(l.toe[0] - l.ankle[0]);
   if (!facing && of('eye').length) facing = Math.sign(box(all(of('eye'))).cx - headBox.cx);
   const f: 1 | -1 = facing < 0 ? -1 : 1;
   for (const l of [LF, LB]) {

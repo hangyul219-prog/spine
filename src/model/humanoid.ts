@@ -140,15 +140,30 @@ export function findHuman(doc: SpineDoc): HumanRoles {
   // Facing and leg length from the setup pose.
   const sk = new Skeleton(doc); sk.setToSetup(); sk.updateWorld();
   const leg = roles.legs[0];
+  // Facing: feet that clearly point one way (a foot drawn toward the viewer points down and says nothing),
+  // else a level pelvis bone (the rig template and fitted rigs point it forward), else the knee's lean, else the head.
+  let vote = 0;
+  for (const l of roles.legs) {
+    if (!l.end) continue;
+    const e = sk.findBone(l.end), len = e.data.length ?? 0;
+    if (len <= 0) continue;
+    const dx = e.tip()[0] - e.worldX;
+    if (Math.abs(dx) > 0.35 * len) vote += Math.sign(dx);
+  }
+  if (!vote && roles.hip) {
+    const hb = sk.findBone(roles.hip), len = hb.data.length ?? 0, dx = hb.tip()[0] - hb.worldX;
+    if (len > 0 && Math.abs(dx) > 0.7 * len) vote = Math.sign(dx);
+  }
   if (leg) {
     const top = sk.findBone(leg.upper), end = sk.findBone(leg.end ?? leg.lower), mid = sk.findBone(leg.lower);
     const ankle: [number, number] = leg.end ? [end.worldX, end.worldY] : mid.tip();
     roles.legLength = Math.hypot(ankle[0] - top.worldX, ankle[1] - top.worldY) || 100;
-    if (leg.end && (end.data.length ?? 0) > 0) { const tip = end.tip(); if (Math.abs(tip[0] - end.worldX) > 1e-3) roles.facing = tip[0] >= end.worldX ? 1 : -1; }
-    else { const knee = [mid.worldX, mid.worldY]; const lean = knee[0] - (top.worldX + ankle[0]) / 2; if (Math.abs(lean) > 1e-3) roles.facing = lean > 0 ? 1 : -1; }
-  } else if (roles.head) {
-    const h = sk.findBone(roles.head); const t = h.tip(); if (Math.abs(t[0] - h.worldX) > 1e-3 && Math.abs(t[1] - h.worldY) < Math.abs(t[0] - h.worldX)) roles.facing = t[0] > h.worldX ? 1 : -1;
+    if (!vote) { const lean = mid.worldX - (top.worldX + ankle[0]) / 2; if (Math.abs(lean) > 1e-3) vote = Math.sign(lean); }
   }
+  if (!vote && roles.head) {
+    const h = sk.findBone(roles.head); const t = h.tip(); if (Math.abs(t[0] - h.worldX) > 1e-3 && Math.abs(t[1] - h.worldY) < Math.abs(t[0] - h.worldX)) vote = Math.sign(t[0] - h.worldX);
+  }
+  if (vote) roles.facing = vote > 0 ? 1 : -1;
   return roles;
 }
 

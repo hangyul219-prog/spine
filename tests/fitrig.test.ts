@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { newDoc, type RegionAttachment, type SpineDoc } from '../src/model/doc';
 import { addHumanRig, findHuman, makeMotion } from '../src/model/humanoid';
+import { mirrorSkeleton } from '../src/model/mirror';
 import { fitHumanToArt, josa, partKind } from '../src/model/fitrig';
 import { applyAnimation, Skeleton } from '../src/pose/skeleton';
 
@@ -118,6 +119,13 @@ describe('fitting the human rig to a cut-out picture', () => {
     const b = make();
     fitHumanToArt(b, { facing: -1 });
     expect(findHuman(b).facing).toBe(-1);
+  });
+  it('feet drawn pointing down say nothing about facing: the level pelvis decides', () => {
+    const doc = newDoc(); addHumanRig(doc, { height: 400 });
+    for (const b of doc.bones) if (/-foot$/.test(b.name)) b.rotation = -90 - 2; // toes straight down, a hair back
+    expect(findHuman(doc).facing).toBe(1);
+    mirrorSkeleton(doc);
+    expect(findHuman(doc).facing).toBe(-1);
   });
   for (const [label, height, mirror, shift] of [['right-facing', 360, false, [0, 0]], ['left-facing, larger, moved', 520, true, [240, 35]]] as const) {
     it(`${label}: joints land on the drawn joints, pictures stay put, and the motions run`, () => {
