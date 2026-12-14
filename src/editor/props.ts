@@ -3,6 +3,7 @@
 import { colorHex, defaultSkin, findSkin, imagePath, isMesh, isRegion, isWeighted, uniqueName, type Inherit, type MeshAttachment, type RegionAttachment, type SpineDoc } from '../model/doc';
 import { autoWeights, gridMesh, outlineMesh, unweight, type BoneLike } from '../model/mesh';
 import { setKey } from '../model/keys';
+import { findFrames, seqPath, seqFrame, SEQ_MODES, type SequenceData } from '../model/sequence';
 import { addImageSlot, renameAttachment, renameBone, renameSlot, slotTaken } from '../model/ops';
 import { meshWorld } from '../pose/skeleton';
 import { alphaReader } from './images';
@@ -233,6 +234,61 @@ export class PropsPanel {
     })));
   }
 
+  // ---------- sequence (flip-book frames) ----------
+  private sequence(a: (RegionAttachment | MeshAttachment) & { sequence?: SequenceData }, skin: string, slot: string, key: string) {
+    const ed = this.ed, seq = a.sequence;
+    if (ed.mode !== 'animate') {
+      if (!seq) {
+        this.body.append(this.section('시퀀스',
+          h('div', { class: 'info' }, '번호가 붙은 그림(불꽃_01, 불꽃_02…)을 넘겨 가며 보여 주는 프레임 애니메이션이에요. 불꽃, 연기, 피 튀김에 써요.'),
+          h('div', { class: 'row' }, button('시퀀스로 만들기', () => {
+            const f = findFrames(imagePath(a, key), ed.images.keys());
+            if (!f || f.count < 2) { toast('이 그림과 이름이 이어지는 번호 그림(예: 이름_01, 이름_02)을 2장 이상 불러오세요.'); return; }
+            ed.edit('시퀀스 만들기', () => {
+              a.path = f.base;
+              a.sequence = { count: f.count, ...(f.start !== 1 ? { start: f.start } : {}), ...(f.digits ? { digits: f.digits } : {}), ...(f.setup ? { setup: f.setup } : {}) } as SequenceData;
+              if (f.start === 1) delete (a.sequence as any).start;
+            });
+            toast(`그림 ${f.count}장으로 시퀀스를 만들었어요.`);
+          }, { class: 'primary', title: '지금 그림과 번호만 다른 그림들을 찾아 묶어요' }))));
+        return;
+      }
+      const set = (f: keyof SequenceData, def: number, min: number) => (v: number) => ed.edit('시퀀스', () => { v = Math.max(min, Math.round(v)); if (v === def && f !== 'count') delete a.sequence![f]; else (a.sequence as any)[f] = v; });
+      const frames = Array.from({ length: Math.min(seq.count, 6) }, (_, i) => seqPath(a.path ?? key, seq, i));
+      const missing = Array.from({ length: seq.count }, (_, i) => seqPath(a.path ?? key, seq, i)).filter((n) => !ed.images.has(n)).length;
+      this.body.append(this.section('시퀀스',
+        h('div', { class: 'info' }, `그림 ${frames.join(', ')}${seq.count > 6 ? ' …' : ''}${missing ? ` · 없는 그림 ${missing}장` : ''}`),
+        textField('이름 앞부분', a.path ?? key, (v) => ed.edit('시퀀스', () => { a.path = v; })),
+        h('div', { class: 'pair' }, numField('장 수', seq.count, set('count', 0, 1), { min: 1, digits: 0 }), numField('시작 번호', seq.start ?? 1, set('start', 1, 0), { min: 0, digits: 0 })),
+        h('div', { class: 'pair' }, numField('자릿수', seq.digits ?? 0, set('digits', 0, 0), { min: 0, max: 8, digits: 0, title: '01처럼 0을 채우는 자릿수' }), numField('셋업 장', (seq.setup ?? 0) + 1, (v) => set('setup', 0, 0)(v - 1), { min: 1, max: seq.count, digits: 0, title: '애니메이션 키가 없을 때 보이는 장' })),
+        h('div', { class: 'row' }, button('시퀀스 풀기', () => ed.edit('시퀀스 풀기', () => {
+          const p = seqPath(a.path ?? key, seq, seqFrame(seq, -1));
+          delete a.sequence; if (p === key) delete a.path; else a.path = p;
+          const anims = Object.values(ed.doc.animations ?? {});
+          for (const an of anims) { const h0 = an.attachments?.[skin]?.[slot]?.[key]; if (h0) delete h0.sequence; }
+        }), { title: '지금 셋업 장 한 장짜리 그림으로 돌려요. 애니메이션의 시퀀스 키도 지워요.' }))));
+      return;
+    }
+    if (!seq) return;
+    const anim = ed.current;
+    if (!anim) return;
+    const keys = (anim.attachments?.[skin]?.[slot]?.[key]?.sequence ?? []) as any[];
+    const at = keys.filter((k) => (k.time ?? 0) <= ed.time + 1e-4).pop();
+    const st = { mode: (at?.mode ?? 'loop') as string, index: at?.index ?? 0, frames: Math.max(1, Math.round((at?.delay ?? 1 / ed.fps) * ed.fps)) };
+    const labels: Record<string, string> = { hold: '멈춤', once: '한 번', loop: '반복', pingpong: '왕복', onceReverse: '거꾸로 한 번', loopReverse: '거꾸로 반복', pingpongReverse: '거꾸로 왕복' };
+    this.body.append(this.section(`시퀀스 키 (${fmtTime(ed)})`,
+      h('div', { class: 'info' }, at ? `지금 키: ${labels[at.mode ?? 'hold']} · ${(at.index ?? 0) + 1}장부터 · 장마다 ${Math.round((at.delay ?? 0) * ed.fps)}프레임` : '키가 없으면 셋업 장에 멈춰 있어요.'),
+      selectField('재생', st.mode, SEQ_MODES.map((m) => [m, labels[m]] as [string, string]), (v) => { st.mode = v; }),
+      h('div', { class: 'pair' },
+        numField('시작 장', st.index + 1, (v) => { st.index = Math.max(0, Math.round(v) - 1); }, { min: 1, max: seq.count, digits: 0 }),
+        numField('장마다 프레임', st.frames, (v) => { st.frames = Math.max(1, Math.round(v)); }, { min: 1, max: 120, digits: 0 })),
+      h('div', { class: 'row' }, button('키 넣기', () => ed.edit('시퀀스 키', () => {
+        const holder = (((anim.attachments ??= {})[skin] ??= {})[slot] ??= {})[key] ??= {};
+        const list = (holder.sequence ??= []) as any[];
+        setKey(list, 'sequence', ed.time, { mode: st.mode, index: st.index || undefined, delay: Math.round(st.frames / ed.fps * 1e6) / 1e6 });
+      }), { class: 'primary' }))));
+  }
+
   // ---------- attachment ----------
   private attachment(slot: string, key: string) {
     const ed = this.ed, doc = ed.doc;
@@ -246,10 +302,11 @@ export class PropsPanel {
     this.body.append(this.section(isMesh(a) ? '메시' : isRegion(a) ? '이미지' : a.type,
       textField('이름', key, (v) => { let ok = false; ed.edit('이름', () => { ok = renameAttachment(doc, slot, key, v); }); if (ok) ed.select({ kind: 'attachment', slot, name: v }); }),
       h('div', { class: 'info' }, `슬롯 ${slot} · 스킨 ${skin.name}`),
-      (isRegion(a) || isMesh(a)) && !anim ? selectField('그림', img, imgOpts, (v) => ed.edit('그림', () => {
+      (isRegion(a) || isMesh(a)) && !anim && !(a as any).sequence ? selectField('그림', img, imgOpts, (v) => ed.edit('그림', () => {
         if (v === key) { delete a.path; delete a.name; } else a.path = v;
         const e = ed.images.get(v); if (e && isRegion(a)) { a.width = e.w; a.height = e.h; } else if (e && isMesh(a)) { a.width = e.w; a.height = e.h; }
       })) : null));
+    if (isRegion(a) || isMesh(a)) this.sequence(a as RegionAttachment | MeshAttachment, skin.name, slot, key);
     if (anim) {
       this.body.append(this.section('애니메이션', h('div', { class: 'info' }, isMesh(a) ? 'M 도구로 점을 끌면 이 시간에 변형(deform) 키가 들어가요.' : '이미지는 셋업에서 배치하고, 애니메이션에서는 뼈를 움직이세요.')));
       return;

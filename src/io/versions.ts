@@ -4,6 +4,7 @@
 import { parseColor, colorHex, SPINE_VERSION, type Key, type SpineDoc } from '../model/doc';
 import { sample } from '../pose/curve';
 import { bakeConstraints } from './bake';
+import { bakeSequences } from '../model/sequence';
 
 export type Ver = [number, number];
 export const EXPORT_VERSIONS = ['4.2', '4.1', '4.0', '3.8', '3.7', '3.6', '3.5', '3.4', '3.0', '2.1'] as const;
@@ -308,15 +309,15 @@ export function exportJson(doc: SpineDoc, target: ExportVersion, opts: ExportOpt
   }
 
   if (lt(tv, 4, 1)) {
+    // Sequences become one attachment per frame plus attachment keys, so flip-book effects still play.
+    for (const n of bakeSequences(d).notes) warn.add(n);
     for (const skin of d.skins ?? []) for (const atts of Object.values(skin.attachments ?? {}) as any[]) for (const a of Object.values(atts) as any[]) {
-      if (a.sequence) { delete a.sequence; warn.add(`시퀀스 첨부물은 ${target}에 없어서 첫 장만 남겼어요.`); }
       if (a.type === 'linkedmesh' && 'timelines' in a) { a.deform = a.timelines; delete a.timelines; }
     }
     for (const a of Object.values(d.animations ?? {}) as any[]) {
       if (!a.attachments) continue;
       const deform: any = {};
       for (const [skin, slots] of Object.entries(a.attachments) as [string, any][]) for (const [slot, atts] of Object.entries(slots) as [string, any][]) for (const [att, tls] of Object.entries(atts) as [string, any][]) {
-        if (tls.sequence) warn.add(`시퀀스 키는 ${target}에 없어서 뺐어요.`);
         if (tls.deform) ((deform[skin] ??= {})[slot] ??= {})[att] = tls.deform;
       }
       delete a.attachments;

@@ -1,3 +1,4 @@
+import { seqIndexAt, type SequenceData } from '../model/sequence';
 import {
   getAttachment, resolveLinked, isMesh, isRegion, isWeighted, parseColor,
   type AnimationData, type Attachment, type BoneData, type IkData, type Inherit, type Key,
@@ -710,6 +711,10 @@ export function applyAnimation(sk: Skeleton, anim: AnimationData | undefined, t:
       if (!s || !s.attachmentName) continue;
       const m = sk.attachment(s);
       const mt = (m as any)?.type;
+      // Flip-book frame for a sequence attachment.
+      const seq = (m as any)?.sequence as SequenceData | undefined;
+      const seqKeys = seq && atts[(m as { timelineKey?: string }).timelineKey ?? s.attachmentName]?.sequence as Key[] | undefined;
+      if (seq && seqKeys?.length) s.sequenceIndex = seqIndexAt(seqKeys, t, seq.count);
       if (!isMesh(m) && mt !== 'path' && mt !== 'boundingbox' && mt !== 'clipping') continue;
       // A linked mesh that inherits timelines takes its parent's deform keys.
       const keys = atts[(m as { timelineKey?: string }).timelineKey ?? s.attachmentName]?.deform;

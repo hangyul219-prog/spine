@@ -61,7 +61,7 @@ export interface AnimationData {
   path?: Record<string, Record<string, Key[]>>;
   physics?: Record<string, Record<string, Key[]>>;
   /** skin → slot → attachment → { deform: keys with offset/vertices } */
-  attachments?: Record<string, Record<string, Record<string, { deform?: Key[]; [k: string]: unknown }>>>;
+  attachments?: Record<string, Record<string, Record<string, { deform?: Key[]; sequence?: Key[]; [k: string]: unknown }>>>;
   drawOrder?: DrawOrderKey[];
   events?: EventKey[];
   [k: string]: unknown;

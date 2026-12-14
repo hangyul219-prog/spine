@@ -1,6 +1,7 @@
 // Darkest Dungeon (DD1) packaging: one Spine 2.1.27 .skel + .atlas + .png per animation.
 // Image pixels are drawn by the editor; this module decides names, layout, atlas and skeleton bytes.
 
+import { seqImages, type SequenceData } from '../model/sequence';
 import { hasImage, imagePath, isMesh, isRegion, type SpineDoc } from '../model/doc';
 import { Skeleton, applyAnimation, animationDuration, meshWorld, regionWorld } from '../pose/skeleton';
 import { atlasText, pack, type PackResult } from './atlas';
@@ -36,7 +37,7 @@ export function skeletonBounds(doc: SpineDoc, samples = 12) {
 export function usedImages(doc: SpineDoc): string[] {
   const set = new Set<string>();
   for (const skin of doc.skins ?? []) for (const atts of Object.values(skin.attachments ?? {})) for (const [key, a] of Object.entries(atts))
-    if (hasImage(a)) set.add(imagePath(a, key));
+    if (hasImage(a)) { const s = (a as any).sequence as SequenceData | undefined; if (s) for (const n of seqImages(imagePath(a, key), s)) set.add(n); else set.add(imagePath(a, key)); }
   return [...set];
 }
 

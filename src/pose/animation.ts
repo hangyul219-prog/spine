@@ -5,6 +5,7 @@
 // One difference in storage, not in result: our slots keep mesh deform as offsets from the setup vertices,
 // where the runtime keeps absolute vertices for unweighted meshes. Every blend below is written for offsets.
 
+import { seqIndexAt } from '../model/sequence';
 import { parseColor, isMesh, type AnimationData, type Inherit, type Key } from '../model/doc';
 import { deformLength, pathDeformLength, shapeDeformLength, type Bone, type Skeleton, type Slot } from './skeleton';
 
@@ -410,6 +411,33 @@ export function deformOwner(sk: Skeleton, slot: Slot): string | null {
   return own + '/' + name;
 }
 
+/** Which sequence keys drive the slot's current attachment, as "skin/key" (a linked mesh that inherits timelines uses its parent's). */
+export function seqOwner(sk: Skeleton, slot: Slot): string | null {
+  const name = slot.attachmentName;
+  if (!name) return null;
+  const doc = sk.doc, sn = slot.data.name;
+  const own = sk.skin && doc.skins?.find((k) => k.name === sk.skin)?.attachments?.[sn]?.[name] ? sk.skin : 'default';
+  const raw: any = doc.skins?.find((k) => k.name === own)?.attachments?.[sn]?.[name];
+  if (!raw) return null;
+  if (raw.type === 'linkedmesh' && raw.timelines !== false) return ((raw.skin as string | undefined) ?? 'default') + '/' + raw.parent;
+  return own + '/' + name;
+}
+
+/** SequenceTimeline: sets the slot's flip-book frame (mode, start index, delay per frame). */
+export class SequenceTimeline extends Timeline {
+  constructor(public keys: Key[], public slotIndex: number, public owner: string, public count: number) {
+    super(keys.length, [P.sequence + '|' + slotIndex + '|' + owner]);
+    keys.forEach((k, i) => { this.frames[i] = get(k, 'time', 0); });
+  }
+  apply(sk: Skeleton, _l: number, time: number, _e: SpineEvent[] | null, _a: number, blend: MixBlend, direction: MixDirection) {
+    const slot = sk.slots[this.slotIndex];
+    if (!slot.bone.active || seqOwner(sk, slot) !== this.owner) return;
+    if (direction === MixDirection.mixOut) { if (blend === MixBlend.setup) slot.sequenceIndex = -1; return; }
+    if (time < this.frames[0]) { if (blend === MixBlend.setup || blend === MixBlend.first) slot.sequenceIndex = -1; return; }
+    slot.sequenceIndex = seqIndexAt(this.keys, time, this.count);
+  }
+}
+
 export class AttachmentTimeline extends Timeline {
   names: (string | null)[];
   constructor(n: number, public slotIndex: number) { super(n, [P.attachment + '|' + slotIndex]); this.names = new Array(n); }
@@ -789,6 +817,7 @@ export function buildAnimation(sk: Skeleton, name: string, map: AnimationData): 
       for (const [attName, tmap] of Object.entries(atts as Record<string, Record<string, Key[]>>)) {
         const keys = tmap.deform;
         const att: any = skin.attachments?.[slotName]?.[attName];
+        if (tmap.sequence?.length && att?.sequence) tls.push(new SequenceTimeline(tmap.sequence, slot.index, skinName + '/' + attName, Math.max(1, att.sequence.count)));
         if (!keys?.length || !att) continue;
         const count = isMesh(att) ? deformLength(att) : att.type === 'path' ? pathDeformLength(sk.pathOf(att)) : att.type === 'boundingbox' || att.type === 'clipping' ? shapeDeformLength(att) : 0;
         if (!count) continue;

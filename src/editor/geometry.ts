@@ -1,5 +1,6 @@
 // World-space geometry of what a slot shows, shared by drawing and picking.
 
+import { seqFrame, seqPath, type SequenceData } from '../model/sequence';
 import { imagePath, isMesh, isRegion, parseColor } from '../model/doc';
 import { REGION_TRIS, REGION_UVS, Skeleton, meshWorld, regionWorld, shapeWorld, type Slot } from '../pose/skeleton';
 
@@ -35,11 +36,13 @@ export function slotGeometry(sk: Skeleton, slot: Slot): Geo | null {
   const ac = parseColor(a.color as string | undefined, [1, 1, 1, 1]);
   const color = slot.color.map((c, i) => c * ac[i]);
   const blend = (slot.data.blend as string) ?? 'normal';
+  const seq = (a as any).sequence as SequenceData | undefined;
+  const image = seq ? seqPath(imagePath(a, key), seq, seqFrame(seq, slot.sequenceIndex)) : imagePath(a, key);
   if (isRegion(a)) {
-    return { slot, key, image: imagePath(a, key), verts: regionWorld(slot.bone, a) as Float32Array, uvs: REGION_UVS, tris: REGION_TRIS, color, blend, mesh: false, hull: 4 };
+    return { slot, key, image, verts: regionWorld(slot.bone, a) as Float32Array, uvs: REGION_UVS, tris: REGION_TRIS, color, blend, mesh: false, hull: 4 };
   }
   if (isMesh(a)) {
-    return { slot, key, image: imagePath(a, key), verts: meshWorld(sk, slot, a), uvs: a.uvs, tris: a.triangles, color, blend, mesh: true, hull: a.hull ?? 0, edges: a.edges };
+    return { slot, key, image, verts: meshWorld(sk, slot, a), uvs: a.uvs, tris: a.triangles, color, blend, mesh: true, hull: a.hull ?? 0, edges: a.edges };
   }
   return null;
 }

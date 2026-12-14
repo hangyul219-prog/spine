@@ -6,6 +6,7 @@ import { atlasText, pack, trimBox } from '../io/atlas';
 import { DD_HERO_ANIMS, ddChecks, planDD, usedImages } from '../io/dd';
 import { zip } from '../io/zip';
 import { hasImage, imagePath, isRegion, newDoc } from '../model/doc';
+import { seqImages } from '../model/sequence';
 import { canvasToPng, drawPages } from './images';
 import { importFiles, saveProject } from './project';
 import type { Editor } from './state';
@@ -71,7 +72,7 @@ async function buildAtlas(ed: Editor, base: string, style: '4' | '2', o: AtlasOp
   const missing = usedImages(ed.doc).filter((n) => !ed.images.has(n));
   const meshImages = new Set<string>();
   for (const skin of ed.doc.skins ?? []) for (const atts of Object.values(skin.attachments ?? {})) for (const [key, a] of Object.entries(atts))
-    if (hasImage(a) && !isRegion(a)) meshImages.add(imagePath(a, key));
+    if (hasImage(a) && !isRegion(a)) { const sq = (a as any).sequence; for (const n of sq ? seqImages(imagePath(a, key), sq) : [imagePath(a, key)]) meshImages.add(n); }
   const scale = Math.min(1, Math.max(0.05, o.scale || 1));
   const src = new Map<string, { canvas: HTMLCanvasElement; sx: number; sy: number }>();
   let trimmedCount = 0;

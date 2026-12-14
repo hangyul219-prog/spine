@@ -2,7 +2,7 @@
 
 import { GraphView } from './graph';
 import { uniqueName, type Key } from '../model/doc';
-import { curveAt, deleteKeys, EPS, moveKeys, PRESETS, setCurve, timelines, type Norm, type TimelineRef } from '../model/keys';
+import { curveAt, deleteKeys, EPS, moveKeys, PRESETS, reverseKeys, scaleKeys, setCurve, timelines, type Norm, type TimelineRef } from '../model/keys';
 import type { Editor } from './state';
 import { button, clear, dialog, h, toast } from './ui';
 import { ask } from './props';
@@ -76,6 +76,8 @@ export class TimelinePanel {
       button('키 삭제', () => this.deleteSelected(), { disabled: !ed.selKeys.size, title: 'Delete' }),
       button('키 복사', () => this.copyKeys(), { disabled: !ed.selKeys.size, title: 'Ctrl+C' }),
       button('붙여넣기', () => this.pasteKeys(), { disabled: !clipboard.length, title: 'Ctrl+V (지금 시간에)' }),
+      button('간격', () => this.askScale(), { disabled: ed.selKeys.size < 2, title: '고른 키들 사이 시간을 늘리거나 줄여요 (맨 앞 키는 그대로)' }),
+      button('뒤집기', () => this.reverseSelected(), { disabled: ed.selKeys.size < 2, title: '고른 키들을 거꾸로 재생되게 뒤집어요' }),
       h('span', { class: 'sep' }),
       button(this.showGraph ? '그래프 ✓' : '그래프', () => this.toggleGraph(), { title: '키 값을 시간에 따른 곡선으로 보고 직접 끌어 고쳐요 (G)', class: this.showGraph ? 'on' : '' }),
       button(ed.autoKey ? '자동 키 켬' : '자동 키 끔', () => { ed.autoKey = !ed.autoKey; if (ed.autoKey) ed.unkeyed.clear(); ed.pose(); ed.emit('ui'); },
@@ -348,6 +350,49 @@ export class TimelinePanel {
     return m;
   }
 
+  private async askScale() {
+    const v = await ask('키 간격 (%)', '200');
+    if (v === null) return;
+    const pct = parseFloat(v);
+    if (!(pct > 0)) { toast('0보다 큰 숫자를 넣어 주세요. 200은 두 배로 느리게, 50은 두 배로 빠르게예요.'); return; }
+    this.scaleSelected(pct / 100);
+  }
+
+  /** Stretches or squeezes every chosen key's time around the earliest chosen key. */
+  scaleSelected(factor: number) {
+    const ed = this.ed, groups = this.grouped();
+    let pivot = Infinity;
+    for (const times of groups.values()) for (const t of times) pivot = Math.min(pivot, t);
+    if (!isFinite(pivot) || factor === 1) return;
+    ed.edit('키 간격', () => { for (const [p, times] of groups) { const ref = this.refByPath(p); if (ref) scaleKeys(ref.keys, ref.name, times, pivot, factor); } });
+    const next = new Set<string>();
+    for (const [p, times] of groups) for (const t of times) next.add(p + '@' + round4(Math.max(0, pivot + (t - pivot) * factor)));
+    ed.selKeys = next;
+    ed.pose(); ed.emit('keys');
+  }
+
+  /** Mirrors the chosen keys in time across their combined span, so the motion plays backwards. */
+  reverseSelected() {
+    const ed = this.ed, groups = this.grouped();
+    let lo = Infinity, hi = -Infinity;
+    for (const times of groups.values()) for (const t of times) { lo = Math.min(lo, t); hi = Math.max(hi, t); }
+    if (!(hi > lo)) return;
+    ed.edit('키 뒤집기', () => {
+      for (const [p, times] of groups) {
+        const ref = this.refByPath(p); if (!ref) continue;
+        // Shift so each timeline mirrors across the shared span, not only its own keys.
+        const own0 = Math.min(...times), own1 = Math.max(...times);
+        reverseKeys(ref.keys, ref.name, times);
+        const shift = (lo + hi) - (own0 + own1);
+        if (Math.abs(shift) > EPS) moveKeys(ref.keys, ref.name, times.map((t) => round4(own0 + own1 - t)), shift);
+      }
+    });
+    const next = new Set<string>();
+    for (const [p, times] of groups) for (const t of times) next.add(p + '@' + round4(lo + hi - t));
+    ed.selKeys = next;
+    ed.pose(); ed.emit('keys');
+  }
+
   moveSelected(dt: number) {
     const ed = this.ed;
     const groups = this.grouped();
@@ -405,7 +450,7 @@ export class TimelinePanel {
         else if (group === 'transform') list = (a.transform ??= {})[owner] ??= [];
         else if (group === 'path') list = ((a.path ??= {})[owner] ??= {})[name === 'pathmix' ? 'mix' : name] ??= [];
         else if (group === 'physics') list = ((a.physics ??= {})[owner] ??= {})[name] ??= [];
-        else if (group === 'deform') list = ((((a.attachments ??= {})[skin] ??= {})[owner] ??= {})[att] ??= {}).deform ??= [];
+        else if (group === 'deform') { const h = ((((a.attachments ??= {})[skin] ??= {})[owner] ??= {})[att] ??= {}); list = name === 'sequence' ? (h.sequence ??= []) : (h.deform ??= []); }
         else if (group === 'drawOrder') list = (a.drawOrder ??= []) as Key[];
         else list = (a.events ??= []) as unknown as Key[];
         const i = list.findIndex((k) => Math.abs((k.time ?? 0) - t) < EPS);
@@ -477,6 +522,7 @@ function colorFor(name: string, _k?: Key) {
   if (name.startsWith('scale')) return '#ff9b5a';
   if (name.startsWith('shear')) return '#c78bff';
   if (name === 'deform') return '#ff6fae';
+  if (name === 'sequence') return '#ffb347';
   if (name === 'attachment') return '#e0e0e0';
   return '#d6c36a';
 }

@@ -154,6 +154,7 @@ export function timelines(anim: AnimationData): TimelineRef[] {
   for (const [owner, tls] of Object.entries((anim.path ?? {}) as Record<string, Record<string, Key[]>>)) for (const [name, keys] of Object.entries(tls)) if (keys?.length) out.push({ group: 'path', owner, name: name === 'mix' ? 'pathmix' : name, keys });
   for (const [owner, tls] of Object.entries(anim.physics ?? {})) for (const [name, keys] of Object.entries(tls)) if (keys?.length) out.push({ group: 'physics', owner, name, keys });
   for (const [skin, slots] of Object.entries(anim.attachments ?? {})) for (const [owner, atts] of Object.entries(slots)) for (const [att, tls] of Object.entries(atts)) if (tls.deform?.length) out.push({ group: 'deform', owner, name: 'deform', keys: tls.deform, skin, att });
+    for (const [skin, slots] of Object.entries(anim.attachments ?? {})) for (const [owner, atts] of Object.entries(slots)) for (const [att, tls] of Object.entries(atts)) if (tls.sequence?.length) out.push({ group: 'deform', owner, name: 'sequence', keys: tls.sequence, skin, att });
   if (anim.drawOrder?.length) out.push({ group: 'drawOrder', owner: '', name: 'drawOrder', keys: anim.drawOrder as Key[] });
   if (anim.events?.length) out.push({ group: 'events', owner: '', name: 'events', keys: anim.events as unknown as Key[] });
   return out;
@@ -172,4 +173,39 @@ export function prune(anim: AnimationData) {
   for (const g of ['bones', 'slots', 'ik', 'transform', 'path', 'physics', 'attachments'] as const) { clean(anim[g] as any); if (anim[g] && !Object.keys(anim[g] as object).length) delete anim[g]; }
   if (anim.drawOrder && !anim.drawOrder.length) delete anim.drawOrder;
   if (anim.events && !anim.events.length) delete anim.events;
+}
+
+const sameTime = (a: number, b: number) => Math.abs(a - b) < EPS;
+const dropCollisions = (ks: Key[], norm: Norm[], moved: Set<Key>) => {
+  for (let i = ks.length - 1; i >= 0; i--) if (!moved.has(ks[i]) && [...moved].some((m) => sameTime(m.time ?? 0, ks[i].time ?? 0))) { ks.splice(i, 1); norm.splice(i, 1); }
+};
+
+/** Stretches (factor > 1) or squeezes the chosen keys' times around `pivot`, keeping their curves' shapes. */
+export function scaleKeys(keys: Key[], name: string, from: number[], pivot: number, factor: number) {
+  editKeys(keys, name, (ks, norm) => {
+    const moved = new Set(ks.filter((k) => from.some((t) => sameTime(k.time ?? 0, t))));
+    for (const k of moved) k.time = Math.max(0, round(pivot + ((k.time ?? 0) - pivot) * factor));
+    // Chosen keys squeezed onto one time: the later one in the original order stays.
+    for (let i = ks.length - 2; i >= 0; i--) if (moved.has(ks[i]) && ks.slice(i + 1).some((k) => moved.has(k) && sameTime(k.time ?? 0, ks[i].time ?? 0))) { moved.delete(ks[i]); ks.splice(i, 1); norm.splice(i, 1); }
+    dropCollisions(ks, norm, moved);
+  });
+  for (const k of keys) if (k.time === 0) delete k.time;
+}
+
+/** Plays the chosen keys backwards: their times mirror inside their own span, and each ease between them turns around. */
+export function reverseKeys(keys: Key[], name: string, from: number[]) {
+  editKeys(keys, name, (ks, norm) => {
+    const idx = ks.map((k, i) => i).filter((i) => from.some((t) => sameTime(ks[i].time ?? 0, t)));
+    if (idx.length < 2) return;
+    const t0 = ks[idx[0]].time ?? 0, t1 = ks[idx[idx.length - 1]].time ?? 0;
+    const flip = (c: Norm): Norm => (c && c !== 'stepped' ? [1 - c[2], 1 - c[3], 1 - c[0], 1 - c[1]] : c);
+    // Old key j (in order) lands at position n-j; its new ease is the mirror of the ease that used to lead into it.
+    const old = idx.map((i) => norm[i]), n = idx.length - 1;
+    idx.forEach((i, j) => {
+      ks[i].time = round(t0 + t1 - (ks[i].time ?? 0));
+      norm[i] = j === 0 ? old[n] : flip(old[j - 1]);
+    });
+    dropCollisions(ks, norm, new Set(idx.map((i) => ks[i])));
+  });
+  for (const k of keys) if (k.time === 0) delete k.time;
 }
