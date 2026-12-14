@@ -144,6 +144,7 @@ window.addEventListener('keydown', (e) => {
   if (mod && k === 'n') { e.preventDefault(); newProject(ed); return; }
   if (mod && k === 'c') { if (ed.selKeys.size) { e.preventDefault(); timeline.copyKeys(); } return; }
   if (mod && k === 'v') { e.preventDefault(); timeline.pasteKeys(); return; }
+  if (mod && k === 'a' && ed.mode === 'animate') { e.preventDefault(); timeline.selectAll(); return; }
   if (mod && k === 'h') { e.preventDefault(); ed.showAll(); return; }
   if (mod) return;
   const tool: Record<string, Tool> = { r: 'rotate', t: 'translate', s: 'scale', h: 'shear', l: 'length', p: 'pose', b: 'create', m: 'mesh', w: 'weights', c: 'rotate', v: 'translate', x: 'scale', n: 'create' };

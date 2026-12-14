@@ -3,7 +3,7 @@
 import { josa } from '../model/korean';
 import { GraphView } from './graph';
 import { uniqueName, type Key } from '../model/doc';
-import { cleanUpAnimation, curveAt, deleteKeys, EPS, moveKeys, PRESETS, reverseKeys, scaleKeys, setCurve, timelines, type Norm, type TimelineRef } from '../model/keys';
+import { cleanUpAnimation, curveAt, deleteKeys, EPS, moveKeys, PRESETS, reverseKeys, scaleKeys, setCurve, staggerKeys, timelines, type Norm, type TimelineRef } from '../model/keys';
 import type { Editor } from './state';
 import { button, checkField, clear, colorField, dialog, h, numField, toast } from './ui';
 import { ask } from './props';
@@ -81,6 +81,7 @@ export class TimelinePanel {
       button('키 복사', () => this.copyKeys(), { disabled: !ed.selKeys.size, title: 'Ctrl+C' }),
       button('붙여넣기', () => this.pasteKeys(), { disabled: !clipboard.length, title: 'Ctrl+V (지금 시간에)' }),
       button('간격', () => this.askScale(), { disabled: ed.selKeys.size < 2, title: '고른 키들 사이 시간을 늘리거나 줄여요 (맨 앞 키는 그대로)' }),
+      button('시간차', () => this.askStagger(), { disabled: ed.selKeys.size < 2, title: '고른 키를 뼈마다 조금씩 늦춰요. 꼬리, 머리카락, 망토가 뿌리부터 끝까지 따라오게 할 때 써요' }),
       button('뒤집기', () => this.reverseSelected(), { disabled: ed.selKeys.size < 2, title: '고른 키들을 거꾸로 재생되게 뒤집어요' }),
       button('정리', () => this.cleanUp(), { disabled: !ed.current, title: '아무것도 바꾸지 않는 키를 지워요 (앞뒤와 같은 키, 셋업 그대로인 줄)' }),
       h('span', { class: 'sep' }),
@@ -461,6 +462,39 @@ export class TimelinePanel {
     ed.edit('키 간격', () => { for (const [p, times] of groups) { const ref = this.refByPath(p); if (ref) scaleKeys(ref.keys, ref.name, times, pivot, factor); } });
     const next = new Set<string>();
     for (const [p, times] of groups) for (const t of times) next.add(p + '@' + round4(Math.max(0, pivot + (t - pivot) * factor)));
+    ed.selKeys = next;
+    ed.pose(); ed.emit('keys');
+  }
+
+  /** Picks every key of the current animation (Ctrl+A). */
+  selectAll() {
+    const ed = this.ed, a = ed.current;
+    if (!a) return;
+    ed.selKeys = new Set(timelines(a).flatMap((t) => t.keys.map((k) => pathOf(t) + '@' + round4(k.time ?? 0))));
+    ed.emit('keys');
+  }
+
+  private async askStagger() {
+    const v = await ask('뼈마다 늦출 프레임 (음수면 끝 뼈부터)', '2');
+    if (v === null) return;
+    const f = parseFloat(v);
+    if (!isFinite(f) || !f) { toast('0이 아닌 숫자를 넣어 주세요. 2면 뼈 하나 내려갈 때마다 2프레임씩 늦어져요.'); return; }
+    this.staggerSelected(f / this.ed.fps);
+  }
+
+  /** Offsets the chosen keys owner by owner (bones from the root out, then slots in draw order). */
+  staggerSelected(dt: number) {
+    const ed = this.ed, groups = this.grouped();
+    const boneAt = new Map(ed.doc.bones.map((b, i) => [b.name, i]));
+    const slotAt = new Map((ed.doc.slots ?? []).map((s, i) => [s.name, i]));
+    const list = [...groups].map(([p, times]) => ({ p, times, ref: this.refByPath(p) })).filter((g) => g.ref);
+    const key = (r: TimelineRef) => (r.group === 'bones' ? 'b:' : 's:') + r.owner;
+    if (new Set(list.map((g) => key(g.ref!))).size < 2) { toast('시간차는 두 개 이상의 뼈(또는 슬롯)에 걸친 키를 골라야 해요.'); return; }
+    const rank = (k: string) => k.startsWith('b:') ? boneAt.get(k.slice(2)) ?? 9999 : 10000 + (slotAt.get(k.slice(2)) ?? 0);
+    let shifts: number[] = [];
+    ed.edit('키 시간차', () => { shifts = staggerKeys(list.map((g) => ({ keys: g.ref!.keys, name: g.ref!.name, owner: key(g.ref!), times: g.times })), rank, dt); });
+    const next = new Set<string>();
+    list.forEach((g, i) => { for (const t of g.times) next.add(g.p + '@' + round4(Math.max(0, t + shifts[i]))); });
     ed.selKeys = next;
     ed.pose(); ed.emit('keys');
   }

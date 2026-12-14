@@ -268,3 +268,16 @@ const expandDeform = (k: Key) => {
   while (out.length && out[out.length - 1] === 0) out.pop();
   return out;
 };
+
+/** Staggers chosen keys owner by owner, the way a tail or a cape follows through: the first owner
+ * (by rank, e.g. bone order from the root out) stays, the next starts dt later, the next 2·dt, and so on.
+ * A negative dt runs the other way (the last owner stays). Returns each group's shift in seconds. */
+export function staggerKeys(groups: { keys: Key[]; name: string; owner: string; times: number[] }[], rank: (owner: string) => number, dt: number): number[] {
+  const owners = [...new Set(groups.map((g) => g.owner))].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  const n = owners.length, step = Math.abs(dt);
+  return groups.map((g) => {
+    const i = owners.indexOf(g.owner), shift = round((dt >= 0 ? i : n - 1 - i) * step);
+    if (shift) moveKeys(g.keys, g.name, g.times, shift);
+    return shift;
+  });
+}
