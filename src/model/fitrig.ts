@@ -9,7 +9,8 @@
 import { josa } from './korean';
 export { josa } from './korean';
 import type { Attachment, MeshAttachment, PhysicsData, RegionAttachment, SpineDoc } from './doc';
-import { Skeleton } from '../pose/skeleton';
+import { meshWorld, Skeleton } from '../pose/skeleton';
+import { autoWeights, gridMesh, unweight, type BoneLike } from './mesh';
 import { addHumanRig, WEAPON_RE } from './humanoid';
 
 type P = [number, number];
@@ -97,7 +98,8 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
     const att = findAttachment(doc, s.name, s.attachment);
     if (!att) return;
     const bone = sk.findBone(s.bone);
-    const pts = outline(att, bone);
+    const sl = sk.slotByName.get(s.name);
+    const pts = outline(att, bone, sl ? () => meshWorld(sk, sl, att as MeshAttachment, null) : undefined);
     if (!pts) return;
     const kind = partKind(s.name) ?? partKind(s.attachment);
     if (kind) parts.push({ slot: s.name, kind, order, pts, side: sideOf(s.name) ?? sideOf(s.attachment) });
@@ -301,7 +303,15 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
     for (const skin of doc.skins ?? []) {
       const atts = skin.attachments?.[slotName];
       if (!atts) continue;
-      for (const k of Object.keys(atts)) if (!rebind(atts[k], from, into)) res.notes.push(`${slotName}의 ${k}는 여러 뼈에 묶인 메시라 그대로 두었어요.`);
+      for (const k of Object.keys(atts)) {
+        if (rebind(atts[k], from, into)) continue;
+        // A mesh weighted to the old bones: keep every point where it is on screen, held by the new bone alone.
+        const m = atts[k] as MeshAttachment, old = sk.slotByName.get(slotName);
+        if ((m as { type?: string }).type !== 'mesh' || !old) { res.notes.push(`${slotName}의 ${k}는 그대로 두었어요.`); continue; }
+        const w = meshWorld(sk, old, m, null);
+        m.vertices = unweight(m, (i) => [w[i * 2], w[i * 2 + 1]], { index: into.index, a: into.a, b: into.b, c: into.c, d: into.d, worldX: into.worldX, worldY: into.worldY, length: 0 });
+        res.notes.push(`${slotName}의 ${k}는 여러 뼈에 묶인 메시라서 화면 자리는 그대로 두고 새 뼈 하나에 붙였어요. 휘게 하려면 자동 가중치를 다시 눌러 주세요.`);
+      }
     }
     slot.bone = to;
     res.bound.push({ slot: slotName, bone: to });
@@ -338,11 +348,20 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
         move(l.slot, b); continue;
       }
       if (n && CLOTH.test(nm)) {
-        // Hanging cloth swings on its own bone from where it is fastened, driven by physics.
+        // Hanging cloth swings on a chain of bones from where it is fastened, each driven by physics, and the
+        // picture becomes a mesh weighted along the chain so it bends and ripples instead of swinging stiffly.
         const bx = box(l.pts), top: P = [bx.cx, bx.y1], low: P = [bx.cx, bx.y0];
-        const b = newBone(`${l.slot}-cloth`, n, top, Math.atan2(low[1] - top[1], low[0] - top[0]) / RAD, Math.max(1, dist(top, low) * 0.8));
-        (doc.physics ??= []).push({ name: b, order: nextOrder(), bone: b, rotate: 1, inertia: 0.6, strength: 60, damping: 0.8, gravity: 20 } as PhysicsData);
-        move(l.slot, b); continue;
+        const wr = Math.atan2(low[1] - top[1], low[0] - top[0]) / RAD, chain: string[] = [];
+        for (let i = 0, par = n; i < CLOTH_BONES; i++) {
+          const a = lerp(top, low, i / CLOTH_BONES), b = lerp(top, low, (i + 1) / CLOTH_BONES);
+          par = newBone(`${l.slot}-cloth`, par, a, wr, Math.max(1, dist(a, b)));
+          chain.push(par);
+          // Lower links swing a little more freely.
+          (doc.physics ??= []).push({ name: par, order: nextOrder(), bone: par, rotate: 1, inertia: 0.6, strength: 60 - i * 10, damping: 0.8, gravity: 20 } as PhysicsData);
+        }
+        move(l.slot, chain[0]);
+        clothMesh(doc, after, l.slot, chain, res.notes);
+        continue;
       }
       if (n) { move(l.slot, n); continue; }
     }
@@ -354,6 +373,28 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
   return res;
 }
 
+/** How many bones a hanging cloth gets. */
+const CLOTH_BONES = 3;
+
+/** Turns the cloth's pictures into grid meshes weighted along its bone chain, keeping them where they are on screen. */
+function clothMesh(doc: SpineDoc, sk: Skeleton, slot: string, chain: string[], notes: string[]) {
+  const b0 = sk.findBone(chain[0]);
+  const like = (name: string): BoneLike => { const o = sk.findBone(name); return { index: o.index, a: o.a, b: o.b, c: o.c, d: o.d, worldX: o.worldX, worldY: o.worldY, length: o.data.length ?? 0 }; };
+  for (const skin of doc.skins ?? []) {
+    const atts = skin.attachments?.[slot];
+    if (!atts) continue;
+    for (const k of Object.keys(atts)) {
+      const a = atts[k] as RegionAttachment & { type?: string };
+      if ((a.type ?? 'region') !== 'region' || a.sequence) continue;
+      const m = gridMesh(a, 3, 3 * CLOTH_BONES);
+      const world = (i: number) => b0.localToWorld(m.vertices[i * 2], m.vertices[i * 2 + 1]) as [number, number];
+      m.vertices = autoWeights(m, world, chain.map(like), 2);
+      atts[k] = m;
+    }
+  }
+  notes.push(`${slot}${josa(slot, '은', '는')} 뼈 ${chain.length}개 사슬과 메시로 만들어 천처럼 휘며 흔들리게 했어요.`);
+}
+
 // ---------------------------------------------------------------- geometry
 
 function findAttachment(doc: SpineDoc, slot: string, name: string): Attachment | undefined {
@@ -362,8 +403,8 @@ function findAttachment(doc: SpineDoc, slot: string, name: string): Attachment |
 }
 
 type B = ReturnType<Skeleton['findBone']>;
-/** World points outlining a region or an unweighted mesh, or null for anything else. */
-function outline(att: Attachment, bone: B): P[] | null {
+/** World points outlining a region or a mesh, or null for anything else. */
+function outline(att: Attachment, bone: B, weightedWorld?: () => Float32Array): P[] | null {
   const type = (att as { type?: string }).type ?? 'region';
   if (type === 'region') {
     const a = att as RegionAttachment, m = regionMatrix(a);
@@ -372,7 +413,13 @@ function outline(att: Attachment, bone: B): P[] | null {
   }
   if (type === 'mesh') {
     const m = att as MeshAttachment;
-    if (m.vertices.length !== (m.uvs?.length ?? 0)) return null; // weighted
+    if (m.vertices.length !== (m.uvs?.length ?? 0)) {
+      // Weighted: where its bones put it in the setup pose.
+      if (!weightedWorld) return null;
+      const w = weightedWorld(), pts: P[] = [];
+      for (let i = 0; i < w.length; i += 2) pts.push([w[i], w[i + 1]]);
+      return pts;
+    }
     const pts: P[] = [];
     for (let i = 0; i < m.vertices.length; i += 2) pts.push(bone.localToWorld(m.vertices[i], m.vertices[i + 1]));
     return pts;

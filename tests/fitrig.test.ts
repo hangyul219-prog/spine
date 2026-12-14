@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { newDoc, type RegionAttachment, type SpineDoc } from '../src/model/doc';
+import { newDoc, type MeshAttachment, type RegionAttachment, type SpineDoc } from '../src/model/doc';
 import { addHumanRig, findHuman, makeMotion } from '../src/model/humanoid';
 import { mirrorSkeleton } from '../src/model/mirror';
 import { fitHumanToArt, josa, partKind } from '../src/model/fitrig';
-import { applyAnimation, Skeleton } from '../src/pose/skeleton';
+import { applyAnimation, meshWorld, Skeleton } from '../src/pose/skeleton';
 
 type P = [number, number];
 const PIECES: [string, string][] = [
@@ -91,9 +91,26 @@ describe('fitting the human rig to a cut-out picture', () => {
     expect(art.bones.some((b) => b.name.startsWith('hair'))).toBe(false);
     // Pictures did not move on screen.
     const sk = new Skeleton(art); sk.setToSetup(); sk.updateWorld();
-    const capeAtt = art.skins![0].attachments!.cape.cape as RegionAttachment, cb = sk.findBone('cape-cloth');
-    const at = cb.localToWorld(capeAtt.x ?? 0, capeAtt.y ?? 0);
-    expect(Math.hypot(at[0] - hf[0], at[1] - (hf[1] - 10))).toBeLessThan(0.01);
+    // The cape is now a mesh weighted along a chain of three cloth bones, still covering the same box on screen.
+    const capeAtt = art.skins![0].attachments!.cape.cape as MeshAttachment;
+    expect(capeAtt.type).toBe('mesh');
+    expect(art.bones.filter((b) => b.name.startsWith('cape-cloth')).map((b) => b.name)).toEqual(['cape-cloth', 'cape-cloth2', 'cape-cloth3']);
+    expect(art.physics!.filter((p) => p.bone.startsWith('cape-cloth')).length).toBe(3);
+    const cw = meshWorld(sk, sk.slotByName.get('cape')!, capeAtt, null);
+    const xs = [...cw].filter((_, i) => i % 2 === 0), ys = [...cw].filter((_, i) => i % 2 === 1);
+    expect(Math.abs((Math.min(...xs) + Math.max(...xs)) / 2 - hf[0])).toBeLessThan(0.05);
+    expect(Math.abs((Math.min(...ys) + Math.max(...ys)) / 2 - (hf[1] - 10))).toBeLessThan(0.05);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(60, 1);
+    // Bending the lowest link moves only the bottom of the cape.
+    sk.findBone('cape-cloth3').data.rotation = (sk.findBone('cape-cloth3').data.rotation ?? 0) + 40;
+    sk.setToSetup(); sk.updateWorld();
+    const bent = meshWorld(sk, sk.slotByName.get('cape')!, capeAtt, null);
+    const moved = (i: number) => Math.hypot(bent[i * 2] - cw[i * 2], bent[i * 2 + 1] - cw[i * 2 + 1]);
+    const topI = ys.indexOf(Math.max(...ys)), lowI = ys.indexOf(Math.min(...ys));
+    expect(moved(topI)).toBeLessThan(1);
+    expect(moved(lowI)).toBeGreaterThan(10);
+    sk.findBone('cape-cloth3').data.rotation = (sk.findBone('cape-cloth3').data.rotation ?? 0) - 40;
+    expect(res.notes.join(' ')).toContain('천처럼');
     // The arm with the axe leads the attack, and an axe chops from overhead.
     const r = makeMotion(art, 'attack');
     expect(r.notes.join(' ')).toContain('내려찍');
@@ -170,5 +187,33 @@ describe('fitting the human rig to a cut-out picture', () => {
     expect(res.ok).toBe(false);
     expect(doc.bones.length).toBe(n);
     expect(res.notes[0]).toContain('머리');
+  });
+});
+
+describe('fitting pictures that are already weighted meshes', () => {
+  it('finds a weighted mesh part where its bones put it and moves it onto the new bone without it moving on screen', async () => {
+    const { gridMesh, autoWeights } = await import('../src/model/mesh');
+    const { art } = cutOut(400, false, [0, 0]);
+    // The front forearm is a mesh weighted to the root bone and to an extra bone.
+    art.bones.push({ name: 'old', parent: 'root', x: 30, y: 200, rotation: -90, length: 80 });
+    const r = art.skins![0].attachments!.forearm_front.forearm_front as RegionAttachment;
+    const m = gridMesh(r, 2, 2);
+    let sk = new Skeleton(art); sk.setToSetup(); sk.updateWorld();
+    const like = (n: string) => { const o = sk.findBone(n); return { index: o.index, a: o.a, b: o.b, c: o.c, d: o.d, worldX: o.worldX, worldY: o.worldY, length: o.data.length ?? 0 }; };
+    const root = sk.findBone('root');
+    m.vertices = autoWeights(m, (i) => root.localToWorld(m.vertices[i * 2], m.vertices[i * 2 + 1]) as [number, number], [like('root'), like('old')], 2);
+    art.skins![0].attachments!.forearm_front.forearm_front = m as any;
+    sk = new Skeleton(art); sk.setToSetup(); sk.updateWorld();
+    const before = [...meshWorld(sk, sk.slotByName.get('forearm_front')!, m, null)];
+    const res = fitHumanToArt(art);
+    expect(res.ok).toBe(true);
+    const slot = art.slots!.find((s) => s.name === 'forearm_front')!;
+    expect(slot.bone).toMatch(/front-forearm$/);
+    const after = new Skeleton(art); after.setToSetup(); after.updateWorld();
+    const now = meshWorld(after, after.slotByName.get('forearm_front')!, m, null);
+    for (let i = 0; i < before.length; i++) expect(Math.abs(now[i] - before[i])).toBeLessThan(0.02);
+    // Now it follows its new bone.
+    expect(m.vertices.length).toBe(m.uvs.length);
+    expect(res.notes.join(' ')).toContain('자동 가중치를 다시');
   });
 });
