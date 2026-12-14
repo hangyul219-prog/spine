@@ -4,7 +4,7 @@ import { colorHex, defaultSkin, findSkin, imagePath, isMesh, isRegion, isWeighte
 import { autoWeights, gridMesh, outlineMesh, unweight, type BoneLike } from '../model/mesh';
 import { setKey } from '../model/keys';
 import { findFrames, seqPath, seqFrame, SEQ_MODES, type SequenceData } from '../model/sequence';
-import { addImageSlot, renameAttachment, renameBone, renameSlot, slotTaken } from '../model/ops';
+import { addImageSlot, renameAttachment, renameBone, renameSlot, setSkinBone, setSkinConstraint, slotTaken, splitBone } from '../model/ops';
 import { meshWorld } from '../pose/skeleton';
 import { alphaReader } from './images';
 import { round, type Editor } from './state';
@@ -12,6 +12,10 @@ import { button, checkField, clear, colorField, dialog, h, numField, selectField
 import type { Viewport } from './viewport';
 import { moveSlotToBone } from './tree';
 import { slotGeometry } from './geometry';
+import { fillVertices, retriangulateSelected, weightTools } from './meshtools';
+import { compensator } from './compensate';
+import { playEvent, soundNames } from './audio';
+import { principalAxis } from '../model/parts';
 import { addShape, pathSlots, refreshPathLengths, vertexCountOf, type ShapeKind } from '../model/shapes';
 
 const INHERITS: [Inherit, string][] = [['normal', '전부 물려받기'], ['onlyTranslation', '위치만'], ['noRotationOrReflection', '회전·반전 빼고'], ['noScale', '크기 빼고'], ['noScaleOrReflection', '크기·반전 빼고']];
@@ -109,6 +113,8 @@ export class PropsPanel {
           a.events = a.events.filter((k) => !(Math.abs((k.time ?? 0) - ed.time) < 1e-4 && k.name === n));
           a.events.push({ time: ed.time || undefined, name: n } as any); a.events.sort((p, q) => (p.time ?? 0) - (q.time ?? 0));
         }), { title: '지금 시간에 이 이벤트를 넣어요' }) : null,
+        button('설정…', () => this.eventDialog(n)),
+        e.audio ? button('▶', () => playEvent(e, {}), { title: '소리 들어보기' }) : null,
         button('삭제', () => ed.edit('이벤트 삭제', () => { delete doc.events![n]; for (const a of Object.values(doc.animations ?? {})) if (a.events) a.events = a.events.filter((k) => k.name !== n); }))));
     }
     return this.section('이벤트', h('div', { class: 'info' }, '발소리·타격 같은 신호를 애니메이션 특정 시점에 넣어 게임 코드가 받게 해요.'), list,
@@ -116,6 +122,28 @@ export class PropsPanel {
         const n = await ask('이벤트 이름', 'hit'); if (!n || doc.events?.[n]) return;
         ed.edit('이벤트 추가', () => { (doc.events ??= {})[n] = {}; });
       })));
+  }
+
+  private eventDialog(name: string) {
+    const ed = this.ed, e = ed.doc.events![name], v = { int: e.int ?? 0, float: e.float ?? 0, string: e.string ?? '', audio: e.audio ?? '', volume: e.volume ?? 1, balance: e.balance ?? 0 };
+    const opts: [string, string][] = [['', '(없음)'], ...soundNames().map((n) => [n, n] as [string, string])];
+    if (v.audio && !opts.some(([k]) => k === v.audio)) opts.push([v.audio, v.audio + ' (파일 없음)']);
+    const body = h('div', { class: 'form' },
+      h('div', { class: 'info' }, '게임 코드가 받을 값과, 이벤트가 울릴 때 낼 소리예요. 소리 파일(wav, ogg, mp3)은 파일 열기나 끌어다 놓기로 넣어요.'),
+      h('div', { class: 'pair' }, numField('정수', v.int, (x) => { v.int = Math.round(x); }, { digits: 0 }), numField('실수', v.float, (x) => { v.float = x; }, { digits: 3 })),
+      textField('문자열', v.string, (x) => { v.string = x; }),
+      selectField('소리', v.audio, opts, (x) => { v.audio = x; }),
+      h('div', { class: 'pair' },
+        numField('음량', v.volume, (x) => { v.volume = x; }, { step: 0.05, min: 0, max: 2, digits: 2 }),
+        numField('좌우', v.balance, (x) => { v.balance = x; }, { step: 0.05, min: -1, max: 1, digits: 2, title: '-1 왼쪽, 0 가운데, 1 오른쪽' })),
+      h('div', { class: 'row' }, button('들어보기', () => playEvent({ audio: v.audio, volume: v.volume, balance: v.balance }, {}))));
+    return dialog(`이벤트: ${name}`, body, [['저장', () => ed.edit('이벤트 설정', () => {
+      const out: any = {};
+      if (v.int) out.int = v.int; if (v.float) out.float = v.float; if (v.string) out.string = v.string;
+      if (v.audio) { out.audio = v.audio; if (v.volume !== 1) out.volume = v.volume; if (v.balance) out.balance = v.balance; }
+      ed.doc.events![name] = out;
+      if (v.audio && !ed.doc.skeleton.audio) ed.doc.skeleton.audio = './audio/';
+    })], ['취소', () => {}]]);
   }
 
   // ---------- bone ----------
@@ -129,8 +157,12 @@ export class PropsPanel {
       textField('이름', name, (v) => { let ok = false; ed.edit('뼈 이름', () => { ok = renameBone(doc, name, v); }); if (ok) ed.select({ kind: 'bone', name: v }); else toast('같은 이름이 있어요.'); }),
       d.parent ? h('div', { class: 'info' }, `부모: ${d.parent} (목록에서 끌어다 놓아 바꿔요)`) : h('div', { class: 'info' }, '루트 뼈예요.'),
       anim ? null : numField('길이', d.length ?? 0, (v) => ed.edit('길이', () => { d.length = Math.max(0, v); })),
-      anim ? null : colorField('색', d.color ?? '989898ff', (v) => ed.edit('뼈 색', () => { d.color = v; })),
-));
+      anim ? null : colorField('색', d.color ?? '989898ff', (v) => ed.edit('뼈 색', () => { for (const n of ed.multi.length > 1 ? ed.multi : [name]) { const x = doc.bones.find((q) => q.name === n); if (x) x.color = v; } })),
+      checkField('화면에서 고를 수 있음', !ed.lockedBones.has(name), (v) => { v ? ed.lockedBones.delete(name) : ed.lockedBones.add(name); ed.emit('ui'); }),
+      anim || !d.parent ? null : checkField(`스킨에 넣기${ed.skin ? ` (${ed.skin})` : ''}`, !!ed.skin && ((findSkin(doc, ed.skin)?.bones as string[] | undefined) ?? []).includes(name),
+        (v) => { if (!ed.skin) { toast('먼저 오른쪽 스킨 목록에서 스킨을 고르세요. 스킨에 넣은 뼈는 그 스킨일 때만 움직여요.'); ed.emit('ui'); return; } ed.edit('스킨 뼈', () => setSkinBone(doc, name, ed.skin!, v)); }),
+      h('div', { class: 'info' }, `월드: x ${b.worldX.toFixed(1)}, y ${b.worldY.toFixed(1)}, 회전 ${b.worldRotationX.toFixed(1)}°`),
+      anim || !(d.length ?? 0) ? null : h('div', { class: 'row' }, button('나누기…', () => this.splitDialog(name), { title: '뼈를 길이 방향으로 여러 개로 나눠요 (꼬리, 머리카락, 천)' }))));
 
     const set = (label: string, which: 'rotate' | 'translate' | 'scale' | 'shear', apply: (t: any, v: number) => void) => (v: number) => {
       if (anim) ed.edit(label, () => { apply(b, v); ed.keyBone(name, [which]); });
@@ -149,6 +181,13 @@ export class PropsPanel {
         numField('X', src.x, set('이동', 'translate', (t, v) => { t.x = v; })),
         numField('Y', src.y, set('이동', 'translate', (t, v) => { t.y = v; }))),
       numField('회전', src.rotation, set('회전', 'rotate', (t, v) => { t.rotation = v; })),
+      numField('화면 각도', round(b.worldRotationX), (v) => {
+        // Screen-space angle: turns the bone so it points this way on screen, whatever its parents do.
+        const flip = (b.parent ? Math.sign(b.parent.a * b.parent.d - b.parent.b * b.parent.c) : 1) || 1;
+        let delta = (v - b.worldRotationX) * flip;
+        delta = ((delta + 540) % 360) - 180;
+        set('화면 각도', 'rotate', (t) => { t.rotation = (t.rotation ?? 0) + delta; })(0);
+      }, { title: '화면에서 오른쪽이 0°, 위쪽이 90°예요. 부모가 어떻게 돌아 있어도 그 방향을 보게 돌려요.' }),
       h('div', { class: 'pair' },
         numField('크기 X', src.scaleX, set('크기', 'scale', (t, v) => { t.scaleX = v; }), { step: 0.01, digits: 3 }),
         numField('크기 Y', src.scaleY, set('크기', 'scale', (t, v) => { t.scaleY = v; }), { step: 0.01, digits: 3 })),
@@ -166,6 +205,21 @@ export class PropsPanel {
       ed.edit('이미지 넣기', () => { slot = addImageSlot(doc, ed.sk, name, img, e.w, e.h, [b.worldX, b.worldY]); });
       ed.select({ kind: 'slot', name: slot });
     })));
+  }
+
+  private async splitDialog(name: string) {
+    const ed = this.ed;
+    const o = { parts: 3, nested: true, fib: false };
+    let go = false;
+    await dialog('뼈 나누기', h('div', { class: 'form' },
+      numField('몇 개로', o.parts, (v) => { o.parts = Math.round(v); }, { min: 2, max: 20 }),
+      checkField('이어 붙이기 (앞 뼈의 자식으로)', o.nested, (v) => { o.nested = v; }),
+      checkField('점점 짧게 (피보나치)', o.fib, (v) => { o.fib = v; })),
+      [['나누기', () => { go = true; }], ['취소', () => {}]]);
+    if (!go) return;
+    let made: string[] = [];
+    ed.edit('뼈 나누기', () => { made = splitBone(ed.doc, name, o.parts, o.nested, o.fib); });
+    if (made.length) { ed.multi = [name, ...made]; ed.emit('select'); }
   }
 
   // ---------- slot ----------
@@ -320,6 +374,14 @@ export class PropsPanel {
         h('div', { class: 'pair' }, numField('크기 X', r.scaleX ?? 1, setR('scaleX', 1), { step: 0.01, digits: 3 }), numField('크기 Y', r.scaleY ?? 1, setR('scaleY', 1), { step: 0.01, digits: 3 })),
         h('div', { class: 'pair' }, numField('폭', r.width, (v) => ed.edit('폭', () => { r.width = v; })), numField('높이', r.height, (v) => ed.edit('높이', () => { r.height = v; }))),
         colorField('색', r.color, (v) => ed.edit('색', () => { if (v === 'ffffffff') delete r.color; else r.color = v; }))));
+      this.body.append(this.section('그림 기울기',
+        h('div', { class: 'info' }, '비스듬히 그려진 부품(칼, 팔)의 긴 축을 찾아요. 뼈를 그림 방향으로 돌리면 그림은 제자리에 있고 뼈가 그림을 따라가요.'),
+        h('div', { class: 'row' },
+          button('뼈를 그림 축에 맞추기', () => this.alignBoneToArt(slot, r, img), { class: 'primary' }),
+          button('그림 똑바로 세우기', () => {
+            const ax = this.artAxis(img); if (ax === null) return;
+            ed.edit('그림 세우기', () => { r.rotation = round(-ax); if (!r.rotation) delete r.rotation; });
+          }, { title: '그림의 긴 축이 뼈 방향(오른쪽)과 같아지게 이미지를 돌려요' }))));
       const cols = { c: 4, r: 4, detail: 10, inner: 3 };
       this.body.append(this.section('메시로 바꾸기',
         h('div', { class: 'info' }, '메시로 바꾸면 그림을 휘고 늘릴 수 있고, 여러 뼈에 가중치를 줄 수 있어요(옷자락, 머리카락, 얼굴).'),
@@ -346,7 +408,9 @@ export class PropsPanel {
         h('div', { class: 'pair' },
           numField('붓 크기', this.vp.brush.size, (v) => { this.vp.brush.size = v; }, { min: 2, max: 400, digits: 0 }),
           numField('붓 세기', this.vp.brush.strength, (v) => { this.vp.brush.strength = v; }, { step: 0.01, min: 0.01, max: 1, digits: 2 })),
+        weighted ? selectField('붓 종류', this.vp.brush.mode, [['paint', '칠하기 (Alt는 빼기)'], ['feather', '부드럽게 (경계 풀기)']], (v) => { this.vp.brush.mode = v as 'paint' | 'feather'; }) : null,
         h('div', { class: 'info' }, weighted ? `칠할 뼈: ${ed.sk.bones[this.vp.weightBoneIndex()]?.data.name ?? '-'} (뼈를 Shift+클릭해서 바꿔요)` : '')));
+      if (!anim) this.meshEditSection(m, weighted);
       return;
     }
     if (a.type === 'boundingbox' || a.type === 'clipping' || a.type === 'path') {
@@ -379,6 +443,74 @@ export class PropsPanel {
       const setP = (f: string) => (v: number) => ed.edit('점', () => { p[f] = v; });
       this.body.append(this.section('점', h('div', { class: 'pair' }, numField('X', p.x ?? 0, setP('x')), numField('Y', p.y ?? 0, setP('y'))), numField('회전', p.rotation ?? 0, setP('rotation'))));
     }
+  }
+
+  private meshEditSection(m: MeshAttachment, weighted: boolean) {
+    const ed = this.ed, vp = this.vp, sel = vp.selVerts;
+    const opt = { spacing: 40, strength: 0.5, threshold: 0.05, max: 4, value: 1 };
+    const bones: [string, string][] = ed.sk.bones.map((b) => [String(b.index), b.data.name]);
+    const sw = { from: '0', to: String(Math.max(0, vp.weightBoneIndex())) };
+    const need = (fn: () => boolean | number, msg: string) => () => { const r = fn(); if (!r) toast(msg); };
+    this.body.append(this.section('메시 점 편집',
+      h('div', { class: 'info' }, `M 도구에서 Alt+클릭으로 점을 더하고(외곽 밖이면 외곽에 끼워요), 고른 점은 Delete로 지워요. 고른 점 ${sel.size}개.`),
+      numField('채울 간격', opt.spacing, (v) => { opt.spacing = v; }, { min: 4, max: 500, digits: 0 }),
+      h('div', { class: 'row' },
+        button('안쪽 채우기', () => { const n = fillVertices(ed, opt.spacing); toast(n ? `안쪽에 점 ${n}개를 더했어요.` : '더할 자리가 없어요. 간격을 줄여 보세요.'); }, { title: '외곽선 안을 고른 간격으로 점으로 채워요 (Spine의 Generate)' }),
+        button('삼각형 다시', need(() => retriangulateSelected(ed), '메시를 먼저 고르세요.'), { title: '지금 점 위치로 삼각형을 다시 나눠요' }))));
+    if (!weighted) return;
+    this.body.append(this.section('가중치 도구',
+      h('div', { class: 'info' }, sel.size ? `고른 점 ${sel.size}개에 적용해요.` : '점을 고르지 않으면 메시 전체에 적용해요 (직접 넣기·복사는 고른 점만).'),
+      h('div', { class: 'pair' },
+        numField('부드럽게 세기', opt.strength, (v) => { opt.strength = v; }, { step: 0.05, min: 0.05, max: 1, digits: 2 }),
+        button('부드럽게', need(() => weightTools.smooth(ed, sel, opt.strength), '가중치가 있는 메시를 고르세요.'))),
+      h('div', { class: 'pair' },
+        numField('버릴 기준', opt.threshold, (v) => { opt.threshold = v; }, { step: 0.01, min: 0, max: 0.5, digits: 2 }),
+        numField('뼈 최대', opt.max, (v) => { opt.max = v; }, { min: 1, max: 8, digits: 0 })),
+      h('div', { class: 'row' }, button('가지치기', () => { const n = weightTools.prune(ed, sel, opt.threshold, opt.max); toast(`작은 영향 ${n}개를 지웠어요.`); }, { title: '기준보다 작은 영향을 지우고 점마다 뼈 수를 줄여요 (게임에서 가벼워져요)' })),
+      h('div', { class: 'pair' },
+        numField('칠할 뼈 값', opt.value, (v) => { opt.value = v; }, { step: 0.05, min: 0, max: 1, digits: 2 }),
+        button('직접 넣기', need(() => (vp.weightBoneIndex() >= 0 && sel.size ? weightTools.set(ed, sel, vp.weightBoneIndex(), opt.value) : false), '점을 고르고 칠할 뼈를 Shift+클릭으로 고르세요.'))),
+      h('div', { class: 'pair' },
+        selectField('이 뼈를', sw.from, bones, (v) => { sw.from = v; }),
+        selectField('이 뼈로', sw.to, bones, (v) => { sw.to = v; })),
+      h('div', { class: 'row' },
+        button('뼈 바꾸기', () => { const n = weightTools.swap(ed, sel, +sw.from, +sw.to); toast(`점 ${n}개의 가중치를 옮겼어요.`); }),
+        button('복사', need(() => weightTools.copy(ed, sel), '복사할 점을 고르세요.')),
+        button('붙이기', need(() => weightTools.paste(ed, sel), '먼저 복사하고 붙일 점을 고르세요.')))));
+  }
+
+  /** Angle of the long axis of an image, in the image's own space (y up), or null with a message. */
+  private artAxis(img: string): number | null {
+    const e = this.ed.images.get(img);
+    if (!e) { toast('그림이 없어서 축을 못 재요.'); return null; }
+    const d = e.canvas.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, e.w, e.h).data;
+    const ax = principalAxis(d, e.w, e.h);
+    if (ax.elongation < 0.15) { toast('그림이 거의 동그래서 긴 축이 없어요.'); return null; }
+    return ax.angle;
+  }
+
+  private alignBoneToArt(slot: string, r: RegionAttachment, img: string) {
+    const ed = this.ed, ax = this.artAxis(img);
+    if (ax === null) return;
+    const sl = ed.sk.slotByName.get(slot);
+    if (!sl) return;
+    const bone = sl.bone, name = bone.data.name;
+    // The art's long axis on screen, then the nearest way (either end) for the bone to point along it.
+    const artWorld = bone.worldRotationX + (r.rotation ?? 0) + ax;
+    let delta = ((artWorld - bone.worldRotationX + 540) % 360) - 180;
+    if (delta > 90) delta -= 180; else if (delta < -90) delta += 180;
+    if (Math.abs(delta) < 0.05) { toast('이미 뼈가 그림 축과 같은 방향이에요.'); return; }
+    const flip = (bone.parent ? Math.sign(bone.parent.a * bone.parent.d - bone.parent.b * bone.parent.c) : 1) || 1;
+    ed.edit('뼈를 그림 축에', () => {
+      ed.sk.setToSetup(); ed.sk.updateWorld();
+      const comp = compensator(ed.doc, ed.sk, name, true, true);
+      const d = ed.doc.bones.find((q) => q.name === name)!;
+      d.rotation = round((d.rotation ?? 0) + delta * flip);
+      if (!d.rotation) delete d.rotation;
+      ed.rebuild();
+      if (comp) { comp(ed.sk); ed.rebuild(); }
+    });
+    toast(`뼈 "${name}"을 그림 축으로 ${delta.toFixed(1)}° 돌렸어요. 그림과 자식 뼈는 제자리예요.`);
   }
 
   private toMesh(skin: string, slot: string, key: string, make: () => MeshAttachment) {
@@ -436,6 +568,17 @@ export class PropsPanel {
   }
 
   // ---------- constraints ----------
+  /** "In skin" checkbox for a constraint, like Spine's: it then runs only while that skin is active. */
+  private skinCon(kind: 'ik' | 'transform' | 'path' | 'physics', name: string) {
+    const ed = this.ed, doc = ed.doc;
+    if (ed.mode === 'animate') return null;
+    const inSkin = !!ed.skin && (((findSkin(doc, ed.skin) as any)?.[kind] as string[] | undefined) ?? []).includes(name);
+    return checkField(`스킨에 넣기${ed.skin ? ` (${ed.skin})` : ''}`, inSkin, (v) => {
+      if (!ed.skin) { toast('먼저 오른쪽 스킨 목록에서 스킨을 고르세요. 스킨에 넣은 제약은 그 스킨일 때만 움직여요.'); ed.emit('ui'); return; }
+      ed.edit('스킨 제약', () => setSkinConstraint(doc, kind, name, ed.skin!, v));
+    });
+  }
+
   private ik(name: string) {
     const ed = this.ed, doc = ed.doc;
     const c = doc.ik?.find((x) => x.name === name);
@@ -455,6 +598,7 @@ export class PropsPanel {
       checkField(anim ? '굽힘 방향 + (키)' : '굽힘 방향 +', anim ? (ik?.bendDirection ?? 1) > 0 : c.bendPositive !== false, (v) => anim ? keyIk({ bendPositive: v }) : ed.edit('IK', () => { c.bendPositive = v; })),
       anim ? null : checkField('늘어나기', !!c.stretch, (v) => ed.edit('IK', () => { c.stretch = v || undefined; })),
       anim ? null : checkField('줄어들기', !!c.compress, (v) => ed.edit('IK', () => { c.compress = v || undefined; })),
+      this.skinCon('ik', name),
       h('div', { class: 'info' }, 'P 도구로 목표 뼈를 끌면 팔다리가 따라와요.')));
   }
 
@@ -471,6 +615,7 @@ export class PropsPanel {
       h('div', { class: 'pair' }, f('감쇠', 'damping', 1), f('질량', 'mass', 1)),
       h('div', { class: 'pair' }, f('바람', 'wind', 0, { step: 1 }), f('중력', 'gravity', 0, { step: 1 })),
       f('섞기', 'mix', 1, { min: 0, max: 1 }),
+      this.skinCon('physics', name),
       h('div', { class: 'info' }, '편집기 미리보기는 간단한 용수철이라 실제 스파인 4.2 런타임과 조금 달라 보일 수 있어요.')));
   }
 
@@ -499,7 +644,8 @@ export class PropsPanel {
       h('div', { class: 'info' }, '1이면 기준 뼈를 그대로 따라가고, 0이면 안 따라가요.'),
       h('div', { class: 'pair' }, mix('회전', 'mixRotate', 1), mix('크기 X', 'mixScaleX', 1)),
       h('div', { class: 'pair' }, mix('위치 X', 'mixX', 1), mix('크기 Y', 'mixScaleY', 1)),
-      h('div', { class: 'pair' }, mix('위치 Y', 'mixY', 1), mix('기울기', 'mixShearY', 1))));
+      h('div', { class: 'pair' }, mix('위치 Y', 'mixY', 1), mix('기울기', 'mixShearY', 1)),
+      this.skinCon('transform', name)));
     if (anim) return;
     this.body.append(this.section('차이 (기준에서 얼마나 떨어져서)',
       h('div', { class: 'pair' }, off('X', 'x'), off('Y', 'y')),
@@ -535,6 +681,7 @@ export class PropsPanel {
     this.body.append(this.section('경로 제약',
       h('div', { class: 'info' }, `따라가는 뼈: ${c.bones.join(', ')}`),
       anim ? null : selectField('경로 슬롯', c.target, paths, (v) => ed.edit('경로 대상', () => { c.target = v; })),
+      this.skinCon('path', name),
       h('div', { class: 'pair' }, val('위치', 'position'), val('간격', 'spacing')),
       h('div', { class: 'info' }, percent ? '위치 0은 시작, 1은 끝이에요. 위치에 키를 넣으면 뼈들이 곡선을 타고 움직여요.' : '위치는 길이 단위예요.'),
       h('div', { class: 'pair' }, mix('회전 섞기', 'mixRotate'), mix('X 섞기', 'mixX')),

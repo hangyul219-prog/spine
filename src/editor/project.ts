@@ -1,5 +1,6 @@
 // Project files (.spinestudio zip), autosave in the browser, and importing any Spine file set.
 
+import { AUDIO_RE, addSound, soundBytes, soundNames } from './audio';
 import { importJson } from '../io/versions';
 import { isSkel21 } from '../io/binary21';
 import { readSkel, skelVersion } from '../io/binary';
@@ -16,6 +17,7 @@ export async function saveProject(doc: SpineDoc, images: Map<string, ImageEntry>
     'skeleton.json': JSON.stringify(doc, null, 1),
   };
   for (const [n, img] of images) files[`images/${n}.png`] = await canvasToPng(img.canvas);
+  for (const n of soundNames()) files[`audio/${n}`] = soundBytes(n)!;
   return zip(files);
 }
 
@@ -36,6 +38,11 @@ export async function importFiles(input: Record<string, Uint8Array>, current?: {
   }
   const dec = new TextDecoder();
   const notes: string[] = [];
+  // Sounds for events: kept by file name, played when an event with that audio fires.
+  const sounds = Object.keys(files).filter((p) => AUDIO_RE.test(p));
+  for (const p of sounds) { addSound(p, files[p]); delete files[p]; }
+  if (sounds.length) notes.push(`소리 파일 ${sounds.length}개를 넣었어요. 이벤트 설정에서 고를 수 있어요.`);
+  if (sounds.length && !Object.keys(files).length) return { imagesOnly: new Map(), notes };
   const names = Object.keys(files);
   const base = (p: string) => p.split('/').pop()!;
 
@@ -57,7 +64,7 @@ export async function importFiles(input: Record<string, Uint8Array>, current?: {
     const doc = current?.doc ?? newDoc();
     const images = current?.images ?? new Map();
     const r = await importPsd(files[psd].slice().buffer, doc, images);
-    notes.push(`PSD에서 슬롯 ${r.slots}개, 뼈 ${r.bones}개를 만들었어요.`);
+    notes.push(`PSD에서 슬롯 ${r.slots}개, 뼈 ${r.bones}개${r.skins ? `, 스킨 ${r.skins}개` : ''}를 만들었어요.`);
     return { doc, images, name: stripExt(base(psd)).replace(/\.psd$/i, ''), notes };
   }
 

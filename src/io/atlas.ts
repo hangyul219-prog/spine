@@ -159,5 +159,8 @@ export function parseAtlas(text: string): AtlasData {
 export function regionDraw(r: AtlasRegion) {
   const dx = r.offX, dy = r.origH - r.offY - r.h;
   if (r.degrees === 90) return { sx: r.x, sy: r.y, sw: r.h, sh: r.w, m: [0, 1, -1, 0, dx + r.w, dy] as const };
+  // 4.x atlases can also turn a region 180 or 270 degrees on the page.
+  if (r.degrees === 270) return { sx: r.x, sy: r.y, sw: r.h, sh: r.w, m: [0, -1, 1, 0, dx, dy + r.h] as const };
+  if (r.degrees === 180) return { sx: r.x, sy: r.y, sw: r.w, sh: r.h, m: [-1, 0, 0, -1, dx + r.w, dy + r.h] as const };
   return { sx: r.x, sy: r.y, sw: r.w, sh: r.h, m: [1, 0, 0, 1, dx, dy] as const };
 }

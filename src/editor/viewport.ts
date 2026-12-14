@@ -2,11 +2,13 @@
 
 import { imagePath, isMesh, isRegion, isWeighted, uniqueName, type MeshAttachment, type RegionAttachment } from '../model/doc';
 import { readWeights, writeWeights } from '../model/mesh';
-import { setKey } from '../model/keys';
+import { setKey, timelines } from '../model/keys';
 import { Skeleton, applyAnimation, deformLength, meshWorld, shapeDeformLength, type Bone } from '../pose/skeleton';
 import { refreshPathLengths, vertexCountOf } from '../model/shapes';
 import { distToSegment, shapeGeometry, slotGeometry, uvAt, type Geo } from './geometry';
 import { GLRenderer, type View } from './gl';
+import { compensator } from './compensate';
+import { addVertexAt, featherAt } from './meshtools';
 import { round, type Editor } from './state';
 
 const RAD = Math.PI / 180;
@@ -26,7 +28,9 @@ export class Viewport {
   private spaceDown = false;
   /** Selected mesh vertices (indices) while the mesh tool is on. */
   selVerts = new Set<number>();
-  brush = { size: 40, strength: 0.08, add: true };
+  /** Start of a bone made by two clicks, waiting for the tip. */
+  pendingBone: { parent: string; wx: number; wy: number } | null = null;
+  brush = { size: 40, strength: 0.08, add: true, mode: 'paint' as 'paint' | 'feather' };
   hint = '';
   private last = performance.now();
 
@@ -89,19 +93,39 @@ export class Viewport {
       if (ed.onion && ed.mode === 'animate' && ed.current) {
         const ghost = new Skeleton(ed.doc);
         ghost.skin = ed.skin;
-        const step = 1 / ed.fps * 3;
-        for (const [dt, tint] of [[-2 * step, [1, 0.4, 0.4, 0.15]], [-step, [1, 0.5, 0.5, 0.25]], [step, [0.4, 0.7, 1, 0.25]], [2 * step, [0.4, 0.6, 1, 0.15]]] as [number, number[]][]) {
-          const t = ed.time + dt;
-          if (t < 0 || t > ed.duration) continue;
+        for (const [t, tint] of this.ghostTimes()) {
           applyAnimation(ghost, ed.current, t);
           ghost.updateWorld();
-          this.gl.drawSkeleton(ghost, ed.images, tint);
+          this.gl.drawSkeleton(ghost, ed.images, tint, ed.hiddenSlots);
         }
       }
-      this.gl.drawSkeleton(sk, ed.images);
+      this.gl.drawSkeleton(sk, ed.images, undefined, ed.hiddenSlots);
     }
     this.gl.end();
     this.drawOverlay();
+  }
+
+  /** Times and tints of the ghosts to draw: every few frames, or at the nearest keys, fading with distance. */
+  ghostTimes(): [number, number[]][] {
+    const ed = this.ed, o = ed.ghost, anim = ed.current!, dur = ed.duration;
+    const hex = (c: string) => [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16) / 255);
+    let before: number[] = [], after: number[] = [];
+    if (o.keysOnly) {
+      const bone = ed.sel?.kind === 'bone' ? ed.sel.name : null;
+      const ts = new Set<number>();
+      for (const t of timelines(anim)) if (!o.selectedOnly || !bone || t.owner === bone) for (const k of t.keys) ts.add(Math.round((k.time ?? 0) * 1e4) / 1e4);
+      const all = [...ts].sort((a, b) => a - b);
+      before = all.filter((t) => t < ed.time - 1e-4).reverse().slice(0, o.before);
+      after = all.filter((t) => t > ed.time + 1e-4).slice(0, o.after);
+    } else {
+      const step = Math.max(1, o.step) / ed.fps;
+      for (let i = 1; i <= o.before; i++) { const t = ed.time - i * step; if (t >= -1e-6) before.push(Math.max(0, t)); }
+      for (let i = 1; i <= o.after; i++) { const t = ed.time + i * step; if (t <= dur + 1e-6) after.push(t); }
+    }
+    const out: [number, number[]][] = [];
+    const add = (ts: number[], col: string) => ts.forEach((t, i) => out.unshift([t, [...hex(col), o.opacity * (1 - i / (ts.length + 1))]]));
+    add(before, o.beforeColor); add(after, o.afterColor);
+    return out;
   }
 
   private drawGrid() {
@@ -118,6 +142,13 @@ export class Viewport {
     c.stroke();
     c.strokeStyle = '#3a404b'; c.beginPath();
     c.moveTo(ox + 0.5, 0); c.lineTo(ox + 0.5, this.h); c.moveTo(0, oy + 0.5); c.lineTo(this.w, oy + 0.5); c.stroke();
+    // Reference underlay: centred on (x, y), one image pixel = `scale` world units.
+    const r = this.ed.reference, img = r?.show ? this.ed.images.get(r.image) : null;
+    if (r && img) {
+      const [sx, sy] = this.toScreen(r.x, r.y), k = this.cam.zoom * r.scale;
+      c.save(); c.globalAlpha = r.opacity; c.translate(sx, sy); c.rotate((-r.rotation * Math.PI) / 180); c.scale(k, k);
+      c.drawImage(img.canvas, -img.w / 2, -img.h / 2); c.restore();
+    }
   }
 
   private drawOverlay() {
@@ -159,8 +190,8 @@ export class Viewport {
       if (b) { const [x, y] = this.toScreen(b.worldX, b.worldY); c.strokeStyle = 'rgba(95,179,255,0.35)'; c.beginPath(); c.arc(x, y, 42, 0, 7); c.stroke(); }
     }
     if (ed.tool === 'weights' && g) { c.strokeStyle = 'rgba(255,255,255,0.6)'; c.beginPath(); c.arc(this.mouse.x, this.mouse.y, this.brush.size, 0, 7); c.stroke(); }
-    if (this.drag?.kind === 'create') {
-      const d = this.drag.data;
+    if (this.drag?.kind === 'create' || (this.pendingBone && ed.tool === 'create')) {
+      const d = this.drag?.data ?? this.pendingBone!;
       const [ax, ay] = this.toScreen(d.wx, d.wy);
       c.strokeStyle = '#7dff9a'; c.beginPath(); c.moveTo(ax, ay); c.lineTo(this.mouse.x, this.mouse.y); c.stroke();
     }
@@ -290,6 +321,7 @@ export class Viewport {
     const selName = ed.sel?.kind === 'bone' ? ed.sel.name : null;
     const unkeyed = new Set(ed.mode === 'animate' ? ed.unkeyedBones : []);
     for (const b of sk.bones) {
+      if (ed.hiddenBones.has(b.data.name)) continue;
       const [x, y] = this.toScreen(b.worldX, b.worldY);
       const [tx, ty] = this.toScreen(...b.tip());
       const len = Math.hypot(tx - x, ty - y);
@@ -323,6 +355,7 @@ export class Viewport {
   pickBone(sx: number, sy: number): Bone | null {
     let best: Bone | null = null, bd = 8;
     for (const b of this.ed.sk.bones) {
+      if (this.ed.hiddenBones.has(b.data.name) || this.ed.boneLocked(b.data.name)) continue;
       const [x, y] = this.toScreen(b.worldX, b.worldY), [tx, ty] = this.toScreen(...b.tip());
       const d = Math.min(distToSegment(sx, sy, x, y, tx, ty), Math.hypot(sx - x, sy - y) - 2);
       if (d < bd) { bd = d; best = b; }
@@ -356,6 +389,7 @@ export class Viewport {
   pickSlot(wx: number, wy: number): Geo | null {
     const sk = this.ed.sk;
     for (let i = sk.drawOrder.length - 1; i >= 0; i--) {
+      if (this.ed.hiddenSlots.has(sk.drawOrder[i].data.name)) continue;
       const g = slotGeometry(sk, sk.drawOrder[i]);
       if (!g) continue;
       const uv = uvAt(g, wx, wy);
@@ -411,6 +445,12 @@ export class Viewport {
         ed.begin();
         return;
       }
+      if (e.altKey && tool === 'mesh' && !g.shape) {
+        if (ed.mode !== 'setup') { this.hint = '메시 점은 셋업 모드에서 더해요.'; return; }
+        const at = addVertexAt(ed, wx, wy);
+        if (at >= 0) { this.selVerts.clear(); this.selVerts.add(at); this.hint = '점을 더했어요. Delete로 고른 점을 지워요.'; }
+        return;
+      }
       if (!e.shiftKey) this.selVerts.clear();
       this.drag = { kind: 'box', sx, sy, wx, wy, data: { g } };
       return;
@@ -418,8 +458,9 @@ export class Viewport {
 
     if (tool === 'create') {
       if (ed.mode !== 'setup') { this.hint = '뼈는 셋업 모드에서 만들어요.'; return; }
-      const parentName = ed.sel?.kind === 'bone' ? ed.sel.name : 'root';
-      this.drag = { kind: 'create', sx, sy, wx, wy, data: { parent: parentName, wx, wy } };
+      const parentName = ed.sel?.kind === 'bone' ? ed.sel.name : ed.doc.bones[0].name;
+      const p = this.pendingBone;
+      this.drag = p ? { kind: 'create', sx, sy, wx: p.wx, wy: p.wy, data: { parent: p.parent, wx: p.wx, wy: p.wy, second: true } } : { kind: 'create', sx, sy, wx, wy, data: { parent: parentName, wx, wy } };
       return;
     }
 
@@ -440,7 +481,9 @@ export class Viewport {
     if (s?.kind === 'bone') {
       const b = ed.sk.boneByName.get(s.name)!;
       const ikTarget = (ed.doc.ik ?? []).some((c) => c.target === s.name);
-      this.drag = { kind: tool === 'pose' ? (ikTarget ? 'translate' : 'pose') : tool, sx, sy, wx, wy, data: { bone: s.name, x: b.x, y: b.y, rotation: b.rotation, scaleX: b.scaleX, scaleY: b.scaleY, ox: b.worldX, oy: b.worldY, parentDet: b.parent?.det ?? 1, tipLocal: b.worldToLocal(wx, wy) } };
+      if (tool === 'length' && ed.mode !== 'setup') { this.hint = '뼈 길이는 셋업 모드에서 바꿔요.'; return; }
+      const comp = ed.mode === 'setup' && tool !== 'length' && tool !== 'pose' ? compensator(ed.doc, ed.sk, s.name, ed.compBones, ed.compImages) : null;
+      this.drag = { kind: tool === 'pose' ? (ikTarget ? 'translate' : 'pose') : tool, sx, sy, wx, wy, data: { bone: s.name, x: b.x, y: b.y, rotation: b.rotation, scaleX: b.scaleX, scaleY: b.scaleY, shearX: b.shearX, shearY: b.shearY, length: b.data.length ?? 0, ox: b.worldX, oy: b.worldY, parentDet: b.parent?.det ?? 1, tipLocal: b.worldToLocal(wx, wy), comp } };
       ed.begin();
     } else if (s?.kind === 'attachment' && ed.mode === 'setup') {
       const slot = ed.sk.slotByName.get(s.slot)!;
@@ -518,8 +561,17 @@ export class Viewport {
       }
       if (setup) { bd.scaleX = round(v.scaleX * fx); bd.scaleY = round(v.scaleY * fy); if (bd.scaleX === 1) delete bd.scaleX; if (bd.scaleY === 1) delete bd.scaleY; }
       else { b.scaleX = v.scaleX * fx; b.scaleY = v.scaleY * fy; ed.keyBone(bd.name, ['scale']); }
+    } else if (d.kind === 'shear') {
+      // Screen pixels to degrees: a 100px drag is 45°.
+      const deg = ((e.altKey ? -(sy - d.sy) : sx - d.sx) * 0.45) * fine;
+      const fx = e.altKey ? 'shearY' : 'shearX';
+      const val = round(v[fx] + deg);
+      if (setup) { bd[fx] = val || undefined; } else { b[fx] = val; ed.keyBone(bd.name, ['shear']); }
+    } else if (d.kind === 'length') {
+      const [lx] = b.worldToLocal(wx, wy);
+      bd.length = Math.max(0, round(lx));
     }
-    if (setup) ed.rebuild(); else ed.pose();
+    if (setup) { ed.rebuild(); if (v.comp) { v.comp(ed.sk); ed.rebuild(); } } else ed.pose();
     ed.emit('pose');
   }
 
@@ -621,6 +673,15 @@ export class Viewport {
     const verts = meshWorld(ed.sk, slot, m);
     const bone = ed.sk.bones[bi];
     let changed = false;
+    if (this.brush.mode === 'feather') {
+      const hits: { i: number; amount: number }[] = [];
+      for (let i = 0; i < ws.length; i++) {
+        const [x, y] = this.toScreen(verts[i * 2], verts[i * 2 + 1]), dist = Math.hypot(x - sx, y - sy);
+        if (dist <= this.brush.size) hits.push({ i, amount: Math.min(1, this.brush.strength * 3 * (1 - dist / this.brush.size)) });
+      }
+      if (hits.length) { featherAt(ed, m, hits, Array.from(verts)); ed.rebuild(); ed.emit('pose'); }
+      return;
+    }
     for (let i = 0; i < ws.length; i++) {
       const [x, y] = this.toScreen(verts[i * 2], verts[i * 2 + 1]);
       const dist = Math.hypot(x - sx, y - sy);
@@ -665,6 +726,9 @@ export class Viewport {
     if (d.kind === 'create') {
       const parent = ed.sk.boneByName.get(d.data.parent)!;
       const len = Math.hypot(wx - d.wx, wy - d.wy);
+      // A click without dragging starts a bone; the next click sets its tip (Spine's click, click).
+      if (!d.data.second && Math.hypot(e.offsetX - d.sx, e.offsetY - d.sy) < 4) { this.pendingBone = { parent: d.data.parent, wx: d.wx, wy: d.wy }; this.hint = '뼈 끝을 클릭하세요 (Esc로 취소).'; return; }
+      this.pendingBone = null;
       ed.edit('뼈 만들기', () => {
         const name = uniqueName('bone', (n) => ed.doc.bones.some((b) => b.name === n));
         const [lx, ly] = parent.worldToLocal(d.wx, d.wy);
@@ -684,7 +748,7 @@ export class Viewport {
       });
       return;
     }
-    const labels: Record<string, string> = { rotate: '회전', translate: '이동', scale: '크기', pose: '포즈', verts: '정점 이동', paint: '가중치 칠하기' };
+    const labels: Record<string, string> = { rotate: '회전', translate: '이동', scale: '크기', shear: '기울기', length: '뼈 길이', pose: '포즈', verts: '정점 이동', paint: '가중치 칠하기' };
     ed.commit(labels[d.kind] ?? labels[d.kind.slice(4)] ?? '편집');
   }
 }

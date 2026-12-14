@@ -4,6 +4,7 @@ import { addImageSlot, moveSlot } from '../model/ops';
 import { offsetsFromDrawOrder } from '../pose/skeleton';
 import type { Editor } from './state';
 import { button, clear, h, toast } from './ui';
+import { cleanPins, referenceDialog, sheetDialog } from './sheet';
 import type { Viewport } from './viewport';
 
 export class ImagesPanel {
@@ -45,12 +46,27 @@ export class ImagesPanel {
       const c = h('canvas', { width: 56, height: 56 }) as HTMLCanvasElement;
       const s = Math.min(56 / e.w, 56 / e.h, 1);
       c.getContext('2d')!.drawImage(e.canvas, (56 - e.w * s) / 2, (56 - e.h * s) / 2, e.w * s, e.h * s);
-      const card = h('div', { class: 'img-card' + (used.has(n) ? ' used' : ''), title: `${n} (${e.w}×${e.h})\n화면으로 끌어다 놓거나 더블클릭하면 선택한 뼈에 붙어요.`, draggable: true }, c, h('span', {}, n.split('/').pop()!));
+      const card = h('div', { class: 'img-card' + (used.has(n) ? ' used' : ''), title: `${n} (${e.w}×${e.h})\n화면으로 끌어다 놓거나 더블클릭하면 선택한 뼈에 붙어요. 오른쪽 클릭: 부품 시트 자르기, 핀 지우기, 밑그림`, draggable: true }, c, h('span', {}, n.split('/').pop()!));
       card.addEventListener('dragstart', (ev) => { ev.dataTransfer!.setData('text/x-image', n); ev.dataTransfer!.effectAllowed = 'copy'; });
       card.addEventListener('dblclick', () => this.place(n));
+      card.addEventListener('contextmenu', (ev) => { ev.preventDefault(); this.menu(n, ev.clientX, ev.clientY); });
       this.body.append(card);
     }
     void this.vp;
+  }
+
+  private menu(name: string, x: number, y: number) {
+    document.querySelector('.ctx-menu')?.remove();
+    const close = () => m.remove();
+    const item = (label: string, fn: () => void) => button(label, () => { close(); fn(); });
+    const m = h('div', { class: 'ctx-menu' },
+      item('부품 시트 자르기…', () => sheetDialog(this.ed, name)),
+      item('핀·점 지우기', () => { const n = cleanPins(this.ed, name); toast(n ? `작은 조각 ${n}픽셀을 지웠어요.` : '지울 작은 조각이 없어요.'); }),
+      item('밑그림으로 깔기…', () => referenceDialog(this.ed, name)),
+      item('선택한 뼈에 붙이기', () => this.place(name)));
+    m.style.left = x + 'px'; m.style.top = y + 'px';
+    document.body.append(m);
+    setTimeout(() => window.addEventListener('pointerdown', (e) => { if (!m.contains(e.target as Node)) close(); }, { once: true }));
   }
 }
 

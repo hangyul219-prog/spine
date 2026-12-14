@@ -2,9 +2,9 @@
 
 import { GraphView } from './graph';
 import { uniqueName, type Key } from '../model/doc';
-import { curveAt, deleteKeys, EPS, moveKeys, PRESETS, reverseKeys, scaleKeys, setCurve, timelines, type Norm, type TimelineRef } from '../model/keys';
+import { cleanUpAnimation, curveAt, deleteKeys, EPS, moveKeys, PRESETS, reverseKeys, scaleKeys, setCurve, timelines, type Norm, type TimelineRef } from '../model/keys';
 import type { Editor } from './state';
-import { button, clear, dialog, h, toast } from './ui';
+import { button, checkField, clear, colorField, dialog, h, numField, toast } from './ui';
 import { ask } from './props';
 
 const NAMES: Record<string, string> = {
@@ -72,12 +72,16 @@ export class TimelinePanel {
       button(ed.loop ? '반복 켬' : '반복 끔', () => { ed.loop = !ed.loop; ed.emit('ui'); }),
       selectSpeed(ed),
       button(ed.onion ? '잔상 켬' : '잔상 끔', () => { ed.onion = !ed.onion; ed.emit('ui'); }, { title: '앞뒤 프레임을 흐리게 겹쳐 보여요' }),
+      button('⚙', () => this.ghostDialog(), { title: '잔상 설정: 앞뒤 개수, 간격, 키에서만, 색' }),
+      button(ed.stepped ? '계단 켬' : '계단', () => { ed.stepped = !ed.stepped; ed.pose(); ed.emit('ui'); }, { class: ed.stepped ? 'on' : '', title: '사이 동작 없이 키 포즈만 보여요 (포즈 잡기 단계에서 타이밍 볼 때)' }),
+      button(ed.interpolated ? '보간' : '프레임', () => { ed.interpolated = !ed.interpolated; ed.pose(); ed.emit('ui'); }, { title: '끄면 재생이 프레임 단위로 딱딱 끊겨요 (게임 프레임 확인)' }),
       h('span', { class: 'sep' }),
       button('키 삭제', () => this.deleteSelected(), { disabled: !ed.selKeys.size, title: 'Delete' }),
       button('키 복사', () => this.copyKeys(), { disabled: !ed.selKeys.size, title: 'Ctrl+C' }),
       button('붙여넣기', () => this.pasteKeys(), { disabled: !clipboard.length, title: 'Ctrl+V (지금 시간에)' }),
       button('간격', () => this.askScale(), { disabled: ed.selKeys.size < 2, title: '고른 키들 사이 시간을 늘리거나 줄여요 (맨 앞 키는 그대로)' }),
       button('뒤집기', () => this.reverseSelected(), { disabled: ed.selKeys.size < 2, title: '고른 키들을 거꾸로 재생되게 뒤집어요' }),
+      button('정리', () => this.cleanUp(), { disabled: !ed.current, title: '아무것도 바꾸지 않는 키를 지워요 (앞뒤와 같은 키, 셋업 그대로인 줄)' }),
       h('span', { class: 'sep' }),
       button(this.showGraph ? '그래프 ✓' : '그래프', () => this.toggleGraph(), { title: '키 값을 시간에 따른 곡선으로 보고 직접 끌어 고쳐요 (G)', class: this.showGraph ? 'on' : '' }),
       button(ed.autoKey ? '자동 키 켬' : '자동 키 끔', () => { ed.autoKey = !ed.autoKey; if (ed.autoKey) ed.unkeyed.clear(); ed.pose(); ed.emit('ui'); },
@@ -87,6 +91,43 @@ export class TimelinePanel {
       button('－', () => { this.zoom = Math.max(1, this.zoom / 1.5); this.draw(); }, { title: '타임라인 줄이기' }),
       button('＋', () => { this.zoom = Math.min(60, this.zoom * 1.5); this.draw(); }, { title: '타임라인 늘리기' }));
   }
+
+  private async ghostDialog() {
+    const ed = this.ed, o = ed.ghost;
+    const body = h('div', { class: 'form' },
+      numField('앞 잔상 수', o.before, (v) => { o.before = Math.round(v); }, { min: 0, max: 10 }),
+      numField('뒤 잔상 수', o.after, (v) => { o.after = Math.round(v); }, { min: 0, max: 10 }),
+      numField('간격 (프레임)', o.step, (v) => { o.step = Math.round(v); }, { min: 1, max: 30 }),
+      checkField('키가 있는 곳에만', o.keysOnly, (v) => { o.keysOnly = v; }),
+      checkField('고른 뼈의 키만 (키에만 켰을 때)', o.selectedOnly, (v) => { o.selectedOnly = v; }),
+      numField('진하기', o.opacity, (v) => { o.opacity = v; }, { min: 0.05, max: 1, step: 0.05 }),
+      colorField('앞 색', o.beforeColor + 'ff', (v) => { o.beforeColor = v.slice(0, 6); }),
+      colorField('뒤 색', o.afterColor + 'ff', (v) => { o.afterColor = v.slice(0, 6); }));
+    ed.onion = true;
+    await dialog('잔상 설정', body, [['닫기', () => { ed.emit('ui'); }]]);
+  }
+
+  private async cleanUp() {
+    const ed = this.ed, anim = ed.anim!;
+    let keep = this.keepSetupOnCleanUp(anim), go = false;
+    await dialog('키 정리', h('div', { class: 'form' },
+      h('div', { class: 'info' }, '앞뒤 키와 값이 같은 키, 셋업 포즈 그대로인 줄을 지워요. 움직임은 바뀌지 않아요.'),
+      checkField('셋업과 같은 키도 남기기 (다른 동작 위에 겹쳐 트는 애니메이션)', keep, (v) => { keep = v; })),
+      [['정리', () => { go = true; }], ['취소', () => {}]]);
+    if (!go) return;
+    let n = 0;
+    ed.edit('키 정리', () => {
+      n = cleanUpAnimation(ed.doc.animations![anim], {
+        slotColor: (s) => ed.doc.slots?.find((x) => x.name === s)?.color,
+        slotAttachment: (s) => ed.doc.slots?.find((x) => x.name === s)?.attachment ?? null,
+      }, keep);
+    });
+    ed.selKeys.clear();
+    toast(n ? `필요 없는 키 ${n}개를 지웠어요. 움직임은 그대로예요.` : '지울 키가 없어요.');
+  }
+
+  /** An animation meant to be layered (played on a higher track) keeps its setup-pose keys: they override what's below. */
+  private keepSetupOnCleanUp(anim: string) { return /^(layer|add|overlay|face|blink|aim)|[-_](layer|add)$/i.test(anim); }
 
   toggleGraph() {
     this.showGraph = !this.showGraph;

@@ -6,11 +6,15 @@ import type { ImageEntry } from './state';
 
 export interface View { x: number; y: number; zoom: number; w: number; h: number }
 
-const VS = `attribute vec2 aPos; attribute vec2 aUv; attribute vec4 aColor;
-uniform vec4 uView; varying vec2 vUv; varying vec4 vColor;
-void main(){ gl_Position = vec4((aPos.x - uView.x) * uView.z, (aPos.y - uView.y) * uView.w, 0.0, 1.0); vUv = aUv; vColor = aColor; }`;
-const FS = `precision mediump float; uniform sampler2D uTex; varying vec2 vUv; varying vec4 vColor;
-void main(){ gl_FragColor = texture2D(uTex, vUv) * vColor; }`;
+// Two-colour tint, the same formula as the runtimes' tint-black shader: with a black dark colour it is plain tinting.
+const VS = `attribute vec2 aPos; attribute vec2 aUv; attribute vec4 aColor; attribute vec4 aDark;
+uniform vec4 uView; varying vec2 vUv; varying vec4 vColor; varying vec4 vDark;
+void main(){ gl_Position = vec4((aPos.x - uView.x) * uView.z, (aPos.y - uView.y) * uView.w, 0.0, 1.0); vUv = aUv; vColor = aColor; vDark = aDark; }`;
+const FS = `precision mediump float; uniform sampler2D uTex; varying vec2 vUv; varying vec4 vColor; varying vec4 vDark;
+void main(){ vec4 t = texture2D(uTex, vUv);
+  gl_FragColor.a = t.a * vColor.a;
+  gl_FragColor.rgb = ((t.a - 1.0) * vDark.a + 1.0 - t.rgb) * vDark.rgb + t.rgb * vColor.rgb; }`;
+const STRIDE = 12;
 
 const MAX_VERTS = 65000;
 
@@ -19,7 +23,7 @@ export class GLRenderer {
   private prog: WebGLProgram;
   private vbo: WebGLBuffer;
   private ibo: WebGLBuffer;
-  private verts = new Float32Array(MAX_VERTS * 8);
+  private verts = new Float32Array(MAX_VERTS * STRIDE);
   private idx = new Uint16Array(MAX_VERTS * 3);
   private nv = 0; private ni = 0;
   private tex: WebGLTexture | null = null;
@@ -52,9 +56,9 @@ export class GLRenderer {
     const attr = (name: string, size: number, off: number) => {
       const loc = gl.getAttribLocation(p, name);
       gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 32, off * 4);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, STRIDE * 4, off * 4);
     };
-    attr('aPos', 2, 0); attr('aUv', 2, 2); attr('aColor', 4, 4);
+    attr('aPos', 2, 0); attr('aUv', 2, 2); attr('aColor', 4, 4); attr('aDark', 4, 8);
     gl.enable(gl.BLEND);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     this.white = gl.createTexture()!;
@@ -67,6 +71,8 @@ export class GLRenderer {
     const gl = this.gl;
     let t = this.textures.get(img);
     if (!t || t.version !== img.version) {
+      // Uploading binds the new texture, so draw what is batched with the old one first.
+      this.flush();
       const tex = t?.tex ?? gl.createTexture()!;
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img.canvas);
@@ -76,6 +82,7 @@ export class GLRenderer {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       t = { tex, version: img.version };
       this.textures.set(img, t);
+      this.tex = tex;
     }
     return t.tex;
   }
@@ -86,8 +93,8 @@ export class GLRenderer {
     for (const [img, t] of this.textures) if (!keep.has(img)) { this.gl.deleteTexture(t.tex); this.textures.delete(img); }
   }
 
-  begin(view: View) {
-    const gl = this.gl, dpr = window.devicePixelRatio || 1;
+  begin(view: View, pixelRatio?: number) {
+    const gl = this.gl, dpr = pixelRatio ?? (window.devicePixelRatio || 1);
     const w = Math.round(view.w * dpr), h = Math.round(view.h * dpr);
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
     gl.viewport(0, 0, w, h);
@@ -103,7 +110,7 @@ export class GLRenderer {
     if (!this.ni) return;
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.verts.subarray(0, this.nv * 8));
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.verts.subarray(0, this.nv * STRIDE));
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ibo);
     gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, this.idx.subarray(0, this.ni));
     gl.drawElements(gl.TRIANGLES, this.ni, gl.UNSIGNED_SHORT, 0);
@@ -124,7 +131,7 @@ export class GLRenderer {
     }
   }
 
-  draw(verts: ArrayLike<number>, uvs: ArrayLike<number>, tris: ArrayLike<number>, color: number[], img: ImageEntry | undefined, blend: string) {
+  draw(verts: ArrayLike<number>, uvs: ArrayLike<number>, tris: ArrayLike<number>, color: number[], img: ImageEntry | undefined, blend: string, dark?: number[]) {
     const n = verts.length / 2;
     if (n > MAX_VERTS) return;
     this.setState(this.texture(img), blend);
@@ -132,11 +139,14 @@ export class GLRenderer {
     const a = color[3], r = color[0] * a, g = color[1] * a, b = color[2] * a;
     // Additive in premultiplied form keeps alpha out of the destination.
     const outA = blend === 'additive' ? 0 : a;
-    let o = this.nv * 8;
+    // Dark colour in premultiplied form: scaled by the light alpha, with alpha 1 to switch the formula on.
+    const dr = dark ? dark[0] * a : 0, dg = dark ? dark[1] * a : 0, db = dark ? dark[2] * a : 0, da = dark ? 1 : 0;
+    let o = this.nv * STRIDE;
     for (let i = 0; i < n; i++) {
       this.verts[o++] = verts[i * 2]; this.verts[o++] = verts[i * 2 + 1];
       this.verts[o++] = uvs[i * 2]; this.verts[o++] = uvs[i * 2 + 1];
       this.verts[o++] = r; this.verts[o++] = g; this.verts[o++] = b; this.verts[o++] = outA;
+      this.verts[o++] = dr; this.verts[o++] = dg; this.verts[o++] = db; this.verts[o++] = da;
     }
     for (let i = 0; i < tris.length; i++) this.idx[this.ni++] = tris[i] + this.nv;
     this.nv += n;
@@ -162,7 +172,7 @@ export class GLRenderer {
 
   private clipEnd() { this.flush(); this.gl.disable(this.gl.STENCIL_TEST); }
 
-  drawSkeleton(sk: Skeleton, images: Map<string, ImageEntry>, tint = [1, 1, 1, 1]) {
+  drawSkeleton(sk: Skeleton, images: Map<string, ImageEntry>, tint = [1, 1, 1, 1], hidden?: Set<string>) {
     // Clipping works like the runtimes: one clip at a time, from its slot through its end slot (inclusive).
     let clipEnd: string | null | undefined;
     for (const slot of sk.drawOrder) {
@@ -172,14 +182,14 @@ export class GLRenderer {
           const poly = shapeWorld(sk, slot, a);
           if (poly.length >= 6) { this.clipStart(poly); clipEnd = a.end ?? null; }
         }
-        if (clipEnd !== undefined && clipEnd === slot.data.name) { this.clipEnd(); clipEnd = undefined; }
+        // The runtimes skip the end check on the clipping slot itself, so a clip whose end is its own slot runs to the last slot.
         continue;
       }
-      const g = slotGeometry(sk, slot);
+      const g = hidden?.has(slot.data.name) ? null : slotGeometry(sk, slot);
       if (g) {
         const img = images.get(g.image);
         const color = img ? g.color.map((c, i) => c * tint[i]) : [0.55, 0.6, 0.7, 0.35 * g.color[3] * tint[3]];
-        this.draw(g.verts, g.uvs, g.tris, color, img, g.blend);
+        this.draw(g.verts, g.uvs, g.tris, color, img, g.blend, img ? g.dark : undefined);
       }
       if (clipEnd !== undefined && clipEnd === slot.data.name) { this.clipEnd(); clipEnd = undefined; }
     }
@@ -187,4 +197,13 @@ export class GLRenderer {
   }
 
   end() { this.flush(); }
+
+  /** Every drawn vertex in world space, for fitting a view around the pictures. */
+  *points(sk: Skeleton): Generator<[number, number]> {
+    for (const slot of sk.drawOrder) {
+      const g = slotGeometry(sk, slot);
+      if (!g) continue;
+      for (let i = 0; i < g.verts.length; i += 2) yield [g.verts[i], g.verts[i + 1]];
+    }
+  }
 }

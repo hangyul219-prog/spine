@@ -2,7 +2,7 @@
 
 import { isMesh, isRegion, isWeighted, type MeshAttachment, type RegionAttachment } from '../model/doc';
 import { addPathConstraint, addTransform, pathSlots } from '../model/shapes';
-import { deleteAttachment, deleteBone, deleteConstraint, deleteSlot, reparentBone, uniqueBone, uniqueConstraint } from '../model/ops';
+import { deleteAttachment, deleteBone, deleteConstraint, deleteSlot, descendants, reparentBone, uniqueBone, uniqueConstraint } from '../model/ops';
 import type { Editor, Sel } from './state';
 import { button, clear, h, toast } from './ui';
 
@@ -42,6 +42,7 @@ export class TreePanel {
 
   private row(depth: number, icon: string, label: string, sel: Sel, opts: { extra?: string; key?: string; kids?: boolean; drag?: string; drop?: (data: string) => void; dim?: boolean } = {}) {
     const r = h('div', { class: 'tree-row' + (this.isSel(sel) ? ' sel' : '') + (sel?.kind === 'bone' && this.ed.multi.includes(sel.name) && !this.isSel(sel) ? ' multi' : '') + (opts.dim ? ' dim' : ''), style: `padding-left:${6 + depth * 14}px` });
+    if (sel?.kind === 'bone' || sel?.kind === 'slot') r.append(this.eye(sel));
     if (opts.kids && opts.key) {
       const k = opts.key;
       r.append(h('span', { class: 'twisty', onclick: (e: Event) => { e.stopPropagation(); this.collapsed.has(k) ? this.collapsed.delete(k) : this.collapsed.add(k); this.render(); } }, this.collapsed.has(k) ? '▸' : '▾'));
@@ -59,6 +60,23 @@ export class TreePanel {
       r.addEventListener('drop', (e) => { e.preventDefault(); r.classList.remove('drop'); opts.drop!(e.dataTransfer!.getData('text/x-spine')); });
     }
     return r;
+  }
+
+  /** The visibility dot: click hides this bone or slot; right-click on a bone hides it with everything under it. */
+  private eye(sel: { kind: 'bone' | 'slot'; name: string }) {
+    const ed = this.ed, set = sel.kind === 'bone' ? ed.hiddenBones : ed.hiddenSlots;
+    const hidden = set.has(sel.name);
+    const dot = h('span', { class: 'eye' + (hidden ? ' off' : ''), title: '보이기/숨기기 (오른쪽 클릭: 아래 뼈와 슬롯까지, Ctrl+H: 모두 보이기)' }, hidden ? '○' : '●');
+    dot.addEventListener('click', (e) => { e.stopPropagation(); hidden ? set.delete(sel.name) : set.add(sel.name); ed.emit('ui'); });
+    dot.addEventListener('contextmenu', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (sel.kind !== 'bone') return;
+      const bones = descendants(ed.doc, sel.name);
+      for (const b of bones) hidden ? ed.hiddenBones.delete(b) : ed.hiddenBones.add(b);
+      for (const s of ed.doc.slots ?? []) if (bones.has(s.bone)) hidden ? ed.hiddenSlots.delete(s.name) : ed.hiddenSlots.add(s.name);
+      ed.emit('ui');
+    });
+    return dot;
   }
 
   render() {

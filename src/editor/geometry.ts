@@ -12,6 +12,8 @@ export interface Geo {
   uvs: ArrayLike<number>;
   tris: ArrayLike<number>;
   color: number[];
+  /** Two-colour tint: the slot's dark colour, when it has one. */
+  dark?: number[];
   blend: string;
   mesh: boolean;
   hull: number;
@@ -39,10 +41,10 @@ export function slotGeometry(sk: Skeleton, slot: Slot): Geo | null {
   const seq = (a as any).sequence as SequenceData | undefined;
   const image = seq ? seqPath(imagePath(a, key), seq, seqFrame(seq, slot.sequenceIndex)) : imagePath(a, key);
   if (isRegion(a)) {
-    return { slot, key, image, verts: regionWorld(slot.bone, a) as Float32Array, uvs: REGION_UVS, tris: REGION_TRIS, color, blend, mesh: false, hull: 4 };
+    return { slot, key, image, verts: regionWorld(slot.bone, a) as Float32Array, uvs: REGION_UVS, tris: REGION_TRIS, color, dark: slot.darkColor ?? undefined, blend, mesh: false, hull: 4 };
   }
   if (isMesh(a)) {
-    return { slot, key, image, verts: meshWorld(sk, slot, a), uvs: a.uvs, tris: a.triangles, color, blend, mesh: true, hull: a.hull ?? 0, edges: a.edges };
+    return { slot, key, image, verts: meshWorld(sk, slot, a), uvs: a.uvs, tris: a.triangles, color, dark: slot.darkColor ?? undefined, blend, mesh: true, hull: a.hull ?? 0, edges: a.edges };
   }
   return null;
 }

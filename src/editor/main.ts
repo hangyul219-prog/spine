@@ -8,9 +8,12 @@ import { PropsPanel } from './props';
 import { TimelinePanel } from './timeline';
 import { DrawOrderPanel, ImagesPanel } from './panels';
 import { PreviewPanel } from './preview';
-import { ddDialog, exportDialog, importFromFiles, newProject, openDialog, saveProjectFile } from './files';
+import { ddDialog, mediaDialog, exportDialog, importFromFiles, newProject, openDialog, saveProjectFile } from './files';
 import { autosave, loadAutosave } from './project';
 import { button, dialog, h, readFiles, toast } from './ui';
+import { deleteVertices } from './meshtools';
+import { pngSequence, renderFrame, type FrameView } from './render';
+import { addImageData, cleanPins, cutSheet, imagePngBase64, referenceDialog, setReference } from './sheet';
 
 const ed = new Editor();
 const vp = new Viewport(ed);
@@ -27,6 +30,8 @@ const TOOLS: [Tool, string, string, string][] = [
   ['rotate', '회전', 'R', '뼈를 돌려요'],
   ['translate', '이동', 'T', '뼈나 이미지를 옮겨요'],
   ['scale', '크기', 'S', '크기를 바꿔요 (Alt: 한 축만)'],
+  ['shear', '기울기', 'H', '좌우로 끌면 X 기울기, Alt를 누르고 끌면 Y 기울기'],
+  ['length', '뼈 길이', 'L', '셋업에서 뼈 끝을 끌어 길이를 바꿔요'],
   ['pose', '포즈', 'P', '뼈 끝을 마우스로 끌어요. IK 목표는 옮겨져요'],
   ['create', '뼈 만들기', 'B', '부모 뼈를 고르고 화면에서 끌어서 새 뼈를 만들어요'],
   ['mesh', '메시', 'M', '메시 점을 고르고 끌어요 (애니메이션에서는 변형 키)'],
@@ -52,8 +57,9 @@ function renderToolbar() {
       null,
       ['프로젝트 저장 (.spinestudio)', () => saveProjectFile(ed), 'Ctrl+S'],
       null,
-      ['내보내기 (스파인 2.1~4.2)…', () => exportDialog(ed), 'Ctrl+E'],
+      ['내보내기 (스파인 2.1~4.3)…', () => exportDialog(ed), 'Ctrl+E'],
       ['다키스트 던전으로 내보내기…', () => ddDialog(ed)],
+      ['그림·영상으로 내보내기 (PNG 묶음, WebM)…', () => mediaDialog(ed)],
     ]),
     menu('편집', [
       ['되돌리기', () => ed.doUndo(), 'Ctrl+Z'],
@@ -70,6 +76,7 @@ function renderToolbar() {
       [(ed.showBones ? '✓ ' : '　') + '뼈', () => { ed.showBones = !ed.showBones; ed.emit('ui'); }],
       [(ed.showMesh ? '✓ ' : '　') + '메시 선', () => { ed.showMesh = !ed.showMesh; ed.emit('ui'); }],
       [(ed.onion ? '✓ ' : '　') + '잔상', () => { ed.onion = !ed.onion; ed.emit('ui'); }],
+      [(ed.reference?.show ? '✓ ' : '　') + '밑그림', () => { if (ed.reference) referenceDialog(ed, ed.reference.image); else toast('이미지 창에서 그림을 오른쪽 클릭해 밑그림으로 까세요.'); }],
     ]),
     menu('도움말', [['단축키와 사용법', help], ['스파인 버전 지원 안내', versions]]),
     h('div', { class: 'modes' },
@@ -77,6 +84,10 @@ function renderToolbar() {
       button('애니메이션', () => ed.setMode('animate'), { class: ed.mode === 'animate' ? 'on anim' : '', title: '키를 넣어 움직임 만들기 (Tab)' }),
       button('미리보기', () => ed.setMode('preview'), { class: ed.mode === 'preview' ? 'on preview' : '', title: '게임처럼 트랙을 겹치고 동작 사이를 섞어서 재생 (Shift+Tab)' })),
     h('div', { class: 'tools' }, TOOLS.map(([t, label, key, tip]) => button(`${label}`, () => { ed.tool = t; ed.emit('tool'); }, { class: ed.tool === t ? 'on' : '', title: `${tip} (${key})` }))),
+    ed.mode === 'setup' ? h('div', { class: 'tools comp', title: '보정: 뼈를 움직여도 자식 뼈나 이미지가 제자리에 있어요' },
+      h('span', { class: 'muted' }, '보정'),
+      button('뼈', () => { ed.compBones = !ed.compBones; ed.emit('ui'); }, { class: ed.compBones ? 'on' : '', title: '자식 뼈를 제자리에 둬요' }),
+      button('이미지', () => { ed.compImages = !ed.compImages; ed.emit('ui'); }, { class: ed.compImages ? 'on' : '', title: '이 뼈의 이미지와 메시 점을 제자리에 둬요' })) : '',
     h('span', { class: 'grow' }),
     button('↶', () => ed.doUndo(), { disabled: !ed.canUndo(), title: '되돌리기 (Ctrl+Z)' }),
     button('↷', () => ed.doRedo(), { disabled: !ed.canRedo(), title: '다시 하기 (Ctrl+Y)' }),
@@ -100,6 +111,10 @@ app.append(
 // ---------- shortcuts ----------
 function del() {
   if (ed.mode === 'animate' && ed.selKeys.size) timeline.deleteSelected();
+  else if (ed.tool === 'mesh' && ed.mode === 'setup' && vp.selVerts.size) {
+    if (deleteVertices(ed, vp.selVerts)) vp.selVerts.clear();
+    else toast('외곽에 점이 3개는 남아야 해요.');
+  }
   else tree.deleteSel();
 }
 window.addEventListener('keydown', (e) => {
@@ -114,8 +129,9 @@ window.addEventListener('keydown', (e) => {
   if (mod && k === 'n') { e.preventDefault(); newProject(ed); return; }
   if (mod && k === 'c') { if (ed.selKeys.size) { e.preventDefault(); timeline.copyKeys(); } return; }
   if (mod && k === 'v') { e.preventDefault(); timeline.pasteKeys(); return; }
+  if (mod && k === 'h') { e.preventDefault(); ed.showAll(); return; }
   if (mod) return;
-  const tool: Record<string, Tool> = { r: 'rotate', t: 'translate', s: 'scale', p: 'pose', b: 'create', m: 'mesh', w: 'weights' };
+  const tool: Record<string, Tool> = { r: 'rotate', t: 'translate', s: 'scale', h: 'shear', l: 'length', p: 'pose', b: 'create', m: 'mesh', w: 'weights' };
   if (tool[k]) { ed.tool = tool[k]; ed.emit('tool'); return; }
   if (k === 'f') { fit(); return; }
   if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); ed.setMode(ed.mode === 'preview' ? 'animate' : 'preview'); return; }
@@ -129,7 +145,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === '.') { ed.setTime(ed.time + 1 / ed.fps); return; }
   if (e.key === 'Home') { ed.setTime(0); return; }
   if (e.key === 'End') { ed.setTime(ed.duration); return; }
-  if (e.key === 'Escape') { ed.select(null); vp.selVerts.clear(); return; }
+  if (e.key === 'Escape') { if (vp.pendingBone) { vp.pendingBone = null; return; } ed.select(null); vp.selVerts.clear(); return; }
 });
 
 // ---------- drop files anywhere ----------
@@ -199,11 +215,24 @@ function help() {
 }
 function versions() {
   dialog('스파인 버전 지원', h('div', { class: 'help' },
-    h('p', {}, '읽기: JSON은 2.x, 3.0~3.8, 4.0~4.2를 모두 읽어 4.2 형식으로 바꿔요. 바이너리 .skel은 2.1(다키스트 던전), 3.7, 3.8, 4.0, 4.1, 4.2를 읽어요.'),
-    h('p', {}, '쓰기: JSON은 4.2, 4.1, 4.0, 3.8, 3.7, 3.6, 3.5, 3.4, 3.0, 2.1로 내보내요. 바이너리는 2.1, 3.8, 4.2로 써요.'),
+    h('p', {}, '읽기: JSON은 2.x, 3.0~3.8, 4.0~4.3을 모두 읽어 4.2 형식으로 바꿔요. 바이너리 .skel은 2.1(다키스트 던전), 3.7, 3.8, 4.0, 4.1, 4.2, 4.3을 읽어요. 4.3의 슬라이더처럼 4.2에 없는 것은 열 때 알려 드려요.'),
+    h('p', {}, '쓰기: JSON은 4.3, 4.2, 4.1, 4.0, 3.8, 3.7, 3.6, 3.5, 3.4, 3.0, 2.1로 내보내요. 바이너리는 2.1, 3.7, 3.8, 4.0, 4.1, 4.2로 써요.'),
     h('p', {}, '낮은 버전에 없는 기능은 내보낼 때 빼거나 비슷하게 바꾸고, 무엇을 바꿨는지 알려 드려요. 예: 4.2 물리는 4.1 이하에서 빠지고, 3.x에서는 180도 넘게 도는 회전 키를 나눠서 저장해요.')),
   [['닫기', () => {}]]);
 }
 
 // For automation and debugging from the browser console.
-(window as any).studio = { ed, vp, tree, props, timeline, preview, images, order, importFiles: (files: Record<string, Uint8Array>) => importFromFiles(ed, files, fit) };
+(window as any).studio = {
+  ed, vp, tree, props, timeline, preview, images, order,
+  importFiles: (files: Record<string, Uint8Array>) => importFromFiles(ed, files, fit),
+  // For scripts: images in and out as PNG, cutting parts sheets, the reference underlay.
+  addImage: (name: string, png: Uint8Array | string) => addImageData(ed, name, png),
+  imagePng: (name: string) => imagePngBase64(ed, name),
+  imageNames: () => [...ed.images.keys()],
+  cutSheet: (name: string, opts?: object) => cutSheet(ed, name, opts),
+  cleanPins: (name: string, keepRatio?: number) => cleanPins(ed, name, keepRatio),
+  setReference: (name: string | null, opts?: object) => setReference(ed, name, opts),
+  /** A clean frame (no grid or bones) as a PNG data URL. */
+  frame: (anim: string | null, time: number, view: FrameView, background?: string) => renderFrame(ed, anim ? ed.doc.animations?.[anim] ?? null : null, time, view, background).toDataURL('image/png'),
+  pngSequence: (anim: string, fps = 30, scale = 1) => pngSequence(ed, anim, { fps, scale }),
+};

@@ -1,3 +1,4 @@
+import { evalNumber } from '../model/expr';
 // Tiny DOM helpers.
 
 type Attrs = Record<string, unknown> & { class?: string; style?: string };
@@ -22,15 +23,24 @@ function add(el: HTMLElement, c: Child) {
   el.append(typeof c === 'string' ? document.createTextNode(c) : c);
 }
 
+
 export function clear(el: HTMLElement) { while (el.firstChild) el.removeChild(el.firstChild); }
 
 /** Number input that commits on Enter/blur and drags on its label. */
 export function numField(label: string, value: number, onSet: (v: number) => void, opts: { step?: number; min?: number; max?: number; digits?: number; title?: string } = {}) {
   const digits = opts.digits ?? 2;
-  const inp = h('input', { type: 'number', step: String(opts.step ?? 1), value: fmt(value, digits) }) as HTMLInputElement;
-  const commit = () => { let v = parseFloat(inp.value); if (!isFinite(v)) { inp.value = fmt(value, digits); return; } if (opts.min !== undefined) v = Math.max(opts.min, v); if (opts.max !== undefined) v = Math.min(opts.max, v); if (v !== value) onSet(v); };
+  const inp = h('input', { type: 'text', inputmode: 'decimal', class: 'num', value: fmt(value, digits), title: '계산식도 돼요: 10+5, 앞에 +10·*2·/2를 쓰면 지금 값에서 더하고 곱해요' }) as HTMLInputElement;
+  const commit = () => { let v = evalNumber(inp.value, value) ?? NaN; if (!isFinite(v)) { inp.value = fmt(value, digits); return; } if (opts.min !== undefined) v = Math.max(opts.min, v); if (opts.max !== undefined) v = Math.min(opts.max, v); if (v !== value) onSet(v); };
   inp.addEventListener('change', commit);
-  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { inp.blur(); } e.stopPropagation(); });
+  inp.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') inp.blur();
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const cur = evalNumber(inp.value, value) ?? value, d = (opts.step ?? 1) * (e.shiftKey ? 10 : 1) * (e.key === 'ArrowUp' ? 1 : -1);
+      inp.value = fmt(cur + d, digits); commit(); value = cur + d;
+    }
+  });
   const lab = h('span', { class: 'lab', title: opts.title ?? '라벨을 좌우로 끌어서 값을 바꿀 수 있어요' }, label);
   lab.addEventListener('pointerdown', (e) => {
     const x0 = e.clientX, v0 = value;

@@ -1,7 +1,8 @@
 // Editor state: the document, images, selection, mode, time, and undo history.
 
+import { eventsBetween, playEvent } from './audio';
 import { newDoc, defaultSkin, type AnimationData, type SpineDoc } from '../model/doc';
-import { prune, setKey } from '../model/keys';
+import { prune, setKey, steppedAnimation } from '../model/keys';
 import { Skeleton, animationDuration, applyAnimation } from '../pose/skeleton';
 import { buildAnimations, type SpineEvent } from '../pose/animation';
 import { AnimationState, AnimationStateData, type TrackEntry } from '../pose/state';
@@ -19,7 +20,7 @@ export type Sel =
   | { kind: 'skeleton' }
   | null;
 
-export type Tool = 'rotate' | 'translate' | 'scale' | 'create' | 'pose' | 'mesh' | 'weights';
+export type Tool = 'rotate' | 'translate' | 'scale' | 'shear' | 'length' | 'create' | 'pose' | 'mesh' | 'weights';
 export type Mode = 'setup' | 'animate' | 'preview';
 
 /** What a preview track should play, kept so the preview can be rebuilt after the document changes. */
@@ -42,6 +43,24 @@ export class Editor {
   loop = true;
   speed = 1;
   onion = false;
+  /** Ghosting (onion skin): how many ghosts before/after, frames apart, at keys only, colors and opacity. */
+  ghost = { before: 2, after: 2, step: 3, keysOnly: false, beforeColor: 'ff6666', afterColor: '66aaff', opacity: 0.3, selectedOnly: false };
+  /** Playback view: show only the key poses (no tweening), or snap to whole frames. */
+  stepped = false;
+  interpolated = true;
+  /** Editor-only visibility, like Spine's tree dots: hidden bones aren't drawn or picked; hidden slots aren't drawn. */
+  hiddenBones = new Set<string>();
+  hiddenSlots = new Set<string>();
+  /** Bones that can't be picked in the viewport (still selectable in the tree). */
+  lockedBones = new Set<string>();
+  /** Setup mode: keep child bones / attachments in place while their bone is transformed. */
+  compBones = false;
+  compImages = false;
+  /** A picture under the stage to line parts up on (a finished illustration). Only for the editor, never exported. */
+  reference: { image: string; x: number; y: number; scale: number; rotation: number; opacity: number; show: boolean } | null = null;
+  boneLocked(name: string) { return this.lockedBones.has(name); }
+  /** Ctrl+H: show everything again. */
+  showAll() { this.hiddenBones.clear(); this.hiddenSlots.clear(); this.emit('ui'); }
   showImages = true;
   showBones = true;
   showMesh = true;
@@ -86,7 +105,7 @@ export class Editor {
     for (const m of this.previewMixes) data.setMix(m.from, m.to, m.duration);
     const st = new AnimationState(data);
     st.listeners.push({
-      event: (e: TrackEntry, ev: SpineEvent) => this.logPreview(`${e.trackIndex}번 트랙 ${e.animation.name}: 이벤트 "${ev.name}"` + (ev.stringValue ? ` (${ev.stringValue})` : '')),
+      event: (e: TrackEntry, ev: SpineEvent) => (playEvent(this.doc.events?.[ev.name], { volume: (ev as any).volume, balance: (ev as any).balance }), this.logPreview(`${e.trackIndex}번 트랙 ${e.animation.name}: 이벤트 "${ev.name}"` + (ev.stringValue ? ` (${ev.stringValue})` : ''))),
       complete: (e: TrackEntry) => this.logPreview(`${e.trackIndex}번 트랙 ${e.animation.name} 한 바퀴 끝`),
     });
     this.previewState = st;
@@ -148,7 +167,8 @@ export class Editor {
       this.previewState.update(physicsDt);
       this.previewState.apply(sk);
     } else if (this.mode === 'animate' && this.current) {
-      applyAnimation(sk, this.current, this.time);
+      const t = this.interpolated ? this.time : Math.round(this.time * this.fps) / this.fps;
+      applyAnimation(sk, this.stepped ? this.steppedCopy(this.current) : this.current, t);
       // With auto key off, posed-but-not-keyed bones hold their pose until the time moves or K keys them.
       if (this.unkeyed.size) {
         if (this.unkeyedAt !== this.anim + '@' + this.time) this.unkeyed.clear();
@@ -157,6 +177,16 @@ export class Editor {
     } else sk.setToSetup();
     sk.physicsDelta = physicsDt;
     sk.updateWorld();
+  }
+
+  private stepCache = new WeakMap<AnimationData, { json: string; copy: AnimationData }>();
+  /** The animation with every curve stepped, cached until the animation changes. */
+  steppedCopy(a: AnimationData): AnimationData {
+    const json = JSON.stringify(a), hit = this.stepCache.get(a);
+    if (hit && hit.json === json) return hit.copy;
+    const copy = steppedAnimation(a);
+    this.stepCache.set(a, { json, copy });
+    return copy;
   }
 
   /** Records an undo step, runs the change, then refreshes. */
@@ -366,10 +396,11 @@ export class Editor {
     if (this.mode === 'preview') { this.pose(this.playing ? dt * this.speed : 0); if (this.playing) this.emit('time'); return; }
     if (!this.playing || !this.current) { this.pose(dt); return; }
     let t = this.time + dt * this.speed;
-    const dur = this.duration;
+    const dur = this.duration, from = this.time;
     if (dur <= 0) t = 0;
     else if (t > dur) { if (this.loop) { t %= dur; this.sk.resetPhysics(); } else { t = dur; this.playing = false; } }
     this.time = t;
+    for (const k of eventsBetween(this.current.events, from, t, dur)) playEvent(this.doc.events?.[k.name], k);
     this.pose(dt * this.speed);
     this.emit('time');
   }

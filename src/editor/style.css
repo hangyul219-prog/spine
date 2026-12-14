@@ -13,7 +13,7 @@ button.on { background: var(--sel); border-color: var(--accent); }
 button.on.anim { background: #6a2a2a; border-color: var(--anim); }
 button.primary { background: #2b5d9a; border-color: #3d78c0; }
 input, select { background: #12141a; color: var(--text); border: 1px solid var(--line); border-radius: 3px; padding: 2px 4px; font: inherit; min-width: 0; }
-input[type=number] { width: 100%; }
+input[type=number], input.num { width: 100%; }
 input[type=color] { padding: 0; width: 32px; height: 22px; }
 .grow { flex: 1; }
 .muted { color: var(--muted); }
@@ -73,7 +73,7 @@ input[type=color] { padding: 0; width: 32px; height: 22px; }
 .field input[type=text], .field select { flex: 1; }
 .field.check { gap: 6px; }
 .field.check .lab, .field.check span { cursor: pointer; }
-.field.color input[type=number] { width: 52px; }
+.field.color input[type=number], .field.color input.num { width: 52px; }
 .field .unit { color: var(--muted); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .pair .field .lab { width: 46px; }
@@ -157,3 +157,9 @@ button.on.preview { background: #1f5a3c; border-color: #3fbf7f; }
 .pv-mix { display: flex; align-items: center; gap: 3px; }
 .pv-mix select { flex: 1; }
 .pv-log { font-size: 12px; overflow: auto; flex: 1; min-height: 40px; }
+
+.tree-row .eye { width: 14px; flex: none; color: #8fd0ff; font-size: 10px; cursor: pointer; text-align: center; margin-right: 2px; }
+.tree-row .eye.off { color: #5a6273; }
+.ctx-menu { position: fixed; z-index: 50; display: flex; flex-direction: column; background: #2a2e37; border: 1px solid #444b58; border-radius: 6px; padding: 4px; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+.ctx-menu button { text-align: left; background: none; border: 0; padding: 6px 10px; }
+.ctx-menu button:hover { background: #3a4150; }

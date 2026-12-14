@@ -656,6 +656,12 @@ export function applyAnimation(sk: Skeleton, anim: AnimationData | undefined, t:
       const cols = rgba.map((k) => parseColor((k.light ?? k.color) as string));
       const n = tls.rgba || tls.rgba2 ? 4 : 3, setup = [...s.color];
       for (let ch = 0; ch < n; ch++) s.color[ch] = sample(rgba, t, ch, (k) => cols[rgba.indexOf(k)][ch], setup[ch]);
+      if (tls.rgba2 || tls.rgb2) {
+        // Two-colour keys: the dark colour's curves follow the light ones in the key's curve list.
+        const darks = rgba.map((k) => parseColor((k.dark as string | undefined) ?? '000000'));
+        const d = (s.darkColor ??= [0, 0, 0, 1]), ds = [...d];
+        for (let ch = 0; ch < 3; ch++) d[ch] = sample(rgba, t, n + ch, (k) => darks[rgba.indexOf(k)][ch], ds[ch]);
+      }
     }
     const alpha = tls.alpha;
     if (alpha?.length) s.color[3] = sample(alpha, t, 0, (k) => num(k, 'value', 1), s.color[3]);

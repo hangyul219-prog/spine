@@ -1,7 +1,8 @@
 // Image files: loading, PNG encoding, atlas pages, cutting regions out of atlases, and PSD import.
 
 import { readPsd, type Layer } from 'ag-psd';
-import { defaultSkin, uniqueName, type SpineDoc } from '../model/doc';
+import { defaultSkin, findSkin, uniqueName, type SpineDoc } from '../model/doc';
+import { planPsd, type PsdLayer } from '../model/psdtags';
 import { outlineMesh } from '../model/mesh';
 import { regionDraw, type AtlasData, type PackResult } from '../io/atlas';
 import type { ImageEntry } from './state';
@@ -71,72 +72,63 @@ export function alphaReader(img: ImageEntry) {
 }
 
 /**
- * Builds a rig from a PSD: each visible layer becomes a slot with an image.
- * Group names tagged [bone] become bones; [ignore] skips; [mesh] on a layer makes an outline mesh.
- * The origin is the bottom center of the canvas.
+ * Builds a rig from a PSD with Spine's layer tags ([bone], [slot], [skin], [folder], [merge], [ignore], [mesh],
+ * [path:], [name:], [scale:], [origin], blend modes). See model/psdtags.ts. Without tags each visible layer
+ * becomes a slot with an image; the origin is the bottom centre of the canvas.
  */
-export async function importPsd(buf: ArrayBuffer, doc: SpineDoc, images: Map<string, ImageEntry>, prefix = ''): Promise<{ slots: number; bones: number }> {
+export async function importPsd(buf: ArrayBuffer, doc: SpineDoc, images: Map<string, ImageEntry>, prefix = ''): Promise<{ slots: number; bones: number; skins: number }> {
   const psd = readPsd(buf, { skipThumbnail: true, skipCompositeImageData: true });
-  const W = psd.width, H = psd.height;
-  const skin = defaultSkin(doc);
-  const toWorld = (px: number, py: number): [number, number] => [px - W / 2, H - py];
-  let slotCount = 0, boneCount = 0;
-  const bonePos = new Map<string, [number, number]>([['root', [0, 0]]]);
-  const slotsInOrder: { name: string; bone: string; att: any; img: string }[] = [];
-
-  const bounds = (l: Layer): [number, number, number, number] | null => {
-    if (l.children?.length) {
-      let b: [number, number, number, number] | null = null;
-      for (const c of l.children) { if (c.hidden) continue; const cb = bounds(c); if (cb) b = b ? [Math.min(b[0], cb[0]), Math.min(b[1], cb[1]), Math.max(b[2], cb[2]), Math.max(b[3], cb[3])] : cb; }
-      return b;
-    }
-    if (!l.canvas || l.right === undefined) return null;
-    return [l.left ?? 0, l.top ?? 0, l.right ?? 0, l.bottom ?? 0];
+  const plan = planPsd((psd.children ?? []) as PsdLayer[], psd.width, psd.height, prefix);
+  // Pictures: a layer's own canvas, a merged group drawn into one, scaled by [scale:].
+  const picture = (l: Layer, merge: boolean): HTMLCanvasElement | null => {
+    if (!merge) return (l.canvas as HTMLCanvasElement) ?? null;
+    let b: number[] | null = null;
+    const leaves: Layer[] = [];
+    const collect = (x: Layer) => { if (x.hidden) return; if (x.children) x.children.forEach(collect); else if (x.canvas) { leaves.push(x); const r = [x.left ?? 0, x.top ?? 0, x.right ?? 0, x.bottom ?? 0]; b = b ? [Math.min(b[0], r[0]), Math.min(b[1], r[1]), Math.max(b[2], r[2]), Math.max(b[3], r[3])] : r; } };
+    collect(l);
+    const bb = b as number[] | null;
+    if (!bb) return null;
+    const c = document.createElement('canvas');
+    c.width = bb[2] - bb[0]; c.height = bb[3] - bb[1];
+    const g = c.getContext('2d')!;
+    for (const x of leaves) { g.globalAlpha = x.opacity ?? 1; g.drawImage(x.canvas as HTMLCanvasElement, (x.left ?? 0) - bb[0], (x.top ?? 0) - bb[1]); }
+    return c;
   };
-  const clean = (n: string) => n.replace(/\[[^\]]*\]/g, '').trim().replace(/[\\/:*?"<>|]/g, '_') || 'layer';
-
-  const walk = (layers: Layer[], bone: string, path: string) => {
-    for (const l of layers) {
-      const raw = l.name ?? 'layer';
-      if (l.hidden || /\[ignore\]/i.test(raw)) continue;
-      const name = clean(raw);
-      if (l.children) {
-        let b = bone;
-        if (/\[bone\]/i.test(raw)) {
-          const bb = bounds(l);
-          const [wx, wy] = bb ? toWorld((bb[0] + bb[2]) / 2, bb[3]) : [0, 0];
-          const bn = uniqueName(name, (n) => doc.bones.some((x) => x.name === n));
-          const [px, py] = bonePos.get(bone) ?? [0, 0];
-          doc.bones.push({ name: bn, parent: bone, x: round(wx - px), y: round(wy - py) });
-          bonePos.set(bn, [wx, wy]);
-          b = bn; boneCount++;
-        }
-        walk(l.children, b, path + name + '/');
-        continue;
-      }
-      if (!l.canvas || !l.canvas.width || !l.canvas.height) continue;
-      const imgName = uniqueName(prefix + path + name, (n) => images.has(n));
-      images.set(imgName, entryFromCanvas(imgName, l.canvas as HTMLCanvasElement));
-      const [cx, cy] = toWorld(((l.left ?? 0) + (l.right ?? 0)) / 2, ((l.top ?? 0) + (l.bottom ?? 0)) / 2);
-      const [bx, by] = bonePos.get(bone) ?? [0, 0];
-      const region: any = { x: round(cx - bx), y: round(cy - by), width: l.canvas.width, height: l.canvas.height };
-      const slotName = uniqueName(name, (n) => doc.slots!.some((s) => s.name === n) || slotsInOrder.some((s) => s.name === n));
-      if (imgName !== slotName) region.path = imgName;
-      let att = region;
-      if (/\[mesh\]/i.test(raw)) att = outlineMesh(region, l.canvas.width, l.canvas.height, alphaReader(images.get(imgName)!), 12, 3);
-      if (l.opacity !== undefined && l.opacity < 1) att.color = 'ffffff' + Math.round(l.opacity * 255).toString(16).padStart(2, '0');
-      slotsInOrder.push({ name: slotName, bone, att, img: imgName });
-      slotCount++;
+  const made = new Map<string, { w: number; h: number; name: string }>();
+  for (const im of plan.images) {
+    let c = picture(im.layer as Layer, im.merge);
+    if (!c || !c.width || !c.height) continue;
+    if (im.scale !== 1) {
+      const s = document.createElement('canvas');
+      s.width = Math.max(1, Math.round(c.width * im.scale)); s.height = Math.max(1, Math.round(c.height * im.scale));
+      s.getContext('2d')!.drawImage(c, 0, 0, s.width, s.height);
+      c = s;
     }
-  };
-  walk(psd.children ?? [], 'root', '');
-  // PSD lists bottom layers first, which is also Spine's draw order (first is drawn first).
-  for (const s of slotsInOrder) {
-    const blend = undefined;
-    doc.slots!.push({ name: s.name, bone: s.bone, attachment: s.name, ...(blend ? { blend } : {}) });
-    (skin.attachments![s.name] ??= {})[s.name] = s.att;
+    const name = uniqueName(im.name, (n) => images.has(n));
+    images.set(name, entryFromCanvas(name, c));
+    made.set(im.name, { w: c.width, h: c.height, name });
   }
-  return { slots: slotCount, bones: boneCount };
+  for (const b of plan.bones) doc.bones.push({ name: uniqueName(b.name, (n) => doc.bones.some((x) => x.name === n)), parent: b.parent, ...(b.x ? { x: b.x } : {}), ...(b.y ? { y: b.y } : {}) });
+  let slots = 0;
+  for (const s of plan.slots) {
+    const atts = s.attachments.filter((a) => made.has(a.image));
+    if (!atts.length) continue;
+    const name = uniqueName(s.name, (n) => doc.slots!.some((x) => x.name === n));
+    doc.slots!.push({ name, bone: s.bone, ...(s.setup ? { attachment: s.setup } : {}), ...(s.blend ? { blend: s.blend as any } : {}) });
+    for (const a of atts) {
+      const size = made.get(a.image)!;
+      const region: any = { x: a.cx, y: a.cy, width: size.w, height: size.h };
+      if (a.scale !== 1) { region.scaleX = round(1 / a.scale); region.scaleY = round(1 / a.scale); }
+      if (size.name !== a.key) region.path = size.name;
+      if (a.color) region.color = a.color;
+      let att = region;
+      if (a.mesh) att = outlineMesh(region, size.w, size.h, alphaReader(images.get(size.name)!), 12, 3);
+      const skin = a.skin === 'default' ? defaultSkin(doc) : (findSkin(doc, a.skin) ?? (doc.skins!.push({ name: a.skin, attachments: {} }), findSkin(doc, a.skin)!));
+      ((skin.attachments ??= {})[name] ??= {})[a.key] = att;
+    }
+    slots++;
+  }
+  return { slots, bones: plan.bones.length, skins: plan.skins.length };
 }
 
 const round = (v: number) => Math.round(v * 100) / 100;

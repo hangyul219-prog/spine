@@ -23,7 +23,8 @@ describe.skipIf(!samples.length)('binary .skel against the official examples', (
       expectSameDoc(fromJson, fromBin, 2.5, `${s.v}/${s.name}`);
     });
 
-    it(`${s.v} ${s.name}: writes back a .skel that reads the same`, () => {
+    // 4.3 is read only: its files come in through the 4.2 model.
+    it.skipIf(!(SKEL_VERSIONS as readonly string[]).includes(s.v))(`${s.v} ${s.name}: writes back a .skel that reads the same`, () => {
       const first = readSkel(bytes(`${s.dir}/${s.name}.skel`));
       const again = readSkel(writeSkel(first, s.v));
       delete first.skeleton.hash; delete again.skeleton.hash;

@@ -102,7 +102,7 @@ export function readSkel(bytes: Uint8Array): any {
   const c = code(v);
   if (c < 300) return readSkel21(bytes);
   if (c < 307) throw new Error(`스파인 ${v} 바이너리는 못 읽어요. 그 버전은 JSON으로 내보내 주세요.`);
-  if (c > 402) throw new Error(`스파인 ${v} 바이너리는 아직 몰라요. 4.2 이하로 내보내 주세요.`);
+  if (c > 403) throw new Error(`스파인 ${v} 바이너리는 아직 몰라요. 4.3 이하로 내보내 주세요.`);
   return new SkelReader(bytes, c).read();
 }
 
@@ -115,6 +115,9 @@ class SkelReader {
   transform: string[] = [];
   path: string[] = [];
   physics: string[] = [];
+  /** 4.3: every constraint in one list, in order. */
+  cons: { name: string; type: string }[] = [];
+  sliders = 0; folders = 0;
   skins: any[] = [];
   events: { name: string; audio: boolean; int: number; float: number }[] = [];
   linked: { att: any; skinIndex: number }[] = [];
@@ -146,13 +149,16 @@ class SkelReader {
     this.json.skeleton = sk;
     if (c >= 308) for (let n = r.varint(), i = 0; i < n; i++) r.strings.push(r.str() ?? '');
 
-    this.readBones(); this.readSlots(); this.readIk(); this.readTransform(); this.readPath();
-    if (c >= 402) this.readPhysics();
+    this.readBones(); this.readSlots();
+    if (c >= 403) this.readConstraints43();
+    else { this.readIk(); this.readTransform(); this.readPath(); if (c >= 402) this.readPhysics(); }
     this.readSkins();
     this.readEvents();
     const anims: any = {};
     for (let n = r.varint(), i = 0; i < n; i++) { const name = r.str() ?? ''; anims[name] = this.readAnimation(); }
     if (size(anims)) this.json.animations = anims;
+    if (c >= 403) for (const k of this.cons) if (k.type === 'slider') r.varint(); // each slider's animation
+    if (this.folders) this.json['x-notes'] = [`4.3 그리기 순서 폴더 타임라인 ${this.folders}개는 4.2 모델에 없어서 뺐어요.`];
     return this.json;
   }
 
@@ -166,13 +172,19 @@ class SkelReader {
       if (i > 0) b.parent = this.bones[r.varint()];
       this.set(b, 'rotation', r.f32()); this.set(b, 'x', r.f32()); this.set(b, 'y', r.f32());
       this.set(b, 'scaleX', r.f32(), 1); this.set(b, 'scaleY', r.f32(), 1);
-      this.set(b, 'shearX', r.f32()); this.set(b, 'shearY', r.f32()); this.set(b, 'length', r.f32());
+      this.set(b, 'shearX', r.f32()); this.set(b, 'shearY', r.f32());
+      if (c < 403) this.set(b, 'length', r.f32());
       const mode = c >= 402 ? r.ubyte() : r.varint();
+      if (c >= 403) this.set(b, 'length', r.f32()); // 4.3 moved length after inherit
       if (mode) b[c >= 402 ? 'inherit' : 'transform'] = INHERIT[mode];
       if (c >= 308 && r.bool()) b.skin = true;
       if (this.ne) {
         b.color = hex8(r.i32());
-        if (c >= 402) { const icon = r.str(); if (icon) b.icon = icon; if (!r.bool()) b.visible = false; }
+        if (c >= 402) {
+          const icon = r.str(); if (icon) b.icon = icon;
+          if (c >= 403) { r.f32(); r.f32(); } // icon size and rotation
+          if (!r.bool()) b.visible = false;
+        }
       }
       this.bones.push(b.name); out.push(b);
     }
@@ -292,6 +304,92 @@ class SkelReader {
     if (out.length) this.json.physics = out;
   }
 
+  private conName(i: number, kind: 'ik' | 'transform' | 'path' | 'physics') { return this.c >= 403 ? this.cons[i]?.name ?? '' : this[kind][i]; }
+
+  /** Spine 4.3: one ordered constraint list, written the way 4.3 JSON keeps it (importJson turns it into 4.2 lists). */
+  private readConstraints43() {
+    const { r, ne } = this;
+    const PROP = ['rotate', 'x', 'y', 'scaleX', 'scaleY', 'shearY'];
+    const out: any[] = [];
+    for (let n = r.varint(), i = 0; i < n; i++) {
+      const name = r.str() ?? '', kind = r.ubyte();
+      const c: any = { name };
+      if (kind === 0) { // ik
+        c.type = 'ik';
+        c.bones = this.list(this.bones); c.target = this.bones[r.varint()];
+        const f = r.ubyte();
+        if (f & 1) c.skin = true;
+        if (f & 2) c.scaleY = ['none', 'uniform', 'volume'][r.ubyte()] ?? 'none';
+        if (f & 4) c.bendPositive = false;
+        if (f & 8) c.compress = true;
+        if (f & 16) c.stretch = true;
+        c.mix = f & 32 ? (f & 64 ? r.f32() : 1) : 0;
+        if (f & 128) c.softness = r.f32();
+      } else if (kind === 2) { // transform
+        c.type = 'transform';
+        c.bones = this.list(this.bones); c.source = this.bones[r.varint()];
+        let f = r.ubyte();
+        if (f & 1) c.skin = true;
+        if (f & 2) c.localSource = true;
+        if (f & 4) c.localTarget = true;
+        if (f & 8) c.additive = true;
+        if (f & 16) c.clamp = true;
+        const props: any = {};
+        for (let pn = f >> 5, j = 0; j < pn; j++) {
+          const from = PROP[r.ubyte()];
+          const entry: any = { to: {} };
+          const off = r.f32(); if (off) entry.offset = off;
+          for (let tn = r.ubyte(), t = 0; t < tn; t++) {
+            const to = PROP[r.ubyte()];
+            const e: any = {}; const o = r.f32(), max = r.f32(), sc = r.f32();
+            if (o) e.offset = o; e.max = max; if (sc !== 1) e.scale = sc;
+            if (to) entry.to[to] = e;
+          }
+          if (from) props[from] = entry;
+        }
+        c.properties = props;
+        f = r.ubyte();
+        ['rotation', 'x', 'y', 'scaleX', 'scaleY', 'shearY'].forEach((k, j) => { if (f & (1 << j)) c[k] = r.f32(); });
+        f = r.ubyte();
+        ['mixRotate', 'mixX', 'mixY', 'mixScaleX', 'mixScaleY', 'mixShearY'].forEach((k, j) => { c[k] = f & (1 << j) ? r.f32() : 0; });
+      } else if (kind === 1) { // path
+        c.type = 'path';
+        c.bones = this.list(this.bones); c.slot = this.slots[r.varint()];
+        const f = r.ubyte();
+        if (f & 1) c.skin = true;
+        c.positionMode = POSITION[(f >> 1) & 1]; c.spacingMode = SPACING[(f >> 2) & 3]; c.rotateMode = ROTATE[(f >> 4) & 3];
+        if (f & 128) c.rotation = r.f32();
+        c.position = r.f32(); c.spacing = r.f32(); c.mixRotate = r.f32(); c.mixX = r.f32(); c.mixY = r.f32();
+      } else if (kind === 3) { // physics
+        c.type = 'physics';
+        c.bone = this.bones[r.varint()];
+        let f = r.ubyte();
+        if (f & 1) c.skin = true;
+        if (f & 2) c.x = r.f32(); if (f & 4) c.y = r.f32(); if (f & 8) c.rotate = r.f32();
+        if (f & 16) { let sx = r.f32(); if (sx < -2) { sx = -2 - sx; c.scaleY = 'volume'; } else if (sx < 0) { sx = -1 - sx; c.scaleY = 'uniform'; } c.scaleX = sx; }
+        if (f & 32) c.shearX = r.f32();
+        c.limit = f & 64 ? r.f32() : 5000;
+        c.fps = r.ubyte();
+        c.inertia = r.f32(); c.strength = r.f32(); c.damping = r.f32();
+        if (f & 128) c.mass = round(1 / r.f32());
+        c.wind = r.f32(); c.gravity = r.f32();
+        f = r.ubyte();
+        PHYS_GLOBAL.forEach((k, j) => { if (j < 7 && f & (1 << j)) c[k + 'Global'] = true; });
+        c.mix = f & 128 ? r.f32() : 1;
+      } else if (kind === 4) { // slider: read past it, the 4.2 model has none
+        c.type = 'slider';
+        const f = r.ubyte();
+        if (f & 8) r.f32();
+        if (f & 16 && f & 32) r.f32();
+        if (f & 64) { r.varint(); r.f32(); r.ubyte(); r.f32(); r.f32(); }
+      } else throw new Error(`알 수 없는 4.3 제약 종류(${kind})예요.`);
+      this.cons.push({ name, type: c.type });
+      out.push(c);
+    }
+    void ne;
+    if (out.length) this.json.constraints = out;
+  }
+
   private readSkins() {
     const { r, c } = this;
     const slotCount = r.varint();
@@ -300,8 +398,17 @@ class SkelReader {
       const skin: any = { name: c >= 402 || c < 308 ? r.str() : r.ref() };
       if (c >= 308) {
         if (c >= 402 && this.ne) skin.color = hex8(r.i32());
-        const bones = this.list(this.bones), ik = this.list(this.ik), tr = this.list(this.transform), pa = this.list(this.path);
-        const ph = c >= 402 ? this.list(this.physics) : [];
+        let bones: string[], ik: string[], tr: string[], pa: string[], ph: string[] = [];
+        if (c >= 403) {
+          bones = this.list(this.bones); ik = []; tr = []; pa = [];
+          for (let m = r.varint(), j = 0; j < m; j++) {
+            const k = this.cons[r.varint()];
+            if (k) ({ ik, transform: tr, path: pa, physics: ph } as Record<string, string[]>)[k.type]?.push(k.name);
+          }
+        } else {
+          bones = this.list(this.bones); ik = this.list(this.ik); tr = this.list(this.transform); pa = this.list(this.path);
+          ph = c >= 402 ? this.list(this.physics) : [];
+        }
         if (bones.length) skin.bones = bones; if (ik.length) skin.ik = ik; if (tr.length) skin.transform = tr;
         if (pa.length) skin.path = pa; if (ph.length) skin.physics = ph;
       }
@@ -338,6 +445,7 @@ class SkelReader {
     const w = weighted ?? r.bool();
     const out: number[] = [];
     if (!w) { for (let i = 0; i < n * 2; i++) out.push(r.f32()); return out; }
+    if (this.c >= 403) r.varint(); // length of the bone list that follows
     for (let i = 0; i < n; i++) {
       const bc = r.varint(); out.push(bc);
       for (let j = 0; j < bc; j++) out.push(r.varint(), r.f32(), r.f32(), r.f32());
@@ -399,6 +507,7 @@ class SkelReader {
           a.vertices = this.readVertices(vn, !!(f & 128));
           a.uvs = []; for (let i = 0; i < vn * 2; i++) a.uvs.push(r.f32());
           a.triangles = this.shorts((vn * 2 - a.hull - 2) * 3);
+          if (c >= 403) for (let m = r.varint(), j = 0; j < m; j++) r.varint(); // slots whose timelines it follows
         } else {
           path(); this.color(a, 'color', r.i32());
           const vn = r.varint();
@@ -415,6 +524,7 @@ class SkelReader {
         if (c >= 402) {
           if (f & 16) path(); if (f & 32) this.color(a, 'color', r.i32()); if (f & 64) this.readSequence(a);
           if (!(f & 128)) a[inheritKey] = false;
+          if (c >= 403) r.varint(); // source slot
           this.linked.push({ att: a, skinIndex: r.varint() });
           a.parent = r.ref();
         } else {
@@ -558,7 +668,7 @@ class SkelReader {
     }
 
     for (let n = r.varint(), i = 0; i < n; i++) {
-      const name = this.ik[r.varint()], frames = r.varint();
+      const name = this.conName(r.varint(), 'ik'), frames = r.varint();
       let keys: any[] = [];
       if (c < 400) {
         keys = this.tl3(frames, () => {
@@ -591,14 +701,14 @@ class SkelReader {
     }
 
     for (let n = r.varint(), i = 0; i < n; i++) {
-      const name = this.transform[r.varint()], frames = r.varint();
+      const name = this.conName(r.varint(), 'transform'), frames = r.varint();
       (a.transform ??= {})[name] = c < 400
         ? this.tl3(frames, () => ({ time: r.f32(), rotateMix: r.f32(), translateMix: r.f32(), scaleMix: r.f32(), shearMix: r.f32() }))
         : this.tl4(frames, ['mixRotate', 'mixX', 'mixY', 'mixScaleX', 'mixScaleY', 'mixShearY']);
     }
 
     for (let n = r.varint(), i = 0; i < n; i++) {
-      const tls: any = ((a.path ??= {})[this.path[r.varint()]] ??= {});
+      const tls: any = ((a.path ??= {})[this.conName(r.varint(), 'path')] ??= {});
       for (let m = r.varint(), j = 0; j < m; j++) {
         const name = PATH_TL[r.ubyte()], frames = r.varint();
         if (c < 400) tls[name] = this.tl3(frames, () => name === 'mix' ? { time: r.f32(), rotateMix: r.f32(), translateMix: r.f32() } : { time: r.f32(), [name]: r.f32() });
@@ -608,7 +718,7 @@ class SkelReader {
 
     if (c >= 402) for (let n = r.varint(), i = 0; i < n; i++) {
       const idx = r.varint() - 1;
-      const tls: any = ((a.physics ??= {})[idx < 0 ? '' : this.physics[idx]] ??= {});
+      const tls: any = ((a.physics ??= {})[idx < 0 ? '' : this.conName(idx, 'physics')] ??= {});
       for (let m = r.varint(), j = 0; j < m; j++) {
         const type = r.ubyte(), frames = r.varint();
         const name = PHYS_TL.find(([id]) => id === type)?.[1];
@@ -616,6 +726,11 @@ class SkelReader {
         if (name === 'reset') { const keys: any[] = []; for (let q = 0; q < frames; q++) keys.push({ time: r.f32() }); tls.reset = keys; }
         else tls[name] = this.tl4(frames, ['value']);
       }
+    }
+
+    if (c >= 403) for (let n = r.varint(), i = 0; i < n; i++) {
+      r.varint(); // slider
+      for (let m = r.varint(), j = 0; j < m; j++) { r.ubyte(); const frames = r.varint(); this.tl4(frames, ['value']); }
     }
 
     for (let n = r.varint(), i = 0; i < n; i++) {
@@ -672,6 +787,11 @@ class SkelReader {
       }
       a.drawOrder = keys;
     }
+    if (c >= 403) for (let n = r.varint(), i = 0; i < n; i++) {
+      this.folders++;
+      const fs = r.varint(); for (let j = 0; j < fs; j++) r.varint();
+      for (let kc = r.varint(), j = 0; j < kc; j++) { r.f32(); for (let m = r.varint(), q = 0; q < m; q++) { r.varint(); r.varint(); } }
+    }
 
     const ec = r.varint();
     if (ec) {
@@ -689,6 +809,7 @@ class SkelReader {
       }
       a.events = keys;
     }
+    if (c >= 403 && this.ne) r.i32(); // colour in the editor
     return a;
   }
 }

@@ -160,6 +160,17 @@ export function timelines(anim: AnimationData): TimelineRef[] {
   return out;
 }
 
+/** A copy of the animation where every key holds until the next one (Spine's "Stepped" playback). */
+export function steppedAnimation(a: AnimationData): AnimationData {
+  const copy = structuredClone(a);
+  const walk = (o: any) => {
+    if (Array.isArray(o)) { for (const k of o) if (k && typeof k === 'object' && !Array.isArray(k)) k.curve = 'stepped'; return; }
+    if (o && typeof o === 'object') for (const v of Object.values(o)) walk(v);
+  };
+  for (const g of ['bones', 'slots', 'ik', 'transform', 'path', 'physics', 'attachments'] as const) walk((copy as any)[g]);
+  return copy;
+}
+
 /** Removes empty timelines and groups so saved files stay clean. */
 export function prune(anim: AnimationData) {
   const clean = (o: Record<string, any> | undefined) => {
@@ -209,3 +220,51 @@ export function reverseKeys(keys: Key[], name: string, from: number[]) {
   });
   for (const k of keys) if (k.time === 0) delete k.time;
 }
+
+/**
+ * Spine's "Clean Up": drops keys that change nothing. A key between two keys with the same value goes, and so does
+ * a whole timeline that only holds the setup pose (unless `keepSetup`, for animations layered over others).
+ * Keys that set the animation's length stay. Returns how many keys were removed.
+ */
+export function cleanUpAnimation(anim: AnimationData, setup: { slotColor?: (slot: string) => string | undefined; slotAttachment?: (slot: string) => string | null } = {}, keepSetup = false): number {
+  let removed = 0;
+  const all = timelines(anim);
+  const end = Math.max(0, ...all.map((t) => Math.max(...t.keys.map((k) => k.time ?? 0))));
+  const valueOf = (t: TimelineRef): ((k: Key) => string) | null => {
+    if (t.name === 'deform') return (k) => JSON.stringify(expandDeform(k));
+    if (t.name === 'attachment') return (k) => String(k.name ?? null);
+    if (t.group === 'drawOrder' || t.group === 'events' || t.name === 'sequence') return null;
+    const ch = channels(t.name);
+    if (!ch.get.length) return null;
+    return (k) => ch.get.map((g) => Math.round(g(k) * 1e4) / 1e4).join(',');
+  };
+  for (const t of all) {
+    const val = valueOf(t);
+    if (!val) continue;
+    editKeys(t.keys, t.name, (ks, norm) => {
+      for (let i = ks.length - 2; i >= 1; i--) if (val(ks[i]) === val(ks[i - 1]) && val(ks[i]) === val(ks[i + 1])) { ks.splice(i, 1); norm.splice(i, 1); removed++; }
+      // Two equal keys at the end: the last one only matters if it sets the length.
+      const n = ks.length;
+      if (n >= 2 && val(ks[n - 2]) === val(ks[n - 1]) && Math.abs((ks[n - 1].time ?? 0) - end) > EPS) { ks.splice(n - 1, 1); norm.splice(n - 1, 1); removed++; }
+    });
+    if (keepSetup || t.keys.length !== 1 || (Math.abs((t.keys[0].time ?? 0) - end) < EPS && end > 0)) continue;
+    const k = t.keys[0];
+    let isSetup = false;
+    if (t.group === 'bones') isSetup = val(k) === val({});
+    else if (t.group === 'slots' && t.name === 'attachment' && setup.slotAttachment) isSetup = (k.name ?? null) === setup.slotAttachment(t.owner);
+    else if (t.group === 'slots' && (t.name === 'rgba' || t.name === 'rgb') && setup.slotColor) isSetup = val(k) === val({ color: setup.slotColor(t.owner) ?? 'ffffffff' });
+    else if (t.name === 'deform') isSetup = !expandDeform(k).some((v) => v !== 0);
+    if (!isSetup) continue;
+    removed++;
+    t.keys.length = 0;
+  }
+  prune(anim);
+  return removed;
+}
+
+const expandDeform = (k: Key) => {
+  const v = (k.vertices as number[] | undefined) ?? [], off = (k.offset as number | undefined) ?? 0;
+  const out = new Array(off).fill(0).concat(v);
+  while (out.length && out[out.length - 1] === 0) out.pop();
+  return out;
+};

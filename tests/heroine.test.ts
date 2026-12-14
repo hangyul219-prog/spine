@@ -11,7 +11,7 @@ import { isMesh, type SpineDoc } from '../src/model/doc';
 import { expectSameDoc } from './helpers';
 import { bakeConstraints } from '../src/io/bake';
 
-const refFor = (doc: SpineDoc, v: string) => v === '4.2' ? structuredClone(doc)
+const refFor = (doc: SpineDoc, v: string) => v === '4.2' || v === '4.3' ? structuredClone(doc)
   : bakeConstraints(doc, { physics: true, transform: v === '2.1', path: v === '2.1' || v === '3.0', shear: v !== '2.1' }).doc;
 
 function meshes(doc: SpineDoc, skin: string, anim: string, t: number) {

@@ -9,7 +9,7 @@ import { expectSameDoc } from './helpers';
 import { bakeConstraints } from '../src/io/bake';
 
 /** What an export to `v` should play like: the constraints that version lacks, baked into keys. */
-const refFor = (doc: SpineDoc, v: string) => v === '4.2' ? structuredClone(doc)
+const refFor = (doc: SpineDoc, v: string) => v === '4.2' || v === '4.3' ? structuredClone(doc)
   : bakeConstraints(doc, { physics: true, transform: v === '2.1', path: v === '2.1' || v === '3.0', shear: v !== '2.1' }).doc;
 
 /** World positions of every drawn vertex (regions and meshes) for one skin at one moment. */

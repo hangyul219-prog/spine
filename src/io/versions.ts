@@ -7,10 +7,10 @@ import { bakeConstraints } from './bake';
 import { bakeSequences } from '../model/sequence';
 
 export type Ver = [number, number];
-export const EXPORT_VERSIONS = ['4.2', '4.1', '4.0', '3.8', '3.7', '3.6', '3.5', '3.4', '3.0', '2.1'] as const;
+export const EXPORT_VERSIONS = ['4.3', '4.2', '4.1', '4.0', '3.8', '3.7', '3.6', '3.5', '3.4', '3.0', '2.1'] as const;
 export type ExportVersion = (typeof EXPORT_VERSIONS)[number];
 const FULL: Record<ExportVersion, string> = {
-  '4.2': SPINE_VERSION, '4.1': '4.1.24', '4.0': '4.0.64', '3.8': '3.8.99', '3.7': '3.7.94', '3.6': '3.6.53',
+  '4.3': '4.3.00', '4.2': SPINE_VERSION, '4.1': '4.1.24', '4.0': '4.0.64', '3.8': '3.8.99', '3.7': '3.7.94', '3.6': '3.6.53',
   '3.5': '3.5.51', '3.4': '3.4.02', '3.0': '3.0.10', '2.1': '2.1.27',
 };
 
@@ -152,6 +152,74 @@ const col = (i: number) => (k: any) => parseColor(k.color)[i];
 export interface Converted { doc: SpineDoc; warnings: string[]; from: string }
 
 /** Any Spine JSON (2.x to 4.2) → editor document (4.2). */
+
+/**
+ * Spine 4.3 keeps every constraint in one ordered `constraints` list with a type, transform constraints map
+ * properties (from → to) and there are sliders. This turns it into the 4.2 lists the editor works on.
+ */
+function from43(d: any, warn: Set<string>) {
+  const list = d.constraints as any[];
+  delete d.constraints;
+  const PROPS = ['rotate', 'x', 'y', 'scaleX', 'scaleY', 'shearY'] as const;
+  const MIX: Record<string, string> = { rotate: 'mixRotate', x: 'mixX', y: 'mixY', scaleX: 'mixScaleX', scaleY: 'mixScaleY', shearY: 'mixShearY' };
+  let sliders = 0, mapped = 0, scaleYMode = 0;
+  list.forEach((c0, order) => {
+    const { type, ...c } = c0;
+    if (order) c.order = order;
+    if (type === 'ik') {
+      if (c.scaleY === 'uniform') c.uniform = true; else if ('scaleY' in c && c.scaleY !== 'none') scaleYMode++;
+      delete c.scaleY;
+      (d.ik ??= []).push(c);
+    } else if (type === 'path') {
+      c.target = c.slot; delete c.slot;
+      (d.path ??= []).push(c);
+    } else if (type === 'physics') {
+      if ('scaleY' in c) { scaleYMode++; delete c.scaleY; }
+      // 4.3 changed two defaults (4.2: 1 and 1), so write them out.
+      c.inertia ??= 0.5; c.damping ??= 0.85;
+      (d.physics ??= []).push(c);
+    } else if (type === 'transform') {
+      c.target = c.source; delete c.source;
+      const props = (c.properties ?? {}) as Record<string, any>;
+      delete c.properties;
+      // Only a property driving itself (scale 1, no offsets) exists in 4.2; its mix then works as before.
+      const on = new Set<string>();
+      for (const [from, entry] of Object.entries(props)) for (const [to, t] of Object.entries((entry as any)?.to ?? {}) as [string, any][]) {
+        if (from === to && (t?.scale ?? 1) === 1 && !t?.offset && !(entry as any)?.offset) on.add(to);
+        else mapped++;
+      }
+      for (const p of PROPS) if (!on.has(p)) c[MIX[p]] = 0; else c['_on_' + p] = true;
+      if (c.mixY === undefined && on.has('y') && c.mixX !== undefined) c.mixY = c.mixX;
+      if (c.mixScaleY === undefined && on.has('scaleY') && c.mixScaleX !== undefined) c.mixScaleY = c.mixScaleX;
+      if (c.localSource || c.localTarget) c.local = true;
+      if (c.additive) c.relative = true;
+      delete c.localSource; delete c.localTarget; delete c.additive; delete c.clamp;
+      (d.transform ??= []).push(c);
+    } else if (type === 'slider') sliders++;
+  });
+  // A 4.3 key's unlisted mixes default to 1 but only touch mapped properties; in 4.2 they would act, so zero them.
+  const unmapped = new Map<string, string[]>((d.transform ?? []).map((c: any) => [c.name, PROPS.filter((p) => c[MIX[p]] === 0 && !c['_on_' + p]).map((p) => MIX[p])]));
+  // 4.3 calls a linked mesh's source mesh `source` and may take it from another slot, which 4.2 cannot.
+  let otherSlot = 0;
+  const skins = Array.isArray(d.skins) ? d.skins : Object.values(d.skins ?? {}).map((attachments) => ({ attachments }));
+  for (const skin of skins) for (const atts of Object.values(skin.attachments ?? {}) as any[]) for (const a of Object.values(atts) as any[]) {
+    if (a?.type === 'linkedmesh' && 'source' in a) { a.parent = a.source; delete a.source; }
+    if (a?.type === 'linkedmesh' && 'slot' in a) { otherSlot++; delete a.slot; }
+  }
+  if (otherSlot) warn.add(`다른 슬롯의 메시를 잇는 4.3 연결 메시 ${otherSlot}개는 4.2에 없어서 같은 슬롯 기준으로 바꿨어요.`);
+  for (const a of Object.values(d.animations ?? {}) as any[]) {
+    if (a?.slider) delete a.slider;
+    for (const [name, keys] of Object.entries(a?.transform ?? {}) as [string, any[]][]) {
+      const off = unmapped.get(name) ?? [];
+      for (const k of keys) for (const m of off) k[m] = 0;
+    }
+  }
+  for (const c of d.transform ?? []) for (const p of PROPS) delete c['_on_' + p];
+  if (sliders) warn.add(`4.3 슬라이더 ${sliders}개는 이 편집기 모델(4.2)에 아직 없어서 뺐어요.`);
+  if (mapped) warn.add(`4.3 변환 제약에서 다른 속성으로 넘기는 연결 ${mapped}개는 4.2 방식으로 바꿀 수 없어 뺐어요.`);
+  if (scaleYMode) warn.add('4.3 제약의 scaleY 모드는 4.2에 없어서 기본 동작으로 바꿨어요.');
+}
+
 export function importJson(src: any): Converted {
   const ver = detectVersion(src);
   const from = `${ver[0]}.${ver[1]}`;
@@ -160,6 +228,7 @@ export function importJson(src: any): Converted {
   d.skeleton ??= {};
   d.bones ??= [];
   d.slots ??= [];
+  if (Array.isArray(d.constraints)) from43(d, warn);
 
   // Skins: object map before 3.8.
   if (d.skins && !Array.isArray(d.skins)) d.skins = Object.entries(d.skins).map(([name, attachments]) => ({ name, attachments }));
@@ -275,10 +344,39 @@ export interface ExportOptions {
   bakeFps?: number;
 }
 
+/** 4.2 document → Spine 4.3 JSON: one ordered constraint list, transform mixes as same-property mappings. */
+function to43(d: any) {
+  const PROPS = ['rotate', 'x', 'y', 'scaleX', 'scaleY', 'shearY'] as const;
+  const all: { type: string; c: any; i: number }[] = [];
+  for (const type of ['ik', 'transform', 'path', 'physics']) for (const c of d[type] ?? []) all.push({ type, c, i: all.length });
+  all.sort((a, b) => (a.c.order ?? 0) - (b.c.order ?? 0) || a.i - b.i);
+  d.constraints = all.map(({ type, c: c0 }) => {
+    const { order: _o, ...c } = c0;
+    if (type === 'ik' && c.uniform) c.scaleY = 'uniform';
+    if (type === 'ik') delete c.uniform;
+    if (type === 'path') { c.slot = c.target; delete c.target; }
+    if (type === 'physics') { c.inertia ??= 1; c.damping ??= 1; } // 4.3 changed these defaults to 0.5 and 0.85
+    if (type === 'transform') {
+      c.source = c.target; delete c.target;
+      // Every 4.2 mix, with 4.2's defaults written out, drives its own property.
+      c.mixRotate ??= 1; c.mixX ??= 1; c.mixY ??= c.mixX; c.mixScaleX ??= 1; c.mixScaleY ??= c.mixScaleX; c.mixShearY ??= 1;
+      c.properties = Object.fromEntries(PROPS.map((p) => [p, { to: { [p]: {} } }]));
+      if (c.local) { c.localSource = true; c.localTarget = true; }
+      if (c.relative) c.additive = true;
+      delete c.local; delete c.relative;
+    }
+    return { type, ...c };
+  });
+  for (const type of ['ik', 'transform', 'path', 'physics']) delete d[type];
+  for (const skin of d.skins ?? []) for (const atts of Object.values(skin.attachments ?? {}) as any[]) for (const a of Object.values(atts) as any[]) {
+    if (a?.type === 'linkedmesh' && 'parent' in a) { a.source = a.parent; delete a.parent; }
+  }
+}
+
 export function exportJson(doc: SpineDoc, target: ExportVersion, opts: ExportOptions = {}): { json: any; warnings: string[] } {
   const tv = parseVersion(target)!;
   const warn = new Set<string>();
-  if (target !== '4.2' && opts.bake !== false) {
+  if (target !== '4.2' && target !== '4.3' && opts.bake !== false) {
     const res = bakeConstraints(doc, { physics: true, transform: lt(tv, 3, 0), path: lt(tv, 3, 4), fps: opts.bakeFps, shear: !lt(tv, 3, 0) });
     const label: Record<string, string> = { physics: '물리', transform: 'transform', path: 'path' };
     for (const kind of ['physics', 'transform', 'path']) {
@@ -290,6 +388,7 @@ export function exportJson(doc: SpineDoc, target: ExportVersion, opts: ExportOpt
   const d: any = clone(doc);
   d.skeleton.spine = FULL[target];
   if (target === '4.2') return { json: d, warnings: [] };
+  if (target === '4.3') { to43(d); return { json: d, warnings: [] }; }
 
   if (d.physics?.length) warn.add(`물리 제약은 ${target}에 없어서 뺐어요.`);
   delete d.physics;

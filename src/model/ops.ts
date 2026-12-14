@@ -241,3 +241,61 @@ export function uniqueConstraint(doc: SpineDoc, base: string) { return uniqueNam
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/**
+ * Spine's "Split": cuts a bone into `parts` pieces along its length. The bone keeps the first piece and its children.
+ * Nested: each piece is a child of the one before. Fibonacci: pieces shrink like 5, 3, 2, 1, 1 instead of being equal.
+ * Returns the new bones' names.
+ */
+export function splitBone(doc: SpineDoc, name: string, parts: number, nested: boolean, fibonacci: boolean): string[] {
+  const d = doc.bones.find((b) => b.name === name);
+  const len = d?.length ?? 0;
+  if (!d || parts < 2 || len <= 0) return [];
+  let w = Array.from({ length: parts }, () => 1);
+  if (fibonacci) { const f = [1, 1]; while (f.length < parts) f.push(f[f.length - 1] + f[f.length - 2]); w = f.slice(0, parts).reverse(); }
+  const sum = w.reduce((a, b) => a + b, 0), lens = w.map((v) => Math.round((len * v * 1000) / sum) / 1000);
+  d.length = lens[0];
+  const out: string[] = [];
+  let at = doc.bones.indexOf(d) + 1;
+  const desc = descendants(doc, name);
+  if (!nested) while (at < doc.bones.length && desc.has(doc.bones[at].name)) at++;
+  let prev = d, offset = lens[0];
+  const rad = ((d.rotation ?? 0) * Math.PI) / 180, sx = d.scaleX ?? 1;
+  for (let i = 1; i < parts; i++) {
+    const n = uniqueBone(doc, `${name}${i + 1}`);
+    const nb: BoneData = nested
+      ? { name: n, parent: prev.name, x: prev.length, length: lens[i] }
+      : { ...structuredClone(d), name: n, length: lens[i], x: round3((d.x ?? 0) + Math.cos(rad) * offset * sx), y: round3((d.y ?? 0) + Math.sin(rad) * offset * sx) };
+    for (const k of ['x', 'y'] as const) if (!nb[k]) delete nb[k];
+    doc.bones.splice(at++, 0, nb);
+    out.push(n);
+    prev = nb; offset += lens[i];
+  }
+  return out;
+}
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** Spine's "Add to Skin": the bone (and the bones under it that hold nothing else) only works while a skin that lists it is shown. */
+export function setSkinBone(doc: SpineDoc, bone: string, skin: string, on: boolean) {
+  const d = doc.bones.find((b) => b.name === bone);
+  const s = (doc.skins ?? []).find((k) => k.name === skin);
+  if (!d || !s) return;
+  const list = ((s.bones as string[] | undefined) ?? []).filter((b) => b !== bone);
+  if (on) list.push(bone);
+  if (list.length) s.bones = list; else delete s.bones;
+  const anywhere = (doc.skins ?? []).some((k) => ((k.bones as string[] | undefined) ?? []).includes(bone));
+  if (anywhere) d.skin = true; else delete d.skin;
+}
+
+/** Puts a constraint in or out of a skin's list; a constraint in any skin runs only while such a skin is active. */
+export function setSkinConstraint(doc: SpineDoc, kind: 'ik' | 'transform' | 'path' | 'physics', name: string, skin: string, on: boolean) {
+  const list0 = (doc as any)[kind] as { name: string; skin?: boolean }[] | undefined;
+  const d = list0?.find((c) => c.name === name);
+  const s = (doc.skins ?? []).find((k) => k.name === skin) as any;
+  if (!d || !s) return;
+  const list = ((s[kind] as string[] | undefined) ?? []).filter((c) => c !== name);
+  if (on) list.push(name);
+  if (list.length) s[kind] = list; else delete s[kind];
+  const anywhere = (doc.skins ?? []).some((k: any) => ((k[kind] as string[] | undefined) ?? []).includes(name));
+  if (anywhere) d.skin = true; else delete d.skin;
+}
