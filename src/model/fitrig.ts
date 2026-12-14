@@ -32,7 +32,7 @@ const KINDS: [PartKind, RegExp][] = [
   ['neck', /neck|(^|[^손발])목/],
   ['head', /head|face|skull|helm|hood|hat|ear|nose|mouth|brow|jaw|머리|얼굴|투구|모자|귀|코|입|눈썹/],
   ['chest', /chest|breast|bust|ribs|cuirass|upper[-_ ]?body|가슴|흉갑|상체/],
-  ['hip', /hip|pelvi|waist|belt|skirt|loin|tasset|골반|엉덩|허리띠|치마|벨트/],
+  ['hip', /hip|pelvi|waist|belt|skirt|hakama|kilt|loin|tasset|하카마|골반|엉덩|허리띠|치마|벨트/],
   ['torso', /torso|body|spine|belly|abdom|trunk|tunic|coat|armou?r|몸|허리|배|갑옷|옷/],
 ];
 /**
@@ -49,7 +49,15 @@ const GEAR: [RegExp, 'hand' | 'upper-arm' | 'shin' | 'chest' | 'neck' | 'hip' | 
   [/scarf|collar|cowl|gorget|stole|목도리|스카프|옷깃/, 'neck'],
   [/tabard|loin|apron|sash|faul|허리천|앞치마|천자락/, 'hip'],
   [/crown|horn|plume|뿔|왕관|깃털/, 'head'],
+  [/(?<!pony|pig)tail|(?<!머리)꼬리/, 'hip'],
 ];
+
+/** Long hanging pieces that get a swinging chain of their own from the end they are fastened at: ponytails, braids, tails. */
+const STRAND = /ponytail|pigtail|braid|tail|땋|꼬리|포니테일/;
+/** Ears get a small bone of their own that bobs a little after the head moves. */
+const EAR = /(^|[^a-z])ears?([^a-z]|$)|(^|[-_ ])ear|^ear|귀(?!걸)/;
+/** A skirt or wide trousers drawn as one piece over both thighs: it bends with the legs. */
+const SKIRT = /skirt|hakama|kilt|치마|하카마|바지/;
 
 /** Gear that hangs loose and swings: capes, tabards, scarves, sashes. */
 const CLOTH = /cape|cloak|mantle|tabard|loin|apron|sash|scarf|stole|faul|망토|케이프|앞치마|허리천|천자락|목도리|스카프/;
@@ -92,7 +100,38 @@ export function gearKind(name: string): { on: string; cloth: boolean } | 'skip' 
 /** Gear that sits on the back, so the body faces away from it. */
 const BACK_GEAR = /backpack|pack|quiver|tank|satchel|배낭|화살통|등짐/;
 
-export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | -1 } = {}): FitResult {
+export interface FitOptions {
+  prefix?: string;
+  facing?: 1 | -1;
+  /**
+   * The pixels of a picture by its image name, so each part is measured by what is drawn rather than by its
+   * rectangle (a ponytail lying across its picture, an arm inside a wide sleeve).
+   */
+  alpha?: (image: string) => { w: number; h: number; data: Uint8Array | Uint8ClampedArray } | null | undefined;
+  /**
+   * Joints placed by hand, in world space, which win over the measured ones: front-/back- with shoulder, elbow, wrist,
+   * hand (the hand's tip), hip, knee, ankle, toe; and neck, pelvis. Point attachments with these names do the same.
+   */
+  joints?: Record<string, [number, number]>;
+}
+
+/** Joint names of a sleeve that hangs from the arm: where it starts to hang, and its lowest end. */
+const SLEEVE_KEYS: Record<string, string> = { sleeve: 'sleeve', 'sleeve-end': 'sleeve-end', 소매: 'sleeve', 소매끝: 'sleeve-end' };
+
+/** Joint names a point attachment (or `joints`) can give, in English or Korean. */
+const JOINT_NAMES: Record<string, string> = { shoulder: 'shoulder', elbow: 'elbow', wrist: 'wrist', hand: 'hand', hip: 'hip', knee: 'knee', ankle: 'ankle', toe: 'toe',
+  어깨: 'shoulder', 팔꿈치: 'elbow', 손목: 'wrist', 손끝: 'hand', 엉덩이: 'hip', 무릎: 'knee', 발목: 'ankle', 발끝: 'toe' };
+function jointKey(name: string): string | null {
+  const n = name.toLowerCase().trim();
+  if (/^(neck|목)$/.test(n)) return 'neck';
+  if (/^(pelvis|골반)$/.test(n)) return 'pelvis';
+  const m = /^(front|back|앞|뒤)[-_ ]?(.+)$/.exec(n);
+  if (!m) return null;
+  const j = JOINT_NAMES[m[2]] ?? SLEEVE_KEYS[m[2].replace(/[_ ]/g, '-')];
+  return j ? `${/front|앞/.test(m[1]) ? 'front' : 'back'}-${j}` : null;
+}
+
+export function fitHumanToArt(doc: SpineDoc, o: FitOptions = {}): FitResult {
   const res: FitResult = { ok: false, prefix: '', bound: [], guessed: [], notes: [] };
   const sk = new Skeleton(doc); sk.setToSetup(); sk.updateWorld();
   const skins = doc.skins ?? [];
@@ -107,13 +146,21 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
     if (!att) return;
     const bone = sk.findBone(s.bone);
     const sl = sk.slotByName.get(s.name);
-    const pts = outline(att, bone, sl ? () => meshWorld(sk, sl, att as MeshAttachment, null) : undefined);
+    const pts = (o.alpha && drawn(att, s.attachment, bone, o.alpha)) || outline(att, bone, sl ? () => meshWorld(sk, sl, att as MeshAttachment, null) : undefined);
     if (!pts) return;
     const kind = partKind(s.name) ?? partKind(s.attachment);
     if (kind) parts.push({ slot: s.name, kind, order, pts, side: sideOf(s.name) ?? sideOf(s.attachment) });
     else if (!SKIP.test(s.name.toLowerCase())) loose.push({ slot: s.name, pts });
   });
   void skins;
+  // Joints placed by hand: point attachments named for a joint, then the ones passed in.
+  const J: Record<string, P> = {};
+  for (const s of slots) for (const skin of doc.skins ?? []) for (const [an, a] of Object.entries(skin.attachments?.[s.name] ?? {})) {
+    if ((a as { type?: string }).type !== 'point') continue;
+    const k = jointKey(an);
+    if (k) { const pa = a as { x?: number; y?: number }; J[k] = sk.findBone(s.bone).localToWorld(pa.x ?? 0, pa.y ?? 0) as P; }
+  }
+  Object.assign(J, o.joints ?? {});
   const of = (k: PartKind) => parts.filter((p) => p.kind === k);
   const hasLeg = of('thigh').length + of('shin').length + of('leg').length > 0;
   const hasBody = of('torso').length + of('chest').length + of('hip').length > 0;
@@ -158,9 +205,10 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
       const [a, b] = ends(all(whole)); const [hi, lo] = a[1] > b[1] ? [a, b] : [b, a];
       hip = hi; ankle = lo; knee = lerp(hi, lo, 0.5);
     }
+    hip = J[`${side}-hip`] ?? hip; knee = J[`${side}-knee`] ?? knee; ankle = J[`${side}-ankle`] ?? ankle;
     if (!hip && !knee) continue;
-    let toe: P | undefined;
-    if (foot.length) {
+    let toe: P | undefined = J[`${side}-toe`];
+    if (foot.length && !toe) {
       const fp = all(foot), [a, b] = ends(fp);
       if (!ankle) { const fb = box(fp); ankle = [(fb.x0 + fb.x1) / 2, fb.y0 + (fb.y1 - fb.y0) * 0.6]; }
       // The toe is the end of the foot farther from the ankle; the ankle sits above the heel.
@@ -199,7 +247,7 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
   }
 
   // 4. Body: pelvis, torso, chest, neck, head, hair.
-  const pelvis: P = mid(LF.hip, LB.hip);
+  const pelvis: P = J.pelvis ?? mid(LF.hip, LB.hip);
   const bodyPts = all([...of('torso'), ...of('chest')]);
   const bodyBox = box(bodyPts.length ? bodyPts : all(of('hip')));
   const headBase: P = [headBox.cx, headBox.y0 + 0.12 * (headBox.y1 - headBox.y0)];
@@ -207,6 +255,7 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
   let neckBase: P;
   if (neckPart.length) { const [a, b] = ends(all(neckPart)); neckBase = a[1] < b[1] ? a : b; }
   else neckBase = lerp([bodyBox.cx, bodyBox.y1], headBase, 0.35);
+  if (J.neck) neckBase = J.neck;
   if (neckBase[1] >= headBase[1]) neckBase = [headBase[0], headBase[1] - 0.04 * H];
   let chestBase: P;
   const chestPart = of('chest');
@@ -236,6 +285,7 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
       const [n, x] = dist(a, ref) < dist(b, ref) ? [a, b] : [b, a];
       wr = wr ? mid(wr, n) : n; tip = x;
     }
+    sh = J[`${side}-shoulder`] ?? sh; el = J[`${side}-elbow`] ?? el; wr = J[`${side}-wrist`] ?? wr; tip = J[`${side}-hand`] ?? tip;
     if (!sh && !el && !wr) continue;
     sh ??= shoulderGuess;
     el ??= lerp(sh, wr!, 0.5);
@@ -253,7 +303,9 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
   if (!arms.back) { arms.back = arms.front; res.guessed.push('뒤쪽 팔'); }
 
   // 5. Build the template, then move every bone onto the measured joints.
-  const made = addHumanRig(doc, { height: Math.max(1, H), prefix: o.prefix, hairBones: of('hair').length ? 3 : 0 });
+  const strandHair = (p: Part) => STRAND.test(p.slot.toLowerCase());
+  const sharedHair = of('hair').filter((p) => !strandHair(p));
+  const made = addHumanRig(doc, { height: Math.max(1, H), prefix: o.prefix, hairBones: sharedHair.length ? 3 : 0 });
   const N = (n: string) => made.prefix + n;
   res.prefix = made.prefix;
   const bone = (n: string) => doc.bones.find((b) => b.name === N(n))!;
@@ -280,7 +332,7 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
   if (hairN) {
     const crown: P = [headBox.cx - f * 0.3 * (headBox.x1 - headBox.x0), headBox.y0 + 0.8 * (headBox.y1 - headBox.y0)];
     let end: P = [crown[0] - f * 0.04 * H, crown[1] - 0.16 * H];
-    if (of('hair').length) { const hb = box(all(of('hair'))); end = [f > 0 ? hb.x0 : hb.x1, hb.y0]; if (dist(end, crown) < 0.03 * H) end = [crown[0], crown[1] - 0.1 * H]; }
+    if (sharedHair.length) { const hb = box(all(sharedHair)); end = [f > 0 ? hb.x0 : hb.x1, hb.y0]; if (dist(end, crown) < 0.03 * H) end = [crown[0], crown[1] - 0.1 * H]; }
     for (let i = 1; i <= hairN; i++) place('hair' + i, lerp(crown, end, (i - 1) / hairN), lerp(crown, end, i / hairN));
   }
   for (const side of ['back', 'front'] as const) {
@@ -307,7 +359,8 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
   let after = new Skeleton(doc); after.setToSetup(); after.updateWorld();
   const move = (slotName: string, to: string) => {
     const slot = slots.find((s) => s.name === slotName)!;
-    const from = sk.findBone(slot.bone), into = after.findBone(to);
+    // A slot already moved once (a strand or an ear goes onto the head first) is found on the new skeleton.
+    const from = sk.findBone(slot.bone) ?? after.findBone(slot.bone), into = after.findBone(to);
     for (const skin of doc.skins ?? []) {
       const atts = skin.attachments?.[slotName];
       if (!atts) continue;
@@ -324,7 +377,7 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
     slot.bone = to;
     res.bound.push({ slot: slotName, bone: to });
   };
-  for (const p of parts) move(p.slot, N(target[p.kind](sideOfPart.get(p.slot) ?? 'front')));
+  for (const p of parts) move(p.slot, N((p.kind === 'hair' && strandHair(p) ? () => 'head' : target[p.kind])(sideOfPart.get(p.slot) ?? 'front')));
   // Unnamed pictures that sit on the root (a weapon, a cape) follow the nearest bone.
   const segs = [...world.entries()].filter(([n]) => n.startsWith(made.prefix) && !n.endsWith('-target')).map(([n, w]) => {
     const b = doc.bones.find((x) => x.name === n)!; return { n, a: w.at, b: add(w.at, [Math.cos(w.rot * RAD) * (b.length ?? 0), Math.sin(w.rot * RAD) * (b.length ?? 0)]) as P };
@@ -338,13 +391,69 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
     after = new Skeleton(doc); after.setToSetup(); after.updateWorld();
     return name;
   };
-  const usable = segs.filter((s) => !s.n.startsWith(N('hair')) || of('hair').length);
+  const usable = segs.filter((s) => !s.n.startsWith(N('hair')) || sharedHair.length);
+  // A strand (ponytail, braid, tail) hangs from the end nearer the bone it is fastened to and swings on its own chain.
+  const strand = (slot: string, pts: P[], on: string, preset: Partial<PhysicsData>, n = 3) => {
+    const seg = segs.find((s) => s.n === on);
+    let [a, b] = ends(pts);
+    if (seg && segDist(b, seg.a, seg.b) < segDist(a, seg.a, seg.b)) [a, b] = [b, a];
+    const wr = Math.atan2(b[1] - a[1], b[0] - a[0]) / RAD, chain: string[] = [];
+    for (let i = 0, par = on; i < n; i++) {
+      const p0 = lerp(a, b, i / n), p1 = lerp(a, b, (i + 1) / n);
+      par = newBone(slot.replace(/[^\w가-힣-]+/g, '-'), par, p0, wr, Math.max(1, dist(p0, p1)));
+      chain.push(par);
+      // Links farther out swing a little more freely.
+      (doc.physics ??= []).push({ name: par, order: nextOrder(), bone: par, ...preset, strength: (preset.strength ?? 100) * (1 - 0.15 * i), inertia: Math.min(1, (preset.inertia ?? 0.5) + 0.08 * i) } as PhysicsData);
+    }
+    move(slot, chain[0]);
+    chainMesh(doc, after, slot, chain, n);
+    res.notes.push(`${slot}${josa(slot, '은', '는')} 묶인 쪽부터 뼈 ${n}개 사슬과 메시로 만들어 따로 흔들리게 했어요.`);
+  };
+  for (const p of parts) if (p.kind === 'hair' && strandHair(p)) strand(p.slot, p.pts, N('head'), { rotate: 1, inertia: 0.5, strength: 90, damping: 0.85, mass: 1 });
+  // Ears: a short bone from the base, which bobs after the head.
+  const headCore = parts.filter((p) => p.kind === 'head' && !EAR.test(p.slot.toLowerCase()));
+  const headC = centroid(all(headCore.length ? headCore : of('head')));
+  for (const p of parts) if (p.kind === 'head' && EAR.test(p.slot.toLowerCase())) {
+    let [a, b] = ends(p.pts);
+    if (dist(b, headC) < dist(a, headC)) [a, b] = [b, a];
+    const base = lerp(a, b, 0.1), wr = Math.atan2(b[1] - base[1], b[0] - base[0]) / RAD;
+    const bn = newBone(p.slot.replace(/[^\w가-힣-]+/g, '-'), N('head'), base, wr, Math.max(1, dist(base, b)));
+    (doc.physics ??= []).push({ name: bn, order: nextOrder(), bone: bn, rotate: 1, inertia: 0.6, strength: 140, damping: 0.8, mass: 1 } as PhysicsData);
+    move(p.slot, bn);
+  }
+  // A whole arm drawn in one piece bends at the elbow and wrist: it becomes a mesh over the arm's three bones.
+  for (const p of parts) if (p.kind === 'arm') {
+    const side = sideOfPart.get(p.slot) ?? 'front';
+    if (sides('forearm')[side].length || sides('hand')[side].length) continue;
+    const bones = [N(`${side}-upper-arm`), N(`${side}-forearm`), N(`${side}-hand`)];
+    // A wide sleeve that hangs from the arm (its start and end given as joints) swings on a chain of its own.
+    const s0 = J[`${side}-sleeve`], s1 = J[`${side}-sleeve-end`];
+    if (s0 && s1) {
+      const wr = Math.atan2(s1[1] - s0[1], s1[0] - s0[0]) / RAD;
+      for (let i = 0, par = N(`${side}-forearm`); i < 2; i++) {
+        const a = lerp(s0, s1, i / 2), b = lerp(s0, s1, (i + 1) / 2);
+        par = newBone(`${side}-sleeve`, par, a, wr, Math.max(1, dist(a, b)));
+        // The sleeve hangs from the arm instead of turning with it: raise the arm and the cloth still falls.
+        if (i === 0) { const sb = doc.bones.find((x) => x.name === par)!; sb.inherit = 'noRotationOrReflection'; sb.rotation = r(wrap(wr - world.get(doc.bones[0].name)!.rot)); }
+        bones.push(par);
+        (doc.physics ??= []).push({ name: par, order: nextOrder(), bone: par, rotate: 1, inertia: 0.7, strength: 70 - i * 15, damping: 0.8, mass: 1.5, gravity: 12 } as PhysicsData);
+      }
+    }
+    chainMesh(doc, after, p.slot, bones, 4 + (s0 && s1 ? 2 : 0), 4 + (s0 && s1 ? 2 : 0));
+    res.notes.push(`한 장으로 그린 ${p.slot}${josa(p.slot, '은', '는')} 메시로 만들어 팔꿈치와 손목에서 휘게 했어요${s0 && s1 ? '. 늘어진 소매는 따로 흔들려요' : ''}.`);
+  }
+  // A skirt or hakama over both thighs follows the legs.
+  for (const p of parts) if (p.kind === 'hip' && SKIRT.test(p.slot.toLowerCase())) {
+    chainMesh(doc, after, p.slot, [N('hip'), N('front-thigh'), N('back-thigh'), N('front-shin'), N('back-shin')], 3, 6);
+    res.notes.push(`${p.slot}${josa(p.slot, '은', '는')} 메시로 만들어 두 다리를 따라 움직이게 했어요.`);
+  }
   const nearest = (c: P, among = usable) => among.reduce((m, s) => { const dd = segDist(c, s.a, s.b); return dd < m.d ? { d: dd, n: s.n } : m; }, { d: Infinity, n: '' });
   for (const l of loose) {
     const slot = slots.find((s) => s.name === l.slot)!;
     if (slot.bone !== doc.bones[0].name) continue;
     const c = centroid(l.pts);
     const nm = l.slot.toLowerCase(), gear = GEAR.find(([re]) => re.test(nm))?.[1];
+    if (gear && STRAND.test(nm)) { strand(l.slot, l.pts, N(gear), { rotate: 1, inertia: 0.45, strength: 120, damping: 0.88, mass: 1, gravity: 10 }, 4); continue; }
     if (gear) {
       const two = gear === 'hand' || gear === 'upper-arm' || gear === 'shin';
       const n = two ? nearest(c, usable.filter((s) => s.n === N(`front-${gear}`) || s.n === N(`back-${gear}`))).n : N(gear);
@@ -368,7 +477,8 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
           (doc.physics ??= []).push({ name: par, order: nextOrder(), bone: par, rotate: 1, inertia: 0.6, strength: 60 - i * 10, damping: 0.8, gravity: 20 } as PhysicsData);
         }
         move(l.slot, chain[0]);
-        clothMesh(doc, after, l.slot, chain, res.notes);
+        chainMesh(doc, after, l.slot, chain, CLOTH_BONES);
+        res.notes.push(`${l.slot}${josa(l.slot, '은', '는')} 뼈 ${chain.length}개 사슬과 메시로 만들어 천처럼 휘며 흔들리게 했어요.`);
         continue;
       }
       if (n) { move(l.slot, n); continue; }
@@ -384,23 +494,34 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | 
 /** How many bones a hanging cloth gets. */
 const CLOTH_BONES = 3;
 
-/** Turns the cloth's pictures into grid meshes weighted along its bone chain, keeping them where they are on screen. */
-function clothMesh(doc: SpineDoc, sk: Skeleton, slot: string, chain: string[], notes: string[]) {
-  const b0 = sk.findBone(chain[0]);
+/**
+ * Turns a slot's pictures into grid meshes weighted to the given bones, keeping them where they are on screen.
+ * The grid is denser along the chain: 3 cells per bone across `links`, and `across` cells the other way.
+ */
+function chainMesh(doc: SpineDoc, sk: Skeleton, slot: string, chain: string[], links: number, across = 3) {
+  const s = doc.slots?.find((x) => x.name === slot);
+  const b0 = sk.findBone(s?.bone ?? chain[0]);
+  const first = sk.findBone(chain[0]), last = sk.findBone(chain[chain.length - 1]);
   const like = (name: string): BoneLike => { const o = sk.findBone(name); return { index: o.index, a: o.a, b: o.b, c: o.c, d: o.d, worldX: o.worldX, worldY: o.worldY, length: o.data.length ?? 0 }; };
+  // The chain's direction on screen.
+  const tip: P = [last.worldX + last.a * (last.data.length ?? 0), last.worldY + last.c * (last.data.length ?? 0)];
+  const dir = Math.atan2(tip[1] - first.worldY, tip[0] - first.worldX);
   for (const skin of doc.skins ?? []) {
     const atts = skin.attachments?.[slot];
     if (!atts) continue;
     for (const k of Object.keys(atts)) {
       const a = atts[k] as RegionAttachment & { type?: string };
       if ((a.type ?? 'region') !== 'region' || a.sequence) continue;
-      const m = gridMesh(a, 3, 3 * CLOTH_BONES);
+      // The picture's own x axis on screen, against the chain's direction.
+      const ax = Math.atan2(b0.c, b0.a) + (a.rotation ?? 0) * RAD;
+      const along = Math.abs(Math.cos(ax - dir)) > Math.abs(Math.sin(ax - dir));
+      const n = Math.max(3, 3 * links);
+      const m = gridMesh(a, along ? n : across, along ? across : n);
       const world = (i: number) => b0.localToWorld(m.vertices[i * 2], m.vertices[i * 2 + 1]) as [number, number];
       m.vertices = autoWeights(m, world, chain.map(like), 2);
       atts[k] = m;
     }
   }
-  notes.push(`${slot}${josa(slot, '은', '는')} 뼈 ${chain.length}개 사슬과 메시로 만들어 천처럼 휘며 흔들리게 했어요.`);
 }
 
 // ---------------------------------------------------------------- geometry
@@ -411,6 +532,20 @@ function findAttachment(doc: SpineDoc, slot: string, name: string): Attachment |
 }
 
 type B = ReturnType<Skeleton['findBone']>;
+/** World points where a region's picture is actually drawn (opaque pixels on a grid), or null when the pixels are unknown. */
+function drawn(att: Attachment, name: string, bone: B, alpha: NonNullable<FitOptions['alpha']>): P[] | null {
+  const type = (att as { type?: string }).type ?? 'region';
+  if (type !== 'region') return null;
+  const a = att as RegionAttachment & { path?: string }, img = alpha(a.path ?? name);
+  if (!img || !img.w || !img.h) return null;
+  const m = regionMatrix(a), step = Math.max(1, Math.round(Math.sqrt((img.w * img.h) / 1500)));
+  const sx = a.width / img.w, sy = a.height / img.h, pts: P[] = [];
+  for (let y = 0; y < img.h; y += step) for (let x = 0; x < img.w; x += step) {
+    if (img.data[(y * img.w + x) * 4 + 3] < 128) continue;
+    pts.push(bone.localToWorld(...apply(m, [(x + 0.5 - img.w / 2) * sx, (img.h / 2 - y - 0.5) * sy])));
+  }
+  return pts.length >= 3 ? pts : null;
+}
 /** World points outlining a region or a mesh, or null for anything else. */
 function outline(att: Attachment, bone: B, weightedWorld?: () => Float32Array): P[] | null {
   const type = (att as { type?: string }).type ?? 'region';

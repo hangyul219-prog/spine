@@ -46,6 +46,46 @@ export function keyOut(rgba: Uint8ClampedArray | Uint8Array, bg: [number, number
   return changed;
 }
 
+/**
+ * Takes what is left of the background's tint out of the outline: pixels within `band` of the transparent edge whose
+ * colour leans toward the background's hue lose that lean (a magenta halo turns to the grey or black line it was).
+ * Colours of another hue, and everything deeper inside the piece, stay as drawn. Returns how many pixels changed.
+ */
+export function defringe(rgba: Uint8ClampedArray | Uint8Array, w: number, h: number, bg: [number, number, number], band = 2): number {
+  const g0 = (bg[0] + bg[1] + bg[2]) / 3, c = [bg[0] - g0, bg[1] - g0, bg[2] - g0];
+  const cc = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+  if (cc < 900) return 0; // a grey background leaves no tint to take out
+  // Distance (in steps) from the transparent outside, up to the band.
+  const dist = new Uint8Array(w * h).fill(255);
+  let edge: number[] = [];
+  for (let i = 0; i < w * h; i++) if (rgba[i * 4 + 3] < 128) { dist[i] = 0; edge.push(i); }
+  for (let d = 1; d <= band && edge.length; d++) {
+    const next: number[] = [];
+    for (const i of edge) {
+      const x = i % w, y = (i / w) | 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const X = x + dx, Y = y + dy;
+        if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
+        const j = Y * w + X;
+        if (dist[j] > d) { dist[j] = d; next.push(j); }
+      }
+    }
+    edge = next;
+  }
+  let changed = 0;
+  for (let i = 0; i < w * h; i++) {
+    const p = i * 4;
+    if (dist[i] > band || rgba[p + 3] === 0) continue;
+    const g = (rgba[p] + rgba[p + 1] + rgba[p + 2]) / 3, v = [rgba[p] - g, rgba[p + 1] - g, rgba[p + 2] - g];
+    const dot = v[0] * c[0] + v[1] * c[1] + v[2] * c[2], vv = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if (dot <= 0 || dot * dot < 0.64 * vv * cc) continue; // not the background's hue
+    const k = dot / cc;
+    for (let q = 0; q < 3; q++) rgba[p + q] = Math.max(0, Math.min(255, Math.round(rgba[p + q] - k * c[q])));
+    changed++;
+  }
+  return changed;
+}
+
 /** Labels opaque pixels into 8-connected pieces. Returns the label per pixel (0 = empty) and each piece's box. */
 export function label(rgba: Uint8ClampedArray | Uint8Array, w: number, h: number, alphaMin = 16): { labels: Int32Array; boxes: Box[] } {
   const labels = new Int32Array(w * h), boxes: Box[] = [], stack: number[] = [];

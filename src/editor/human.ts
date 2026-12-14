@@ -129,6 +129,13 @@ const PART_KO: Record<string, string> = {
   upperArm: '윗팔', arm: '팔', foot: '발', shin: '정강이', thigh: '허벅지', leg: '다리',
 };
 
+/** The picture's pixels, so a part is measured by what is drawn rather than by its box. */
+function pixelsOf(ed: Editor, name: string) {
+  const img = ed.images.get(name);
+  if (!img || img.w * img.h > 4096 * 4096) return null;
+  try { return { w: img.w, h: img.h, data: img.canvas.getContext('2d')!.getImageData(0, 0, img.w, img.h).data }; } catch { return null; }
+}
+
 /** Fits the human rig to pictures already cut into named body parts, then hands over to the automatic motions. */
 export async function fitArtDialog(ed: Editor) {
   const counts = new Map<string, number>(), unknown: string[] = [], gear: string[] = [], skipped: string[] = [];
@@ -155,7 +162,7 @@ export async function fitArtDialog(ed: Editor) {
   await dialog('그림에 사람 뼈대 맞추기', body, [['맞추기', () => {
     if (!ready) return false;
     let res: ReturnType<typeof fitHumanToArt> = { ok: false, prefix: '', bound: [], guessed: [], notes: [] };
-    ed.edit('그림에 사람 뼈대 맞추기', () => { res = fitHumanToArt(ed.doc, facing === 'auto' ? {} : { facing: Number(facing) as 1 | -1 }); });
+    ed.edit('그림에 사람 뼈대 맞추기', () => { res = fitHumanToArt(ed.doc, { ...(facing === 'auto' ? {} : { facing: Number(facing) as 1 | -1 }), alpha: (n) => pixelsOf(ed, n) }); });
     if (!res.ok) { toast(res.notes.join(' '), 7000); return; }
     ed.select({ kind: 'bone', name: res.prefix + 'hip' });
     const extra = [res.guessed.length ? `${res.guessed.join(', ')}${josa(res.guessed[res.guessed.length - 1], '은', '는')} 그림이 없어 몸 비율로 짐작했어요.` : '', ...res.notes].filter(Boolean).join(' ');

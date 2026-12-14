@@ -1,7 +1,9 @@
 // Parts sheets and the reference underlay: cuts a sheet of pieces into separate images, and puts a finished
 // illustration under the stage so pieces can be lined up on it.
 
-import { borderColor, crop, findPartsMasked, keyOut, removeSpecks, type CutOptions } from '../model/parts';
+import { getAttachment, type RegionAttachment } from '../model/doc';
+import { matchAll, matchPiece, type Placement, type Raster } from '../model/match';
+import { borderColor, crop, defringe, findPartsMasked, keyOut, removeSpecks, type CutOptions } from '../model/parts';
 import { canvasToPng, decodeImage, entryFromCanvas, stripExt } from './images';
 import type { Editor } from './state';
 import { checkField, dialog, h, numField, toast } from './ui';
@@ -16,7 +18,7 @@ export function cutSheet(ed: Editor, name: string, o: SheetOptions = {}): string
   const data = ctx.getImageData(0, 0, img.w, img.h).data;
   if (o.keyBackground !== false) {
     const bg = borderColor(data, img.w, img.h);
-    if (bg) keyOut(data, bg, o.tolerance ?? 60);
+    if (bg) { keyOut(data, bg, o.tolerance ?? 60); defringe(data, img.w, img.h, bg, 2); }
   }
   const { boxes, labels } = findPartsMasked(data, img.w, img.h, o);
   const prefix = o.prefix ?? stripExt(name) + '_';
@@ -78,12 +80,22 @@ export function referenceDialog(ed: Editor, name: string) {
   const r = ed.reference!;
   const upd = (f: keyof typeof r) => (v: number) => { (r as any)[f] = v; ed.emit('ui'); };
   const body = h('div', { class: 'form' },
-    h('div', { class: 'info' }, '완성 그림을 무대 밑에 깔아 부품을 그 위에 맞춰 놓을 수 있어요. 내보내기에는 들어가지 않아요.'),
+    h('div', { class: 'info' }, '완성 그림을 무대 밑에 깔아 부품을 그 위에 맞춰 놓을 수 있어요. "조각 전부 밑그림에 맞춰 놓기"는 슬롯마다 보이는 조각이 완성 그림 어디에 그려졌는지 찾아 자리, 회전, 크기를 맞춰요. 내보내기에는 들어가지 않아요.'),
     checkField('보이기', r.show, (v) => { r.show = v; ed.emit('ui'); }),
     numField('투명도', r.opacity, upd('opacity'), { step: 0.05, min: 0.05, max: 1, digits: 2 }),
     h('div', { class: 'pair' }, numField('X', r.x, upd('x')), numField('Y', r.y, upd('y'))),
     h('div', { class: 'pair' }, numField('크기', r.scale, upd('scale'), { step: 0.01, min: 0.01, max: 20, digits: 3 }), numField('회전', r.rotation, upd('rotation'))));
-  return dialog(`밑그림: ${name}`, body, [['닫기', () => {}], ['밑그림 빼기', () => setReference(ed, null)]]);
+  const place = (near: boolean) => {
+    const sel = ed.sel, slot = sel?.kind === 'slot' ? sel.name : sel?.kind === 'attachment' ? sel.slot : null;
+    if (near && !slot) { toast('다듬을 슬롯을 먼저 고르세요.'); return false; }
+    toast(near ? '고른 조각을 밑그림에 다듬어 맞추는 중이에요…' : '조각마다 밑그림에서 자리를 찾는 중이에요…', 2500);
+    setTimeout(() => {
+      const res = placeOnReference(ed, near ? { slots: [slot!], near: true } : {});
+      toast(res.placed.length ? `조각 ${res.placed.length}개를 밑그림 자리에 놓았어요.` + (res.missed.length ? ` 못 찾은 조각: ${res.missed.slice(0, 6).join(', ')}.` : '')
+        : '밑그림에서 맞는 자리를 못 찾았어요. 조각을 대강 옮긴 뒤 "고른 조각 다듬기"를 써 보세요.', 6000);
+    }, 30);
+  };
+  return dialog(`밑그림: ${name}`, body, [['조각 전부 밑그림에 맞춰 놓기', () => place(false)], ['고른 조각 다듬기', () => place(true)], ['닫기', () => {}], ['밑그림 빼기', () => setReference(ed, null)]]);
 }
 
 /** For scripts and automation: add PNG bytes (Uint8Array, base64 or a data URL) as an image. */
@@ -108,4 +120,63 @@ export async function imagePngBase64(ed: Editor, name: string): Promise<string |
   let s = '';
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
+}
+
+/**
+ * Lays the pictures shown in the slots onto the reference underlay: finds where each piece is drawn in the
+ * finished picture and moves its region attachment there (position, turn and size). With `near`, only the given
+ * slots move, and only within a short reach of where they already are, for pieces dragged roughly into place.
+ */
+export function placeOnReference(ed: Editor, o: { slots?: string[]; near?: boolean; maxTurn?: number } = {}): { placed: string[]; missed: string[] } {
+  const r = ed.reference, ref = r && ed.images.get(r.image);
+  if (!r || !ref) return { placed: [], missed: [] };
+  const pixels = (n: string) => { const e = ed.images.get(n); return e ? { w: e.w, h: e.h, rgba: e.canvas.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, e.w, e.h).data } : null; };
+  const picture = pixels(r.image)!;
+  const rad = (r.rotation * Math.PI) / 180, cr = Math.cos(rad), sr = Math.sin(rad);
+  const toWorld = (px: number, py: number): [number, number] => {
+    const dx = (px - ref.w / 2) * r.scale, dy = -(py - ref.h / 2) * r.scale;
+    return [r.x + dx * cr - dy * sr, r.y + dx * sr + dy * cr];
+  };
+  const toPicture = (wx: number, wy: number): [number, number] => {
+    const dx = wx - r.x, dy = wy - r.y, u = dx * cr + dy * sr, v = -dx * sr + dy * cr;
+    return [u / r.scale + ref.w / 2, -v / r.scale + ref.h / 2];
+  };
+  const sk = ed.sk, want = o.slots && new Set(o.slots);
+  const jobs: { slot: string; att: RegionAttachment; img: string; piece: Raster }[] = [];
+  const missed: string[] = [];
+  for (const s of ed.doc.slots ?? []) {
+    if (!s.attachment || (want && !want.has(s.name))) continue;
+    const att = getAttachment(ed.doc, ed.skin ?? null, s.name, s.attachment) as (RegionAttachment & { type?: string; path?: string }) | undefined;
+    if (!att || (att.type ?? 'region') !== 'region') continue;
+    const img = att.path ?? s.attachment, piece = img === r.image ? null : pixels(img);
+    if (piece) jobs.push({ slot: s.name, att, img, piece }); else missed.push(s.name);
+  }
+  if (!jobs.length) return { placed: [], missed };
+  let found: (Placement | undefined)[];
+  if (o.near) {
+    found = jobs.map((j) => {
+      const b = sk.findBone(ed.doc.slots!.find((s) => s.name === j.slot)!.bone);
+      const [wx, wy] = b.localToWorld(j.att.x ?? 0, j.att.y ?? 0);
+      const [px, py] = toPicture(wx, wy);
+      const turn = b.worldRotationX + (j.att.rotation ?? 0) - r.rotation;
+      return matchPiece(picture, j.piece, { near: { x: px, y: py, radius: Math.max(j.piece.w, j.piece.h) * 0.5, rotation: turn }, maxTurn: o.maxTurn ?? 15 })[0];
+    });
+  } else found = matchAll(picture, jobs.map((j) => j.piece), { maxTurn: o.maxTurn ?? 30 });
+  const placed: string[] = [];
+  ed.edit('밑그림에 맞춰 놓기', () => {
+    jobs.forEach((j, i) => {
+      const p = found[i];
+      if (!p || p.covered < 0.3) { missed.push(j.slot); return; }
+      const b = sk.findBone(ed.doc.slots!.find((s) => s.name === j.slot)!.bone);
+      const [wx, wy] = toWorld(p.x, p.y);
+      const [lx, ly] = b.worldToLocal(wx, wy);
+      const k = p.scale * r.scale;
+      j.att.x = lx; j.att.y = ly;
+      j.att.rotation = p.rotation + r.rotation - b.worldRotationX;
+      j.att.width = j.piece.w; j.att.height = j.piece.h;
+      j.att.scaleX = k / (b.worldScaleX || 1); j.att.scaleY = k / (b.getWorldScaleY() || 1);
+      placed.push(j.slot);
+    });
+  });
+  return { placed, missed };
 }

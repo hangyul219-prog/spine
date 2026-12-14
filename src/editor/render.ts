@@ -61,20 +61,32 @@ export function fitView(b: [number, number, number, number], w: number, h: numbe
 }
 
 /** Every frame of an animation drawn in order (physics stepped one frame at a time), sized to fit the whole motion. */
-async function eachFrame(ed: Editor, animName: string, o: { fps: number; scale: number; background?: string; physics?: boolean }, use: (c: HTMLCanvasElement, i: number, n: number) => Promise<void> | void) {
+async function eachFrame(ed: Editor, animName: string, o: { fps: number; scale: number; background?: string; physics?: boolean; view?: FrameView }, use: (c: HTMLCanvasElement, i: number, n: number) => Promise<void> | void) {
   const anim = ed.doc.animations?.[animName];
   if (!anim) return 0;
   const dur = Math.max(0, ...durationsOf(anim)), n = Math.max(1, Math.round(dur * o.fps) + 1);
   const times = Array.from({ length: n }, (_, i) => Math.min(dur, i / o.fps));
   const b = animBounds(ed, anim, times);
   const w = Math.max(2, Math.ceil((b[2] - b[0]) * o.scale) + 4), h = Math.max(2, Math.ceil((b[3] - b[1]) * o.scale) + 4);
-  const view: FrameView = { x: (b[0] + b[2]) / 2, y: (b[1] + b[3]) / 2, zoom: o.scale, w, h };
+  const view: FrameView = o.view ?? { x: (b[0] + b[2]) / 2, y: (b[1] + b[3]) / 2, zoom: o.scale, w, h };
   const sk = new Skeleton(ed.doc);
   sk.skin = ed.skin;
+  // Physics settles before the first frame, as in the bake for the game: a loop is played twice first so its first
+  // frame carries the sway of its last, and a one-shot motion holds its first pose until the hair and cloth hang still.
+  if (o.physics && dur > 0) {
+    const at = (t: number, dt: number) => { sk.setToSetup(); applyAnimation(sk, anim, t); sk.physicsDelta = dt; sk.updateWorld(); };
+    const pose = (t: number) => { at(t, 0); return sk.bones.map((b) => [b.worldX, b.worldY, Math.atan2(b.c, b.a)]); };
+    const a = pose(0), z = pose(dur);
+    const loop = a.every((p, i) => Math.hypot(p[0] - z[i][0], p[1] - z[i][1]) < 1 && Math.abs(Math.atan2(Math.sin(p[2] - z[i][2]), Math.cos(p[2] - z[i][2]))) < 0.035);
+    sk.resetPhysics?.();
+    at(0, 0);
+    if (loop) for (let s = 0; s < 2; s++) for (let i = 0; i < n - 1; i++) at(times[i], 1 / o.fps);
+    else for (let i = 0; i < Math.max(2 * (n - 1), 2 * o.fps); i++) at(0, 1 / o.fps);
+  }
   for (let i = 0; i < n; i++) {
     sk.setToSetup();
     applyAnimation(sk, anim, times[i]);
-    sk.physicsDelta = o.physics && i ? 1 / o.fps : 0;
+    sk.physicsDelta = o.physics && (i || dur > 0) ? 1 / o.fps : 0;
     sk.updateWorld();
     await use(renderFrame(ed, anim, times[i], view, o.background, sk), i, n);
   }
@@ -82,7 +94,7 @@ async function eachFrame(ed: Editor, animName: string, o: { fps: number; scale: 
 }
 
 /** Every frame of an animation as PNG files (name_0000.png …), sized to fit the whole motion. */
-export async function pngSequence(ed: Editor, animName: string, o: { fps: number; scale: number; background?: string; physics?: boolean }): Promise<Record<string, Uint8Array>> {
+export async function pngSequence(ed: Editor, animName: string, o: { fps: number; scale: number; background?: string; physics?: boolean; view?: FrameView }): Promise<Record<string, Uint8Array>> {
   const out: Record<string, Uint8Array> = {};
   await eachFrame(ed, animName, o, async (c, i) => { out[`${animName}_${String(i).padStart(4, '0')}.png`] = await canvasToPng(c); });
   return out;

@@ -15,7 +15,7 @@ import { button, dialog, h, readFiles, toast } from './ui';
 import { deleteVertices } from './meshtools';
 import { mirrorSkeleton } from '../model/mirror';
 import { gifAnimation, pngSequence, renderFrame, type FrameView } from './render';
-import { addImageData, cleanPins, cutSheet, imagePngBase64, referenceDialog, setReference } from './sheet';
+import { addImageData, cleanPins, cutSheet, imagePngBase64, placeOnReference, referenceDialog, setReference } from './sheet';
 
 const ed = new Editor();
 const vp = new Viewport(ed);
@@ -295,9 +295,11 @@ function versions() {
   cutSheet: (name: string, opts?: object) => cutSheet(ed, name, opts),
   cleanPins: (name: string, keepRatio?: number) => cleanPins(ed, name, keepRatio),
   setReference: (name: string | null, opts?: object) => setReference(ed, name, opts),
+  placeOnReference: (opts?: { slots?: string[]; near?: boolean; maxTurn?: number }) => placeOnReference(ed, opts),
   /** A clean frame (no grid or bones) as a PNG data URL. */
   frame: (anim: string | null, time: number, view: FrameView, background?: string) => renderFrame(ed, anim ? ed.doc.animations?.[anim] ?? null : null, time, view, background).toDataURL('image/png'),
-  pngSequence: (anim: string, fps = 30, scale = 1) => pngSequence(ed, anim, { fps, scale }),
+  /** Every frame as PNG, physics stepped; pass a view to keep the camera still across animations. */
+  pngSequence: (anim: string, fps = 30, scale = 1, background?: string, physics = true, view?: FrameView) => pngSequence(ed, anim, { fps, scale, background, physics, view }),
   gif: (anim: string, fps = 30, scale = 1, background?: string) => gifAnimation(ed, anim, { fps, scale, background, physics: true }),
 };
 

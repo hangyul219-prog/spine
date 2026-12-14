@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { borderColor, crop, findParts, findPartsMasked, keyOut, principalAxis, removeSpecks } from '../src/model/parts';
+import { borderColor, crop, defringe, findParts, findPartsMasked, keyOut, principalAxis, removeSpecks } from '../src/model/parts';
 
 function sheet(w: number, h: number, bg: [number, number, number, number]) {
   const d = new Uint8ClampedArray(w * h * 4);
@@ -24,6 +24,18 @@ describe('parts sheets', () => {
     expect(parts.map((p) => [p.x, p.y, p.w, p.h])).toEqual([[10, 10, 40, 30], [120, 12, 50, 20], [20, 70, 30, 40]]);
     const c = crop(d, w, parts[0], 2);
     expect([c.w, c.h]).toEqual([44, 34]);
+  });
+  it('takes the background tint out of the outline but leaves the piece\'s own reds and the inside alone', () => {
+    const w = 40, h = 20, d = sheet(w, h, [0, 0, 0, 0]);
+    rect(d, w, 5, 5, 30, 10, [200, 30, 30, 255]); // a red piece
+    rect(d, w, 5, 5, 30, 1, [150, 40, 160, 255]); // its top edge tinted by magenta
+    rect(d, w, 18, 9, 3, 2, [160, 40, 170, 255]); // a purple spot deep inside: the artist's own
+    defringe(d, w, h, [255, 0, 255], 2);
+    const at = (x: number, y: number) => [...d.slice((y * w + x) * 4, (y * w + x) * 4 + 3)];
+    const [r, g, b] = at(10, 5);
+    expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThan(25); // grey now, not magenta
+    expect(at(10, 7)).toEqual([200, 30, 30]); // red stays red
+    expect(at(19, 9)).toEqual([160, 40, 170]); // inside stays
   });
   it('merges pieces closer than the gap', () => {
     const w = 100, h = 50, d = sheet(w, h, [0, 0, 0, 0]);
