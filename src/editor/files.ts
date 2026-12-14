@@ -209,18 +209,18 @@ export async function mediaDialog(ed: Editor) {
   const anims = Object.keys(ed.doc.animations ?? {});
   if (!anims.length) { toast('애니메이션이 없어요. 먼저 애니메이션을 만드세요.'); return; }
   const { pngSequence, webmVideo, gifAnimation } = await import('./render');
-  const st = { anim: ed.anim && anims.includes(ed.anim) ? ed.anim : anims[0], kind: 'png' as 'png' | 'gif' | 'webm', fps: 30, scale: 1, bg: false, color: '#202020', physics: true, loops: 1 };
+  const st = { anim: ed.anim && anims.includes(ed.anim) ? ed.anim : anims[0], kind: 'png' as 'png' | 'gif' | 'webm' | 'mov', fps: 30, scale: 1, bg: false, color: '#202020', physics: true, loops: 1 };
   const body = h('div', { class: 'form' },
     selectField('애니메이션', st.anim, anims.map((a) => [a, a]), (v) => { st.anim = v; }),
-    selectField('형식', st.kind, [['png', 'PNG 그림 묶음 (.zip, 투명 배경)'], ['gif', '움직이는 GIF (계속 반복)'], ['webm', 'WebM 영상']], (v) => { st.kind = v as 'png' | 'gif' | 'webm'; }),
+    selectField('형식', st.kind, [['png', 'PNG 그림 묶음 (.zip, 투명 배경)'], ['gif', '움직이는 GIF (계속 반복)'], ['mov', 'MOV 영상 (PNG 코덱, 투명 배경, 영상 편집기용)'], ['webm', 'WebM 영상']], (v) => { st.kind = v as 'png' | 'gif' | 'webm' | 'mov'; }),
     h('div', { class: 'pair' },
       numField('초당 프레임', st.fps, (v) => { st.fps = v; }, { min: 1, max: 120, digits: 0 }),
       selectField('배율', String(st.scale), [['0.5', '50%'], ['1', '100%'], ['2', '200%']], (v) => { st.scale = +v; })),
-    checkField('배경색 깔기 (PNG, GIF)', st.bg, (v) => { st.bg = v; }),
+    checkField('배경색 깔기 (PNG, GIF, MOV)', st.bg, (v) => { st.bg = v; }),
     textField('배경색', st.color, (v) => { st.color = v; }),
     checkField('물리를 프레임마다 움직이기', st.physics, (v) => { st.physics = v; }),
     numField('영상 반복 횟수', st.loops, (v) => { st.loops = v; }, { min: 1, max: 10, digits: 0 }),
-    h('div', { class: 'info' }, '움직임 전체가 들어가게 크기를 맞춰요. 뼈와 손잡이는 빼고 그림만 그려요. GIF는 256색이라 배경색을 깔면 가장자리가 더 매끄러워요. 영상은 실제 시간만큼 걸려요.'));
+    h('div', { class: 'info' }, '움직임 전체가 들어가게 크기를 맞춰요. 뼈와 손잡이는 빼고 그림만 그려요. GIF는 256색이라 배경색을 깔면 가장자리가 더 매끄러워요. WebM은 실제 시간만큼 걸리고, MOV는 프레임을 그대로 담아 바로 만들어져요.'));
   await dialog('그림·영상으로 내보내기', body, [['내보내기', async () => {
     try {
       if (st.kind === 'png') {
@@ -232,6 +232,13 @@ export async function mediaDialog(ed: Editor) {
         if (!g) return false;
         download(`${safe(st.anim)}.gif`, g, 'image/gif');
         toast(`GIF를 만들었어요 (${Math.round(g.length / 1024)}KB).`);
+      } else if (st.kind === 'mov') {
+        const files = await pngSequence(ed, st.anim, { fps: st.fps, scale: st.scale, background: st.bg ? st.color : undefined, physics: st.physics });
+        const names = Object.keys(files).sort();
+        const { movFromPngs } = await import('../model/mov');
+        const mov = movFromPngs(names.map((n) => files[n]), st.fps, st.loops);
+        download(`${safe(st.anim)}.mov`, mov, 'video/quicktime');
+        toast(`MOV 영상을 만들었어요 (${names.length * st.loops}프레임, ${(mov.length / 1048576).toFixed(1)}MB). 투명 배경 그대로 영상 편집기에 넣을 수 있어요.`, 6000);
       } else {
         toast('영상을 녹화하고 있어요…', 3000);
         const v = await webmVideo(ed, st.anim, { fps: st.fps, scale: st.scale, background: st.color, loops: st.loops });

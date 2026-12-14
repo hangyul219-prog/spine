@@ -61,7 +61,7 @@ function renderToolbar() {
       null,
       ['내보내기 (스파인 2.1~4.3)…', () => exportDialog(ed), 'Ctrl+E'],
       ['다키스트 던전으로 내보내기…', () => ddDialog(ed)],
-      ['그림·영상으로 내보내기 (PNG, GIF, WebM)…', () => mediaDialog(ed)],
+      ['그림·영상으로 내보내기 (PNG, GIF, MOV, WebM)…', () => mediaDialog(ed)],
     ]),
     menu('편집', [
       ['되돌리기', () => ed.doUndo(), 'Ctrl+Z'],
