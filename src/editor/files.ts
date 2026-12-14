@@ -2,10 +2,10 @@
 
 import { EXPORT_VERSIONS, exportJson, type ExportVersion } from '../io/versions';
 import { writeSkel, SKEL_VERSIONS } from '../io/binary';
-import { atlasText, pack } from '../io/atlas';
+import { atlasText, pack, trimBox } from '../io/atlas';
 import { DD_HERO_ANIMS, ddChecks, planDD, usedImages } from '../io/dd';
 import { zip } from '../io/zip';
-import { newDoc } from '../model/doc';
+import { hasImage, imagePath, isRegion, newDoc } from '../model/doc';
 import { canvasToPng, drawPages } from './images';
 import { importFiles, saveProject } from './project';
 import type { Editor } from './state';
@@ -59,21 +59,62 @@ function showNotes(title: string, notes: string[]) {
   return dialog(title, h('ul', { class: 'notes' }, notes.map((n) => h('li', {}, n))), [['확인', () => {}]]);
 }
 
-/** Builds atlas pages for the images the skeleton uses. */
-async function buildAtlas(ed: Editor, base: string, style: '4' | '2', opts: { max: number; padding: number; pot: boolean }) {
+export interface AtlasOptions { max: number; padding: number; pot: boolean; scale: number; trim: boolean; pma: boolean; filter: 'Linear' | 'Nearest' | 'MipMapLinearLinear' }
+
+/**
+ * Builds atlas pages for the images the skeleton uses: scaled, with transparent edges stripped from
+ * images that only region attachments use (meshes keep theirs so every runtime version maps UVs the same),
+ * optionally premultiplied, split over as many pages as the max size needs.
+ */
+async function buildAtlas(ed: Editor, base: string, style: '4' | '2', o: AtlasOptions) {
   const names = usedImages(ed.doc).filter((n) => ed.images.has(n));
   const missing = usedImages(ed.doc).filter((n) => !ed.images.has(n));
-  const res = pack(names.map((n) => ({ name: n, w: ed.images.get(n)!.w, h: ed.images.get(n)!.h })), opts);
+  const meshImages = new Set<string>();
+  for (const skin of ed.doc.skins ?? []) for (const atts of Object.values(skin.attachments ?? {})) for (const [key, a] of Object.entries(atts))
+    if (hasImage(a) && !isRegion(a)) meshImages.add(imagePath(a, key));
+  const scale = Math.min(1, Math.max(0.05, o.scale || 1));
+  const src = new Map<string, { canvas: HTMLCanvasElement; sx: number; sy: number }>();
+  let trimmedCount = 0;
+  const items = names.map((n) => {
+    const img = ed.images.get(n)!;
+    const w = Math.max(1, Math.round(img.w * scale)), hh = Math.max(1, Math.round(img.h * scale));
+    let canvas = img.canvas;
+    if (w !== img.w || hh !== img.h) {
+      canvas = document.createElement('canvas'); canvas.width = w; canvas.height = hh;
+      const g = canvas.getContext('2d')!; g.imageSmoothingQuality = 'high'; g.drawImage(img.canvas, 0, 0, w, hh);
+    }
+    if (o.trim && !meshImages.has(n)) {
+      const box = trimBox(canvas.getContext('2d')!.getImageData(0, 0, w, hh).data, w, hh);
+      if (box.w !== w || box.h !== hh) trimmedCount++;
+      src.set(n, { canvas, sx: box.x, sy: box.y });
+      return { name: n, w: box.w, h: box.h, ox: box.ox, oy: box.oy, ow: w, oh: hh };
+    }
+    src.set(n, { canvas, sx: 0, sy: 0 });
+    return { name: n, w, h: hh };
+  });
+  const res = pack(items, o);
   const pageNames = res.pages.map((_, i) => (res.pages.length > 1 ? `${base}_${i + 1}.png` : `${base}.png`));
-  const canvases = drawPages(res, ed.images);
+  const canvases = res.pages.map((p, i) => {
+    const c = document.createElement('canvas');
+    c.width = p.w; c.height = p.h;
+    const g = c.getContext('2d')!;
+    for (const r of res.rects) if (r.page === i) { const s = src.get(r.name)!; g.drawImage(s.canvas, s.sx, s.sy, r.w, r.h, r.x, r.y, r.w, r.h); }
+    if (o.pma) {
+      const d = g.getImageData(0, 0, p.w, p.h), px = d.data;
+      for (let q = 0; q < px.length; q += 4) { const a = px[q + 3] / 255; px[q] = Math.round(px[q] * a); px[q + 1] = Math.round(px[q + 1] * a); px[q + 2] = Math.round(px[q + 2] * a); }
+      g.putImageData(d, 0, 0);
+    }
+    return c;
+  });
   const files: Record<string, Uint8Array | string> = {};
-  files[`${base}.atlas`] = atlasText(pageNames, res, style);
+  files[`${base}.atlas`] = atlasText(pageNames, res, style, { pma: o.pma && style === '4', filter: o.filter });
   for (let i = 0; i < canvases.length; i++) files[pageNames[i]] = await canvasToPng(canvases[i]);
-  return { files, missing, pages: res.pages.length };
+  return { files, missing, pages: res.pages.length, trimmed: trimmedCount, sizes: res.pages.map((p) => `${p.w}×${p.h}`) };
 }
 
 export async function exportDialog(ed: Editor) {
-  const st = { version: '4.2' as ExportVersion, format: 'json', pretty: true, atlas: true, max: 2048, padding: 2, pot: false, bake: true, name: safe(ed.projectName) };
+  const st = { version: '4.2' as ExportVersion, format: 'json', pretty: true, atlas: true, max: 2048, padding: 2, pot: false, bake: true, name: safe(ed.projectName),
+    scale: 1, trim: true, pma: false, filter: 'Linear' as AtlasOptions['filter'] };
   const binaryOk = (v: string) => (SKEL_VERSIONS as readonly string[]).includes(v);
   const fmtRow = h('div');
   const renderFmt = () => {
@@ -91,25 +132,34 @@ export async function exportDialog(ed: Editor) {
     h('div', { class: 'pair' },
       selectField('아틀라스 최대 크기', String(st.max), [['1024', '1024'], ['2048', '2048'], ['4096', '4096'], ['8192', '8192']], (v) => { st.max = +v; }),
       numField('간격', st.padding, (v) => { st.padding = v; }, { min: 0, max: 16, digits: 0 })),
+    h('div', { class: 'pair' },
+      selectField('이미지 배율', String(st.scale), [['1', '100%'], ['0.75', '75%'], ['0.5', '50%'], ['0.25', '25%']], (v) => { st.scale = +v; }),
+      selectField('필터', st.filter, [['Linear', '부드럽게 (Linear)'], ['MipMapLinearLinear', '밉맵 (멀리서도 깔끔)'], ['Nearest', '픽셀 그대로 (Nearest)']], (v) => { st.filter = v as AtlasOptions['filter']; })),
+    checkField('투명한 테두리 잘라내기 (메시가 쓰는 이미지는 그대로)', st.trim, (v) => { st.trim = v; }),
+    checkField('미리 곱한 알파 (PMA, 4.x)', st.pma, (v) => { st.pma = v; }),
     checkField('2의 거듭제곱 크기', st.pot, (v) => { st.pot = v; }),
     h('div', { class: 'info' }, '낮은 버전으로 내보내면 그 버전에 없는 물리와 제약은 프레임마다 뼈 키로 구워서 움직임을 그대로 남기고, 그 밖에 빠진 것은 내보낸 다음 알려 드려요. 바이너리(.skel)는 2.1, 3.7, 3.8, 4.0, 4.1, 4.2로 쓸 수 있고, 3.0~3.6은 JSON으로 내보내요.'));
   await dialog('내보내기', body, [['내보내기', async () => {
     try {
       const { json, warnings } = exportJson(ed.doc, st.version, { bake: st.bake });
       const files: Record<string, Uint8Array | string> = {};
+      let atlasInfo = '';
       if (st.format === 'binary') {
         files[`${st.name}.skel`] = writeSkel(json, st.version);
       } else files[`${st.name}.json`] = JSON.stringify(json, null, st.pretty ? 2 : undefined);
       if (st.atlas) {
-        const a = await buildAtlas(ed, st.name, st.version.startsWith('4') ? '4' : '2', { max: st.max, padding: st.padding, pot: st.pot });
+        const style = st.version.startsWith('4') ? '4' : '2';
+        const a = await buildAtlas(ed, st.name, style, { max: st.max, padding: st.padding, pot: st.pot, scale: st.scale, trim: st.trim, pma: st.pma && style === '4', filter: st.filter });
         Object.assign(files, a.files);
+        atlasInfo = ` 아틀라스 ${a.pages}장 (${a.sizes.join(', ')})${a.trimmed ? `, 테두리 잘라낸 이미지 ${a.trimmed}개` : ''}${st.scale !== 1 ? `, 배율 ${st.scale * 100}%` : ''}.`;
+        if (st.pma && style !== '4') warnings.push('PMA 표시는 4.x 아틀라스에만 들어가요. 이 버전에서는 PMA를 쓰지 않았어요.');
         if (a.missing.length) warnings.push(`그림이 없는 이미지 ${a.missing.length}개는 아틀라스에서 뺐어요: ${a.missing.slice(0, 5).join(', ')}${a.missing.length > 5 ? ' …' : ''}`);
       }
       const names = Object.keys(files);
       if (names.length === 1) download(names[0], files[names[0]]);
       else download(`${st.name}-spine${st.version}.zip`, zip(files), 'application/zip');
-      if (warnings.length) showNotes(`스파인 ${st.version}로 내보내며 바뀐 점`, warnings);
-      else toast(`스파인 ${st.version}로 내보냈어요.`);
+      if (warnings.length) showNotes(`스파인 ${st.version}로 내보내며 바뀐 점`, atlasInfo ? [...warnings, atlasInfo.trim()] : warnings);
+      else toast(`스파인 ${st.version}로 내보냈어요.${atlasInfo}`, 6000);
     } catch (e) { console.error(e); toast('내보내지 못했어요: ' + (e as Error).message, 6000); return false; }
   }], ['취소', () => {}]]);
 }

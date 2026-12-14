@@ -52,6 +52,13 @@ export function cutAtlas(atlas: AtlasData, pages: (HTMLCanvasElement | undefined
     const d = regionDraw(r);
     x.setTransform(...(d.m as unknown as [number, number, number, number, number, number]));
     x.drawImage(page, d.sx, d.sy, d.sw, d.sh, 0, 0, d.sw, d.sh);
+    if (atlas.pages[r.page]?.pma) {
+      // Premultiplied page: back to straight alpha for editing.
+      x.setTransform(1, 0, 0, 1, 0, 0);
+      const id = x.getImageData(0, 0, c.width, c.height), px = id.data;
+      for (let q = 0; q < px.length; q += 4) { const a = px[q + 3]; if (a && a < 255) { px[q] = Math.min(255, Math.round((px[q] * 255) / a)); px[q + 1] = Math.min(255, Math.round((px[q + 1] * 255) / a)); px[q + 2] = Math.min(255, Math.round((px[q + 2] * 255) / a)); } }
+      x.putImageData(id, 0, 0);
+    }
     const name = r.index >= 0 ? `${r.name}_${r.index}` : r.name;
     out.set(name, entryFromCanvas(name, c));
   }

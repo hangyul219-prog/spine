@@ -1,7 +1,8 @@
 // Texture atlas: packing rectangles, writing .atlas text (4.x and the old 2.x layout), and reading any .atlas.
 
-export interface PackInput { name: string; w: number; h: number }
-export interface Placed { name: string; x: number; y: number; w: number; h: number; page: number }
+/** w, h: the packed size. With whitespace stripped, ox/oy (from the left and the bottom) and ow/oh give the original. */
+export interface PackInput { name: string; w: number; h: number; ox?: number; oy?: number; ow?: number; oh?: number }
+export interface Placed { name: string; x: number; y: number; w: number; h: number; page: number; ox?: number; oy?: number; ow?: number; oh?: number }
 export interface PackResult { pages: { w: number; h: number }[]; rects: Placed[] }
 
 const pow2 = (v: number) => { let p = 1; while (p < v) p *= 2; return p; };
@@ -14,7 +15,8 @@ export function pack(items: PackInput[], opts: { max?: number; padding?: number;
   const pages: { w: number; h: number }[] = [];
   const rects: Placed[] = [];
   while (todo.length) {
-    const free: { x: number; y: number; w: number; h: number }[] = [{ x: 0, y: 0, w: max, h: max }];
+    // The last pad on the right and bottom stays inside the page, so a page never goes past max.
+    const free: { x: number; y: number; w: number; h: number }[] = [{ x: 0, y: 0, w: max - pad, h: max - pad }];
     const placed: Placed[] = [];
     for (let i = 0; i < todo.length; ) {
       const it = todo[i], w = it.w + pad, h = it.h + pad;
@@ -28,7 +30,7 @@ export function pack(items: PackInput[], opts: { max?: number; padding?: number;
       if (best < 0) { i++; continue; }
       const f = free[best];
       const r = { x: f.x, y: f.y, w, h };
-      placed.push({ name: it.name, x: r.x + pad, y: r.y + pad, w: it.w, h: it.h, page: pages.length });
+      placed.push({ ...it, x: r.x + pad, y: r.y + pad, page: pages.length });
       todo.splice(i, 1);
       // Split every free rectangle the new one overlaps, then drop contained ones.
       const next: typeof free = [];
@@ -53,26 +55,46 @@ export function pack(items: PackInput[], opts: { max?: number; padding?: number;
 }
 
 /** .atlas text. style '4' is what Spine 4.x writes; '2' is the older layout that Spine 2.1/3.x and Darkest Dungeon read. */
-export function atlasText(pageNames: string[], res: PackResult, style: '4' | '2' = '4'): string {
+export function atlasText(pageNames: string[], res: PackResult, style: '4' | '2' = '4', opts: { pma?: boolean; filter?: 'Linear' | 'Nearest' | 'MipMapLinearLinear' } = {}): string {
   let out = '';
+  const filter = opts.filter ?? 'Linear', mag = filter === 'Nearest' ? 'Nearest' : 'Linear';
   res.pages.forEach((p, i) => {
     if (style === '4') {
-      out += `${i ? '\n' : ''}${pageNames[i]}\nsize:${p.w},${p.h}\nfilter:Linear,Linear\n`;
-      for (const r of res.rects.filter((r) => r.page === i)) out += `${r.name}\nbounds:${r.x},${r.y},${r.w},${r.h}\n`;
+      out += `${i ? '\n' : ''}${pageNames[i]}\nsize:${p.w},${p.h}\nfilter:${filter},${mag}\n${opts.pma ? 'pma:true\n' : ''}`;
+      for (const r of res.rects.filter((r) => r.page === i)) {
+        out += `${r.name}\nbounds:${r.x},${r.y},${r.w},${r.h}\n`;
+        if (trimmed(r)) out += `offsets:${r.ox ?? 0},${r.oy ?? 0},${r.ow},${r.oh}\n`;
+      }
     } else {
-      out += `\n${pageNames[i]}\nsize: ${p.w},${p.h}\nformat: RGBA8888\nfilter: Linear,Linear\nrepeat: none\n`;
+      out += `\n${pageNames[i]}\nsize: ${p.w},${p.h}\nformat: RGBA8888\nfilter: ${filter},${mag}\nrepeat: none\n`;
       for (const r of res.rects.filter((r) => r.page === i))
-        out += `${r.name}\n  rotate: false\n  xy: ${r.x}, ${r.y}\n  size: ${r.w}, ${r.h}\n  orig: ${r.w}, ${r.h}\n  offset: 0, 0\n  index: -1\n`;
+        out += `${r.name}\n  rotate: false\n  xy: ${r.x}, ${r.y}\n  size: ${r.w}, ${r.h}\n  orig: ${r.ow ?? r.w}, ${r.oh ?? r.h}\n  offset: ${r.ox ?? 0}, ${r.oy ?? 0}\n  index: -1\n`;
     }
   });
   return out;
+}
+
+const trimmed = (r: Placed) => r.ow !== undefined && (r.ow !== r.w || r.oh !== r.h || (r.ox ?? 0) !== 0 || (r.oy ?? 0) !== 0);
+
+/**
+ * The smallest box holding every pixel with alpha above `threshold` in RGBA data, as atlas whitespace
+ * offsets (ox from the left, oy from the bottom). A fully clear image keeps one pixel.
+ */
+export function trimBox(rgba: ArrayLike<number>, w: number, h: number, threshold = 0) {
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (rgba[(y * w + x) * 4 + 3] > threshold) {
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+  }
+  if (x1 < 0) return { x: 0, y: 0, w: 1, h: 1, ox: 0, oy: h - 1 };
+  const tw = x1 - x0 + 1, th = y1 - y0 + 1;
+  return { x: x0, y: y0, w: tw, h: th, ox: x0, oy: h - y0 - th };
 }
 
 export interface AtlasRegion {
   name: string; page: number; x: number; y: number; w: number; h: number;
   degrees: number; offX: number; offY: number; origW: number; origH: number; index: number;
 }
-export interface AtlasData { pages: { name: string; w: number; h: number }[]; regions: AtlasRegion[] }
+export interface AtlasData { pages: { name: string; w: number; h: number; pma?: boolean }[]; regions: AtlasRegion[] }
 
 /** Reads any Spine .atlas (2.x to 4.2 layouts). */
 export function parseAtlas(text: string): AtlasData {
@@ -101,6 +123,7 @@ export function parseAtlas(text: string): AtlasData {
         // Page fields directly after a page name.
         const last = data.pages[data.pages.length - 1];
         if (e.key === 'size') { last.w = +e.vals[0]; last.h = +e.vals[1]; }
+        if (e.key === 'pma' && e.vals[0] === 'true') last.pma = true;
         continue;
       }
       page = { name: line.trim(), w: 0, h: 0 };
@@ -109,7 +132,7 @@ export function parseAtlas(text: string): AtlasData {
     }
     if (e) {
       const n = e.vals.map((v) => parseInt(v, 10));
-      if (!region) { if (e.key === 'size') { page.w = n[0]; page.h = n[1]; } continue; }
+      if (!region) { if (e.key === 'size') { page.w = n[0]; page.h = n[1]; } if (e.key === 'pma' && e.vals[0] === 'true') page.pma = true; continue; }
       switch (e.key) {
         case 'xy': region.x = n[0]; region.y = n[1]; break;
         case 'size': region.w = n[0]; region.h = n[1]; break;
