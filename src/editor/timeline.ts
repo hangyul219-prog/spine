@@ -25,7 +25,7 @@ export class TimelinePanel {
   private rows: { label: string; path?: string; owner?: string; ref?: TimelineRef; head?: boolean }[] = [];
   private zoom = 8; // pixels per frame
   private scroll = 0; // frames
-  private drag: null | { kind: 'scrub' | 'move' | 'box'; x0: number; y0: number; frames0: number; moved: boolean; x1?: number; y1?: number } = null;
+  private drag: null | { kind: 'scrub' | 'move' | 'box' | 'scaleL' | 'scaleR'; x0: number; y0: number; frames0: number; moved: boolean; x1?: number; y1?: number } = null;
   private collapsed = new Set<string>();
   private area: HTMLElement;
   graph: GraphView;
@@ -267,6 +267,29 @@ export class TimelinePanel {
       const d = this.drag;
       g.strokeStyle = '#ffd24a'; g.setLineDash([4, 3]); g.strokeRect(Math.min(d.x0, d.x1!), Math.min(d.y0, d.y1!), Math.abs(d.x1! - d.x0), Math.abs(d.y1! - d.y0)); g.setLineDash([]);
     }
+    // Scale handles around the chosen keys: drag an edge to stretch or squeeze them in time.
+    const span = this.selSpan();
+    if (span && !(this.drag && this.drag.kind !== 'scaleL' && this.drag.kind !== 'scaleR' && this.drag.moved)) {
+      let lo = span.lo, hi = span.hi;
+      if (this.drag?.kind === 'scaleR') hi = Math.max(lo + 1 / fps, hi + this.drag.frames0 / fps);
+      if (this.drag?.kind === 'scaleL') lo = Math.min(hi - 1 / fps, lo + this.drag.frames0 / fps);
+      const x0 = fx(lo * fps) - 9, x1 = fx(hi * fps) + 9, y0 = RULER + span.r0 * ROW + 1, y1 = RULER + (span.r1 + 1) * ROW - 2;
+      g.strokeStyle = 'rgba(255,210,74,0.55)'; g.setLineDash([3, 3]); g.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0, y1 - y0); g.setLineDash([]);
+      g.fillStyle = '#ffd24a'; g.fillRect(x0 - 1, y0, 3, y1 - y0); g.fillRect(x1 - 1, y0, 3, y1 - y0);
+      if (this.drag?.kind === 'scaleL' || this.drag?.kind === 'scaleR') {
+        const pct = Math.round(((hi - lo) / (span.hi - span.lo)) * 100);
+        g.fillStyle = '#ffd24a'; g.font = '11px sans-serif'; g.fillText(`${pct}%`, x1 + 6, y0 + 9);
+        g.fillStyle = 'rgba(255,210,74,0.5)';
+        for (const id of ed.selKeys) {
+          const [path, t] = splitId(id);
+          const row = this.rows.findIndex((r) => r.path === path);
+          if (row < 0) continue;
+          const nt = this.drag.kind === 'scaleR' ? span.lo + (t - span.lo) * (hi - lo) / (span.hi - span.lo) : span.hi - (span.hi - t) * (hi - lo) / (span.hi - span.lo);
+          const x = fx(nt * fps), cy = RULER + row * ROW + ROW / 2;
+          g.beginPath(); g.moveTo(x, cy - 5); g.lineTo(x + 5, cy); g.lineTo(x, cy + 5); g.lineTo(x - 5, cy); g.fill();
+        }
+      }
+    }
     // Playhead.
     const px = fx(ed.time * fps);
     g.fillStyle = '#ff5a5a'; g.fillRect(Math.round(px), 0, 1.5, hgt);
@@ -278,6 +301,19 @@ export class TimelinePanel {
     if (uk) uk.textContent = n ? `키 안 넣은 변경 ${n}개 (K로 넣기)` : '';
     const pb = this.bar.querySelector('.play');
     if (pb) pb.textContent = ed.playing ? '⏸' : '▶';
+  }
+
+  /** Time span and rows of the chosen keys, when there is something to stretch. */
+  private selSpan(): { lo: number; hi: number; r0: number; r1: number } | null {
+    if (this.ed.selKeys.size < 2) return null;
+    let lo = Infinity, hi = -Infinity, r0 = Infinity, r1 = -Infinity;
+    for (const id of this.ed.selKeys) {
+      const [path, t] = splitId(id);
+      const row = this.rows.findIndex((r) => r.path === path);
+      if (row < 0) continue;
+      lo = Math.min(lo, t); hi = Math.max(hi, t); r0 = Math.min(r0, row); r1 = Math.max(r1, row);
+    }
+    return hi > lo ? { lo, hi, r0, r1 } : null;
   }
 
   private headTimes(r: { owner?: string }) {
@@ -329,6 +365,13 @@ export class TimelinePanel {
       c.setPointerCapture(e.pointerId);
       const x = e.offsetX, y = e.offsetY;
       if (y < RULER) { this.drag = { kind: 'scrub', x0: x, y0: y, frames0: 0, moved: false }; ed.playing = false; ed.setTime(Math.max(0, Math.round(this.frameAt(x))) / ed.fps); return; }
+      const span = this.selSpan();
+      if (span) {
+        const fps = ed.fps, x0 = (span.lo * fps - this.scroll) * this.zoom + 8 - 9, x1 = (span.hi * fps - this.scroll) * this.zoom + 8 + 9;
+        const inRows = y >= RULER + span.r0 * ROW && y <= RULER + (span.r1 + 1) * ROW;
+        if (inRows && Math.abs(x - x1) <= 4) { this.drag = { kind: 'scaleR', x0: x, y0: y, frames0: 0, moved: false }; return; }
+        if (inRows && Math.abs(x - x0) <= 4) { this.drag = { kind: 'scaleL', x0: x, y0: y, frames0: 0, moved: false }; return; }
+      }
       const hit = this.hit(x, y);
       if (hit.row >= 0 && hit.time !== undefined) {
         const ids = this.keysOfRow(hit.row, hit.time);
@@ -350,6 +393,7 @@ export class TimelinePanel {
       const x = e.offsetX, y = e.offsetY;
       if (d.kind === 'scrub') { ed.setTime(Math.max(0, Math.round(this.frameAt(x))) / ed.fps); return; }
       if (d.kind === 'box') { d.x1 = x; d.y1 = y; d.moved = true; this.draw(); return; }
+      if (d.kind === 'scaleL' || d.kind === 'scaleR') { const df = Math.round((x - d.x0) / this.zoom); if (df !== d.frames0) { d.frames0 = df; d.moved = true; this.draw(); } return; }
       const df = Math.round((x - d.x0) / this.zoom);
       if (df !== d.frames0) { d.frames0 = df; d.moved = true; this.drawGhost(df); }
     });
@@ -367,6 +411,13 @@ export class TimelinePanel {
         ed.emit('keys');
       }
       if (d.kind === 'move' && d.moved && d.frames0) this.moveSelected(d.frames0 / ed.fps);
+      if ((d.kind === 'scaleL' || d.kind === 'scaleR') && d.moved && d.frames0) {
+        const span = this.selSpan();
+        if (span) {
+          const len = span.hi - span.lo, next = Math.max(1 / ed.fps, len + (d.kind === 'scaleR' ? d.frames0 : -d.frames0) / ed.fps);
+          this.scaleSelected(next / len, d.kind === 'scaleR' ? span.lo : span.hi);
+        }
+      }
       this.draw();
     });
   }
@@ -400,10 +451,11 @@ export class TimelinePanel {
   }
 
   /** Stretches or squeezes every chosen key's time around the earliest chosen key. */
-  scaleSelected(factor: number) {
+  scaleSelected(factor: number, around?: number) {
     const ed = this.ed, groups = this.grouped();
     let pivot = Infinity;
     for (const times of groups.values()) for (const t of times) pivot = Math.min(pivot, t);
+    if (around !== undefined) pivot = around;
     if (!isFinite(pivot) || factor === 1) return;
     ed.edit('키 간격', () => { for (const [p, times] of groups) { const ref = this.refByPath(p); if (ref) scaleKeys(ref.keys, ref.name, times, pivot, factor); } });
     const next = new Set<string>();
