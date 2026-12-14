@@ -34,3 +34,24 @@ describe('filling Darkest Dungeon motions', () => {
     expect(r.notes.length).toBe(1);
   });
 });
+
+describe('sitting with a weapon', () => {
+  it('lays the held sword forward and down instead of across the face', async () => {
+    const { makeMotion } = await import('../src/model/humanoid');
+    const { applyAnimation, Skeleton } = await import('../src/pose/skeleton');
+    const doc = newDoc();
+    addHumanRig(doc, { height: 360 });
+    (doc.slots ??= []).push({ name: 'sword', bone: 'front-hand', attachment: 'sword' });
+    const skin = doc.skins!.find((s) => s.name === 'default')!;
+    // Long along the hand bone's y axis (height), as a sword picture usually sits in the fist.
+    (skin.attachments ??= {}).sword = { sword: { x: 0, y: 90, rotation: 0, width: 12, height: 200 } as any };
+    makeMotion(doc, 'sit', { seated: true });
+    const sk = new Skeleton(doc); sk.setToSetup(); applyAnimation(sk, doc.animations!.sit, 0.5); sk.updateWorld();
+    const hand = sk.findBone('front-hand'), head = sk.findBone('head');
+    const ends = [190, -10].map((v) => hand.localToWorld(0, v));
+    const tip = ends.sort((p, q) => Math.hypot(q[0] - hand.worldX, q[1] - hand.worldY) - Math.hypot(p[0] - hand.worldX, p[1] - hand.worldY))[0];
+    expect(tip[1]).toBeLessThan(hand.worldY);
+    expect(tip[0]).toBeGreaterThan(hand.worldX);
+    expect(Math.hypot(tip[0] - head.worldX, tip[1] - head.worldY)).toBeGreaterThan(150);
+  });
+});

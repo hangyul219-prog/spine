@@ -241,9 +241,44 @@ export function makeMotion(doc: SpineDoc, kind: MotionKind, o: MotionOptions = {
     gait(doc, a, roles, kind, o, notes);
   } else {
     acting(doc, a, roles, kind, o, notes);
+    if (kind === 'sit') restWeapons(doc, a, roles);
   }
   (doc.animations ??= {})[name] = a;
   return { name, notes };
+}
+
+/**
+ * Sitting: a weapon held in a hand would point wherever the bent arm leaves it, often across the face. Turn each
+ * weapon-holding hand so the blade lies forward and down, its point resting on the ground in front.
+ */
+function restWeapons(doc: SpineDoc, a: AnimationData, R: HumanRoles) {
+  const times = Object.values(a.bones ?? {}).flatMap((t) => Object.values(t).flatMap((ks) => (ks as Key[]).map((k) => k.time ?? 0)));
+  const at = Math.max(0, ...times) * 0.7;
+  const skin = doc.skins?.find((x) => x.name === 'default');
+  for (const arm of R.arms) {
+    const hand = arm.end;
+    if (!hand) continue;
+    const slots = (doc.slots ?? []).filter((x) => x.bone === hand && x.attachment && WEAPON_RE.test(x.name.toLowerCase()) && !SHIELD_RE.test(x.name.toLowerCase()));
+    const sl = slots[0];
+    const att = sl && (skin?.attachments?.[sl.name]?.[sl.attachment!] as any);
+    if (!att || (att.type && att.type !== 'region') || !att.width || !att.height) continue;
+    const sk = new Skeleton(doc); sk.setToSetup(); applyAnimation(sk, a, at); sk.updateWorld();
+    const hb = sk.findBone(hand);
+    if (!hb) continue;
+    // The far end of the picture's long side is the point.
+    const rr = ((att.rotation ?? 0) + (att.height > att.width ? 90 : 0)) * RAD, half = Math.max(att.width * (att.scaleX ?? 1), att.height * (att.scaleY ?? 1)) / 2;
+    const cx = att.x ?? 0, cy = att.y ?? 0;
+    const ends = [1, -1].map((sg) => hb.localToWorld(cx + sg * Math.cos(rr) * half, cy + sg * Math.sin(rr) * half));
+    const [tx, ty] = ends.sort((p, q) => Math.hypot(q[0] - hb.worldX, q[1] - hb.worldY) - Math.hypot(p[0] - hb.worldX, p[1] - hb.worldY))[0];
+    const now = Math.atan2(ty - hb.worldY, tx - hb.worldX) / RAD;
+    const want = R.facing > 0 ? -35 : -145;
+    let delta = ((want - now + 540) % 360) - 180;
+    if (Math.abs(delta) < 15) continue;
+    const pdet = hb.parent ? hb.parent.a * hb.parent.d - hb.parent.b * hb.parent.c : 1;
+    if (pdet < 0) delta = -delta;
+    const tl = ((a.bones ??= {})[hand] ??= {});
+    tl.rotate = tl.rotate?.length ? tl.rotate.map((k) => ({ ...k, value: r(((k.value as number) ?? 0) + delta) })) : [{ time: 0, value: r(delta) }];
+  }
 }
 
 type Fn = (p: number) => number;
