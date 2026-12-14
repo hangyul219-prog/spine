@@ -100,6 +100,13 @@ export function bakeConstraints(doc: SpineDoc, opts: BakeOptions = {}): BakeResu
     });
   };
 
+  // Whether an animation ends in the pose it starts with, so it is meant to repeat.
+  const loops = (anim: AnimationData, dur: number) => {
+    const at = (t: number) => { sk.setToSetup(); applyAnimation(sk, anim, t); sk.physicsDelta = 0; sk.updateWorld(); return sk.bones.map((b) => [b.worldX, b.worldY, Math.atan2(b.c, b.a) * DEG]); };
+    const a = at(0), b = at(dur);
+    return a.every((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1]) < 1 && Math.abs(wrap(p[2] - b[i][2])) < 2);
+  };
+
   out.animations ??= {};
   // A document with physics but no animations still sways in its setup pose; nothing to bake then.
   for (const [animName, anim] of Object.entries(doc.animations ?? {})) {
@@ -108,7 +115,13 @@ export function bakeConstraints(doc: SpineDoc, opts: BakeOptions = {}): BakeResu
     const dt = 1 / fps;
     sk.resetPhysics();
     frameAt(anim, 0, 0);
-    if (kinds.includes('physics') && dur > 0) for (let s = 0; s < settle; s++) for (let f = 0; f < count; f++) frameAt(anim, (f / fps) % dur, dt);
+    // A loop is played a few times first, so its first frame already carries the sway of the last. A one-shot
+    // motion (an attack, a hit) starts from rest instead: its first frame is held until physics settles, because
+    // replaying it would start the cloth mid-swing from where the motion ended.
+    if (kinds.includes('physics') && dur > 0) {
+      if (loops(anim, dur)) for (let s = 0; s < settle; s++) for (let f = 0; f < count; f++) frameAt(anim, (f / fps) % dur, dt);
+      else for (let f = 0; f < Math.max(settle * count, 2 * fps); f++) frameAt(anim, 0, dt);
+    }
     const frames: Frame[][] = [];
     const times: number[] = [];
     const slotFrames: [number[], string | null][][] = [];
