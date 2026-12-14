@@ -188,6 +188,9 @@ type ActKind = 'combat' | 'attack' | 'hit' | 'jump' | 'defend' | 'sit' | 'death'
 /** Names of held weapons (and tools held like one). */
 export const WEAPON_RE = /axe|sword|blade|shaft|haft|handle|spear|lance|mace|hammer|staff|wand|shield|dagger|knife|bow(?!l)|gun|pistol|rifle|musket|club|flail|whip|scythe|torch|lantern|weapon|도끼|검|칼|창(?!문)|방패|지팡이|망치|활|총|무기|횃불|등불/;
 
+/** Shields, held out in front to block. */
+export const SHIELD_RE = /shield|buckler|방패/;
+
 /** Heavy weapons that are brought down from overhead. */
 export const HEAVY_RE = /axe|hammer|mace|maul|club|flail|scythe|pick|도끼|망치|철퇴|곤봉|낫/;
 
@@ -540,8 +543,24 @@ function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: ActKind, o
     T(R.spine, 'rotate', [[0, S.spine, SNAP], [b, -f * m(16), OUT], [j, -f * m(13), EASE], [hold, -f * m(16), EASE], [d, S.spine]]);
     T(R.chest, 'rotate', [[0, S.chest, SNAP], [b, -f * m(6), OUT], [d, S.chest]]);
     T(R.head, 'rotate', [[0, S.head, SNAP], [b, f * m(22), OUT], [j, f * m(18), EASE], [hold, f * m(22), EASE], [d, S.head]]);
-    if (front) { T(front.upper, 'rotate', [[0, S.fUp, SNAP], [b, f * m(80), OUT], [j, f * m(74), EASE], [hold, f * m(80), EASE], [d, S.fUp]]); T(front.lower, 'rotate', [[0, S.fLo, SNAP], [b, f * 105, OUT], [d, S.fLo]]); }
-    if (back) { T(back.upper, 'rotate', [[0, S.bUp, SNAP], [b, f * m(60), OUT], [j, f * m(54), EASE], [hold, f * m(60), EASE], [d, S.bUp]]); T(back.lower, 'rotate', [[0, S.bLo, SNAP], [b, f * 115, OUT], [d, S.bLo]]); }
+    const shield = [front, back].find((l) => held(l).some((n) => SHIELD_RE.test(n)));
+    if (shield) {
+      // With a shield: thrust it out in front at chest height, arm nearly straight, and keep the other arm cocked
+      // behind it ready to strike back. The impact jolts the shield arm back a little.
+      const other = shield === front ? back : front, up0 = shield === front ? S.fUp : S.bUp, lo0 = shield === front ? S.fLo : S.bLo;
+      T(shield.upper, 'rotate', [[0, up0, SNAP], [b, f * m(78), OUT], [j, f * m(70), EASE], [hold, f * m(78), EASE], [d, up0]]);
+      T(shield.lower, 'rotate', [[0, lo0, SNAP], [b, f * 18, OUT], [j, f * 30, EASE], [hold, f * 18, EASE], [d, lo0]]);
+      if (shield.end) T(shield.end, 'rotate', [[0, 0, SNAP], [b, -f * 10, OUT], [d, 0]]);
+      if (other) {
+        const ou = other === front ? S.fUp : S.bUp, ol = other === front ? S.fLo : S.bLo;
+        T(other.upper, 'rotate', [[0, ou, SNAP], [b, -f * m(20), OUT], [hold, -f * m(15), EASE], [d, ou]]);
+        T(other.lower, 'rotate', [[0, ol, SNAP], [b, f * 110, OUT], [d, ol]]);
+      }
+      notes.push('방패를 든 팔을 앞으로 내밀어 막게 했어요.');
+    } else {
+      if (front) { T(front.upper, 'rotate', [[0, S.fUp, SNAP], [b, f * m(80), OUT], [j, f * m(74), EASE], [hold, f * m(80), EASE], [d, S.fUp]]); T(front.lower, 'rotate', [[0, S.fLo, SNAP], [b, f * 105, OUT], [d, S.fLo]]); }
+      if (back) { T(back.upper, 'rotate', [[0, S.bUp, SNAP], [b, f * m(60), OUT], [j, f * m(54), EASE], [hold, f * m(60), EASE], [d, S.bUp]]); T(back.lower, 'rotate', [[0, S.bLo, SNAP], [b, f * 115, OUT], [d, S.bLo]]); }
+    }
     F(legF, [[0, S.footF]], [[0, 0]]);
     F(legB, [[0, S.footB]], [[0, f * -4, SNAP], [b, f * -12, OUT], [hold, f * -12, EASE], [d, f * -4]]);
   } else if (kind === 'sit') {

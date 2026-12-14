@@ -140,3 +140,19 @@ describe('looking around', () => {
     expect(Object.keys(a.bones!).length).toBeGreaterThan(4);
   });
 });
+
+describe('blocking with a shield', () => {
+  it('holds the shield arm out straight in front instead of covering the face', () => {
+    const plain = newDoc(); addHumanRig(plain); makeMotion(plain, 'defend');
+    const doc = newDoc(); addHumanRig(doc);
+    (doc.slots ??= []).push({ name: 'shield', bone: 'back-hand' } as any);
+    const made = makeMotion(doc, 'defend');
+    expect(made.notes.join(' ')).toContain('방패');
+    const R = findHuman(doc), f = R.facing, t = 0.5;
+    const reach = (d: typeof doc) => { const hand = ankleAt(d, 'defend', t, 'back-hand'), chest = ankleAt(d, 'defend', t, R.chest ?? R.spine!); return f * (hand[0] - chest[0]); };
+    expect(reach(doc)).toBeGreaterThan(reach(plain) + 10);
+    // Elbow nearly straight: the forearm points about the same way as the upper arm.
+    const up = ankleAt(doc, 'defend', t, 'back-upper-arm')[2], lo = ankleAt(doc, 'defend', t, 'back-forearm')[2];
+    expect(Math.abs(((lo - up + 540) % 360) - 180)).toBeLessThan(40);
+  });
+});
