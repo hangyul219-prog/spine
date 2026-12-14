@@ -25,7 +25,21 @@ export interface RegionAttachment {
   [k: string]: unknown;
 }
 
-export type Attachment = RegionAttachment | ({ type: string } & Record<string, unknown>);
+export interface MeshAttachment {
+  type: 'mesh'; path?: string; name?: string;
+  /** Pairs of 0..1 texture coordinates, one per vertex. */
+  uvs: number[];
+  triangles: number[];
+  /** Unweighted: x,y pairs. Weighted: per vertex boneCount, then (boneIndex, bindX, bindY, weight) per bone. */
+  vertices: number[];
+  hull: number; edges?: number[]; width?: number; height?: number; color?: string;
+  [k: string]: unknown;
+}
+
+export interface PointAttachment { type: 'point'; x?: number; y?: number; rotation?: number; color?: string; [k: string]: unknown }
+export interface BoxAttachment { type: 'boundingbox'; vertexCount: number; vertices: number[]; color?: string; [k: string]: unknown }
+
+export type Attachment = RegionAttachment | MeshAttachment | PointAttachment | BoxAttachment | ({ type: string } & Record<string, unknown>);
 
 export interface SkinData {
   name: string;
@@ -35,11 +49,38 @@ export interface SkinData {
 
 export interface Key { time?: number; curve?: Curve; [k: string]: unknown }
 
+export interface DrawOrderKey { time?: number; offsets?: { slot: string; offset: number }[] }
+export interface EventKey { time?: number; name: string; int?: number; float?: number; string?: string; volume?: number; balance?: number }
+
 export interface AnimationData {
   bones?: Record<string, Partial<Record<'rotate' | 'translate' | 'scale' | 'shear', Key[]>> & Record<string, Key[] | undefined>>;
   slots?: Record<string, Partial<Record<'attachment' | 'rgba', Key[]>> & Record<string, Key[] | undefined>>;
+  ik?: Record<string, Key[]>;
+  physics?: Record<string, Record<string, Key[]>>;
+  /** skin → slot → attachment → { deform: keys with offset/vertices } */
+  attachments?: Record<string, Record<string, Record<string, { deform?: Key[]; [k: string]: unknown }>>>;
+  drawOrder?: DrawOrderKey[];
+  events?: EventKey[];
   [k: string]: unknown;
 }
+
+export interface IkData {
+  name: string; order?: number; skin?: boolean;
+  bones: string[]; target: string;
+  mix?: number; softness?: number; bendPositive?: boolean;
+  compress?: boolean; stretch?: boolean; uniform?: boolean;
+  [k: string]: unknown;
+}
+
+export interface PhysicsData {
+  name: string; order?: number; skin?: boolean; bone: string;
+  x?: number; y?: number; rotate?: number; scaleX?: number; shearX?: number;
+  limit?: number; fps?: number; inertia?: number; strength?: number; damping?: number;
+  mass?: number; wind?: number; gravity?: number; mix?: number;
+  [k: string]: unknown;
+}
+
+export interface EventData { int?: number; float?: number; string?: string; audio?: string; volume?: number; balance?: number; [k: string]: unknown }
 
 export interface SpineDoc {
   skeleton: { hash?: string; spine?: string; x?: number; y?: number; width?: number; height?: number; images?: string; audio?: string; fps?: number; [k: string]: unknown };
@@ -47,6 +88,11 @@ export interface SpineDoc {
   slots?: SlotData[];
   skins?: SkinData[];
   animations?: Record<string, AnimationData>;
+  ik?: IkData[];
+  transform?: Record<string, unknown>[];
+  path?: Record<string, unknown>[];
+  physics?: PhysicsData[];
+  events?: Record<string, EventData>;
   [k: string]: unknown;
 }
 
@@ -64,6 +110,25 @@ export function newDoc(): SpineDoc {
 
 export const isRegion = (a: Attachment | undefined): a is RegionAttachment =>
   !!a && (a.type === undefined || a.type === 'region');
+export const isMesh = (a: Attachment | undefined): a is MeshAttachment => !!a && a.type === 'mesh';
+/** Weighted meshes store more numbers than uv pairs. */
+export const isWeighted = (m: { uvs?: number[]; vertices: number[] }, vertexCount = (m.uvs?.length ?? 0) / 2) => m.vertices.length > vertexCount * 2;
+
+export function findSkin(doc: SpineDoc, name: string): SkinData | undefined {
+  return doc.skins?.find((s) => s.name === name);
+}
+
+/** Looks an attachment up in the given skin, then in the default skin, like the runtimes do. */
+export function getAttachment(doc: SpineDoc, skin: string | null, slot: string, key: string): Attachment | undefined {
+  if (skin && skin !== 'default') {
+    const a = findSkin(doc, skin)?.attachments?.[slot]?.[key];
+    if (a) return a;
+  }
+  return findSkin(doc, 'default')?.attachments?.[slot]?.[key];
+}
+
+/** Image name used for texture lookup: path if set, else the attachment's name, else its key. */
+export const imagePath = (a: Attachment, key: string) => (a.path as string | undefined) ?? (a.name as string | undefined) ?? key;
 
 export function defaultSkin(doc: SpineDoc): SkinData {
   doc.skins ??= [];
