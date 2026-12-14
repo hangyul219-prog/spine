@@ -78,7 +78,10 @@ export function partKind(name: string): PartKind | null {
   return null;
 }
 
-export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string } = {}): FitResult {
+/** Gear that sits on the back, so the body faces away from it. */
+const BACK_GEAR = /backpack|pack|quiver|tank|satchel|배낭|화살통|등짐/;
+
+export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string; facing?: 1 | -1 } = {}): FitResult {
   const res: FitResult = { ok: false, prefix: '', bound: [], guessed: [], notes: [] };
   const sk = new Skeleton(doc); sk.setToSetup(); sk.updateWorld();
   const skins = doc.skins ?? [];
@@ -160,13 +163,23 @@ export function fitHumanToArt(doc: SpineDoc, o: { prefix?: string } = {}): FitRe
   if (!legs.front && legs.back) legs.front = legs.back;
   if (!legs.back && legs.front) { legs.back = legs.front; res.guessed.push('뒤쪽 다리'); }
   const LF = legs.front!, LB = legs.back!;
-  // Facing: where the toes point, else where the eyes sit on the head, else right.
+  // Facing: as asked; else away from a pack worn on the back (a sure sign in a three-quarter view, where
+  // feet point at the viewer); else where the toes point, else where the eyes sit on the head, else right.
   let facing = 0;
-  for (const l of [LF, LB]) if (l.toe) facing += Math.sign(l.toe[0] - l.ankle[0]);
+  const pack = loose.filter((l) => BACK_GEAR.test(l.slot.toLowerCase()));
+  const chestBox = box(all([...of('chest'), ...of('torso')]));
+  if (o.facing) facing = o.facing;
+  else if (pack.length && Number.isFinite(chestBox.cx)) {
+    const d = box(pack.flatMap((l) => l.pts)).cx - chestBox.cx;
+    if (Math.abs(d) > 0.02 * H) { facing = d > 0 ? -1 : 1; res.notes.push(`등에 멘 ${pack[0].slot}의 반대쪽을 앞으로 봤어요.`); }
+  }
+  if (!facing) for (const l of [LF, LB]) if (l.toe) facing += Math.sign(l.toe[0] - l.ankle[0]);
   if (!facing && of('eye').length) facing = Math.sign(box(all(of('eye'))).cx - headBox.cx);
   const f: 1 | -1 = facing < 0 ? -1 : 1;
   for (const l of [LF, LB]) {
     if (!l.toe) { l.toe = [l.ankle[0] + f * 0.12 * H, ground + 0.01 * H]; if (!res.guessed.includes('발')) res.guessed.push('발'); }
+    // A foot drawn toward the viewer can read as pointing backward: keep its length, turn it to the facing.
+    else if (Math.sign(l.toe[0] - l.ankle[0]) === -f) { const len = Math.max(dist(l.toe, l.ankle), 0.06 * H); l.toe = [l.ankle[0] + f * len * 0.9, Math.min(l.toe[1], ground + 0.02 * H)]; }
     // A dead-straight leg gives IK no side to bend to: nudge the knee forward a hair.
     const side = cross(sub(l.knee, l.hip), sub(l.ankle, l.knee));
     if (Math.abs(side) < 1e-6 * H * H) l.knee = [l.knee[0] + f * 0.005 * H, l.knee[1]];

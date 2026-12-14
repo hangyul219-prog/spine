@@ -7,6 +7,7 @@ import { DD_HERO_ANIMS, ddChecks, planDD, usedImages } from '../io/dd';
 import { zip } from '../io/zip';
 import { hasImage, imagePath, isRegion, newDoc } from '../model/doc';
 import { seqImages } from '../model/sequence';
+import { mirrorSkeleton } from '../model/mirror';
 import { canvasToPng, drawPages } from './images';
 import { importFiles, saveProject } from './project';
 import type { Editor } from './state';
@@ -166,7 +167,7 @@ export async function exportDialog(ed: Editor) {
 }
 
 export async function ddDialog(ed: Editor) {
-  const st = { cls: safe(ed.projectName).toLowerCase().replace(/[^a-z0-9_]/g, '_') || 'hero', folder: 'heroes' as 'heroes' | 'monsters', A: true, B: false, C: false, D: false };
+  const st = { cls: safe(ed.projectName).toLowerCase().replace(/[^a-z0-9_]/g, '_') || 'hero', folder: 'heroes' as 'heroes' | 'monsters', flip: false, A: true, B: false, C: false, D: false };
   const have = Object.keys(ed.doc.animations ?? {});
   const missing = DD_HERO_ANIMS.filter((a) => !have.includes(a));
   const checks = ddChecks(ed.doc);
@@ -174,6 +175,7 @@ export async function ddDialog(ed: Editor) {
     h('div', { class: 'info' }, '다키스트 던전(1편)은 스파인 2.1.27 바이너리를 애니메이션마다 따로 읽어요. 파일 이름과 폴더를 게임 규칙대로 만들어 zip으로 드려요. 압축을 모드 폴더에 풀면 돼요.'),
     textField('직업 이름(영문)', st.cls, (v) => { st.cls = v; }),
     selectField('종류', st.folder, [['heroes', '영웅 (heroes)'], ['monsters', '몬스터 (monsters)']], (v) => { st.folder = v as any; }),
+    checkField('좌우 뒤집어서 내보내기 (영웅은 오른쪽, 몬스터는 왼쪽을 봐요)', st.flip, (v) => { st.flip = v; }),
     h('div', { class: 'row' }, h('span', { class: 'lab' }, '팔레트'), ...(['A', 'B', 'C', 'D'] as const).map((p) => checkField(p, st[p], (v) => { st[p] = v; }))),
     h('div', { class: 'info' }, `가진 애니메이션: ${have.join(', ') || '(없음)'}`),
     missing.length ? h('div', { class: 'warn' }, `영웅에게 보통 있는 애니메이션 중 없는 것: ${missing.join(', ')}`) : null,
@@ -182,7 +184,9 @@ export async function ddDialog(ed: Editor) {
     try {
       const sizes = new Map([...ed.images].map(([n, e]) => [n, { w: e.w, h: e.h }]));
       const palettes = (['A', 'B', 'C', 'D'] as const).filter((p) => st[p]);
-      const plan = planDD(ed.doc, st.cls, sizes, { palettes: palettes.length ? palettes : ['A'], folder: st.folder });
+      const doc = st.flip ? structuredClone(ed.doc) : ed.doc;
+      if (st.flip) mirrorSkeleton(doc);
+      const plan = planDD(doc, st.cls, sizes, { palettes: palettes.length ? palettes : ['A'], folder: st.folder });
       const [page] = drawPages(plan.packed, ed.images);
       const png = page ? await canvasToPng(page) : new Uint8Array();
       const files = { ...plan.files };

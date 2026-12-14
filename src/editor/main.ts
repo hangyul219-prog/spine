@@ -13,6 +13,7 @@ import { ddDialog, mediaDialog, exportDialog, importFromFiles, newProject, openD
 import { autosave, loadAutosave } from './project';
 import { button, dialog, h, readFiles, toast } from './ui';
 import { deleteVertices } from './meshtools';
+import { mirrorSkeleton } from '../model/mirror';
 import { gifAnimation, pngSequence, renderFrame, type FrameView } from './render';
 import { addImageData, cleanPins, cutSheet, imagePngBase64, referenceDialog, setReference } from './sheet';
 
@@ -73,6 +74,11 @@ function renderToolbar() {
       ['사람 뼈대 틀 넣기…', () => humanRigDialog(ed)],
       ['그림에 사람 뼈대 맞추기…', () => fitArtDialog(ed)],
       ['자동 동작 만들기 (대기, 걷기, 뛰기, 전투, 공격, 막기, 점프, 앉기, 쓰러지기)…', () => motionDialog(ed)],
+      ['캐릭터 좌우 뒤집기 (모든 동작 포함)', () => {
+        let notes: string[] = [];
+        ed.edit('좌우 뒤집기', () => { notes = mirrorSkeleton(ed.doc).notes; });
+        toast(['캐릭터를 좌우로 뒤집었어요. 모든 동작이 같이 뒤집혔어요.', ...notes].join(' '), 5000);
+      }],
       ['선택한 것 삭제', () => del(), 'Delete'],
     ]),
     menu('보기', [

@@ -99,6 +99,26 @@ describe('fitting the human rig to a cut-out picture', () => {
     const keys = art.animations!.attack.bones![findHuman(art).arms.find((l) => l.end === boneOf('axe_head'))!.upper].rotate!;
     expect(Math.max(...keys.map((k) => Math.abs(Number(k.value ?? 0))))).toBeGreaterThan(120);
   });
+  it('faces away from a pack worn on the back, even when the feet are drawn pointing the other way', () => {
+    // A right-facing figure whose feet point left (a three-quarter view) with a pack behind the chest.
+    const make = () => {
+      const { art } = cutOut(400, false, [0, 0]);
+      const sk0 = new Skeleton(art); sk0.setToSetup(); sk0.updateWorld();
+      for (const n of ['foot_front', '뒤 발']) { const a = art.skins![0].attachments![n][n] as RegionAttachment; a.rotation = 180 - (a.rotation ?? 0); a.x = (a.x ?? 0) - 30; }
+      const chest = art.skins![0].attachments!['chest']['chest'] as RegionAttachment;
+      art.slots!.unshift({ name: 'backpack', bone: 'root', attachment: 'backpack' });
+      art.skins![0].attachments!['backpack'] = { backpack: { x: (chest.x ?? 0) - 60, y: chest.y ?? 0, width: 50, height: 90 } };
+      return art;
+    };
+    const a = make();
+    const res = fitHumanToArt(a);
+    expect(res.ok).toBe(true);
+    expect(res.notes.join(' ')).toContain('backpack');
+    expect(findHuman(a).facing).toBe(1);
+    const b = make();
+    fitHumanToArt(b, { facing: -1 });
+    expect(findHuman(b).facing).toBe(-1);
+  });
   for (const [label, height, mirror, shift] of [['right-facing', 360, false, [0, 0]], ['left-facing, larger, moved', 520, true, [240, 35]]] as const) {
     it(`${label}: joints land on the drawn joints, pictures stay put, and the motions run`, () => {
       const { art, joints } = cutOut(height, mirror, shift as unknown as P);

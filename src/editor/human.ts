@@ -136,14 +136,16 @@ export async function fitArtDialog(ed: Editor) {
   }
   const found = [...counts].map(([k, n]) => `${PART_KO[k]}${n > 1 ? ` ${n}` : ''}`).join(', ');
   const ready = counts.has('head') && ['thigh', 'shin', 'leg'].some((k) => counts.has(k)) && ['torso', 'chest', 'hip'].some((k) => counts.has(k));
+  let facing = 'auto';
   const body = h('div', { class: 'form' },
+    selectField('바라보는 쪽', facing, [['auto', '자동 (등짐, 발끝, 눈으로 판단)'], ['1', '오른쪽'], ['-1', '왼쪽']], (v) => { facing = v; }),
     h('div', { class: 'info' }, `찾은 조각: ${found || '없음'}.` + (unknown.length ? ` 이름으로 알 수 없는 조각 ${unknown.length}개는 가장 가까운 뼈에 붙여요 (그림자, 배경은 빼요).` : '')),
     h('div', { class: 'info' }, '조각 그림이 지금 놓인 자리를 재서 엉덩이, 무릎, 발목, 발끝, 어깨, 팔꿈치, 손목, 목을 찾고, 그 자리에 사람 뼈대를 세운 뒤 조각을 화면에서 움직이지 않게 뼈에 붙여요. 양쪽에 같은 조각이 있으면 먼저 그려지는 쪽을 뒤쪽 팔다리로 봐요.'),
     ready ? '' : h('div', { class: 'info warn' }, '머리, 몸통, 다리 조각이 있어야 해요. 슬롯 이름을 head, body, thigh, shin처럼 (또는 머리, 몸, 허벅지, 정강이) 지어 주세요.'));
   await dialog('그림에 사람 뼈대 맞추기', body, [['맞추기', () => {
     if (!ready) return false;
     let res: ReturnType<typeof fitHumanToArt> = { ok: false, prefix: '', bound: [], guessed: [], notes: [] };
-    ed.edit('그림에 사람 뼈대 맞추기', () => { res = fitHumanToArt(ed.doc); });
+    ed.edit('그림에 사람 뼈대 맞추기', () => { res = fitHumanToArt(ed.doc, facing === 'auto' ? {} : { facing: Number(facing) as 1 | -1 }); });
     if (!res.ok) { toast(res.notes.join(' '), 7000); return; }
     ed.select({ kind: 'bone', name: res.prefix + 'hip' });
     const extra = [res.guessed.length ? `${res.guessed.join(', ')}${josa(res.guessed[res.guessed.length - 1], '은', '는')} 그림이 없어 몸 비율로 짐작했어요.` : '', ...res.notes].filter(Boolean).join(' ');
