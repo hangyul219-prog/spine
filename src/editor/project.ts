@@ -65,7 +65,7 @@ export async function importFiles(input: Record<string, Uint8Array>, current?: {
     const doc = current?.doc ?? newDoc();
     const images = current?.images ?? new Map();
     const r = await importPsd(files[psd].slice().buffer, doc, images);
-    notes.push(`PSD에서 슬롯 ${r.slots}개, 뼈 ${r.bones}개${r.skins ? `, 스킨 ${r.skins}개` : ''}를 만들었어요.`);
+    notes.push(`PSD에서 슬롯 ${r.slots}개, 뼈 ${r.bones}개${r.skins ? `, 스킨 ${r.skins}개` : ''}를 만들었어요.`, ...r.notes);
     return { doc, images, name: stripExt(base(psd)).replace(/\.psd$/i, ''), notes };
   }
 

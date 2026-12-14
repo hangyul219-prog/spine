@@ -35,4 +35,26 @@ describe('PSD tags', () => {
     const p = planPsd([L('big [scale:0.5]', 0, 0, 100, 100)], 100, 100);
     expect(p.images[0].scale).toBe(0.5);
   });
+  it('pad, trim:false and linked meshes', () => {
+    const tree: PsdLayer[] = [
+      { name: 'skins [pad:2]', children: [
+        L('body [mesh]', 80, 100, 120, 200),
+        { name: 'red [skin]', children: [L('body [mesh:body] [pad:4]', 80, 100, 120, 200)] },
+      ] },
+      L('shadow [trim:false]', 60, 190, 140, 210),
+      { name: 'fx [trim:false]', children: [L('spark', 10, 10, 20, 20)] },
+    ];
+    const p = planPsd(tree, 200, 220);
+    const img = (n: string) => p.images.find((i) => i.name === n)!;
+    expect(img('body').pad).toBe(2);
+    expect(img('body2').pad).toBe(4);
+    const body = p.slots.find((s) => s.name === 'body')!;
+    expect(body.attachments.map((a) => [a.skin, a.mesh, a.linked])).toEqual([['default', true, undefined], ['red', true, 'body']]);
+    // Untrimmed pictures are the whole canvas, centred on the canvas centre (origin is the bottom centre).
+    expect(img('shadow').full).toEqual([200, 220]);
+    const shadow = p.slots.find((s) => s.name === 'shadow')!.attachments[0];
+    expect([shadow.cx, shadow.cy, shadow.width, shadow.height]).toEqual([0, 110, 200, 220]);
+    expect(img('spark').full).toEqual([200, 220]);
+    expect(img('body').full).toBeUndefined();
+  });
 });

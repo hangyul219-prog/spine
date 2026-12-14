@@ -9,6 +9,9 @@
 //   [merge]              group is flattened into one image
 //   [ignore]             skipped, with everything inside
 //   [mesh]               layer becomes an outline mesh
+//   [mesh:x]             layer becomes a linked mesh of mesh x in the same slot (skins share one mesh's points)
+//   [pad:x]              x transparent pixels around the image
+//   [trim:false]         image keeps the whole canvas instead of being cut to the layer's pixels
 //   [path:x] [name:x]    image path / attachment name
 //   [scale:x]            image is stored at x of its size; the attachment is scaled back up
 //   [origin]             the centre of this layer is the skeleton's origin (not imported)
@@ -19,8 +22,8 @@ export interface PsdLayer {
   left?: number; top?: number; right?: number; bottom?: number;
   children?: PsdLayer[];
 }
-export interface PlannedImage { name: string; layer: PsdLayer; merge: boolean; scale: number }
-export interface PlannedAttachment { skin: string; key: string; image: string; cx: number; cy: number; width: number; height: number; mesh: boolean; scale: number; color?: string }
+export interface PlannedImage { name: string; layer: PsdLayer; merge: boolean; scale: number; pad: number; full?: [number, number] }
+export interface PlannedAttachment { skin: string; key: string; image: string; cx: number; cy: number; width: number; height: number; mesh: boolean; scale: number; color?: string; linked?: string }
 export interface PlannedSlot { name: string; bone: string; blend?: string; setup: string | null; attachments: PlannedAttachment[] }
 export interface PsdPlan { bones: { name: string; parent: string; x: number; y: number }[]; slots: PlannedSlot[]; images: PlannedImage[]; skins: string[]; origin: [number, number] }
 
@@ -59,18 +62,25 @@ export function planPsd(layers: PsdLayer[], width: number, height: number, prefi
   const taken = (set: { name: string }[]) => (n: string) => set.some((x) => x.name === n);
   const unique = (base: string, used: (n: string) => boolean) => { let n = base, i = 2; while (used(n)) n = `${base}${i++}`; return n; };
 
-  type Ctx = { bone: string; folder: string; skin: string; slot: PlannedSlot | null; scale: number };
+  type Ctx = { bone: string; folder: string; skin: string; slot: PlannedSlot | null; scale: number; pad: number; trim: boolean };
   const addLayer = (l: PsdLayer, raw: string, c: Ctx, merge: boolean) => {
-    const b = bounds(l);
-    if (!b) return;
+    const lb = bounds(l);
+    if (!lb) return;
     const base = clean(raw);
     const scale = Number(tag(raw, 'scale')) || c.scale;
+    const pad = Math.max(0, Math.round(Number(tag(raw, 'pad')) || c.pad));
+    const trimTag = tag(raw, 'trim');
+    const trim = trimTag === undefined ? c.trim : trimTag?.toLowerCase() !== 'false';
+    // Untrimmed: the picture is the whole canvas, so its centre is the canvas centre.
+    const b: [number, number, number, number] = trim ? lb : [0, 0, width, height];
     const imgName = unique(prefix + c.folder + (tag(raw, 'path') ?? base), taken(plan.images));
-    plan.images.push({ name: imgName, layer: l, merge, scale });
+    plan.images.push({ name: imgName, layer: l, merge, scale, pad, ...(trim ? {} : { full: [width, height] as [number, number] }) });
     const [cx, cy] = toWorld((b[0] + b[2]) / 2, (b[1] + b[3]) / 2);
     const [bx, by] = bonePos.get(c.bone) ?? [0, 0];
     const key = tag(raw, 'name') ?? base;
     const att: PlannedAttachment = { skin: c.skin, key, image: imgName, cx: round(cx - bx), cy: round(cy - by), width: b[2] - b[0], height: b[3] - b[1], mesh: has(raw, 'mesh'), scale };
+    const parentMesh = tag(raw, 'mesh');
+    if (parentMesh) att.linked = parentMesh;
     if (l.opacity !== undefined && l.opacity < 1) att.color = 'ffffff' + Math.round(l.opacity * 255).toString(16).padStart(2, '0');
     let slot = c.slot;
     if (!slot) {
@@ -99,6 +109,10 @@ export function planPsd(layers: PsdLayer[], width: number, height: number, prefi
       if (folder !== undefined) next.folder = c.folder + (folder ?? name) + '/';
       const sc = Number(tag(raw, 'scale'));
       if (sc) next.scale = sc;
+      const pd = Number(tag(raw, 'pad'));
+      if (pd >= 0 && tag(raw, 'pad') != null) next.pad = Math.round(pd);
+      const tr = tag(raw, 'trim');
+      if (tr !== undefined) next.trim = tr?.toLowerCase() !== 'false';
       const skin = tag(raw, 'skin');
       if (skin !== undefined) { next.skin = skin ?? name; if (!plan.skins.includes(next.skin)) plan.skins.push(next.skin); }
       const bone = tag(raw, 'bone');
@@ -123,7 +137,7 @@ export function planPsd(layers: PsdLayer[], width: number, height: number, prefi
       walk(l.children, next);
     }
   };
-  walk(layers, { bone: 'root', folder: '', skin: 'default', slot: null, scale: 1 });
+  walk(layers, { bone: 'root', folder: '', skin: 'default', slot: null, scale: 1, pad: 0, trim: true });
   return plan;
 }
 

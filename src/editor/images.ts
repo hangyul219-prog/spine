@@ -1,7 +1,7 @@
 // Image files: loading, PNG encoding, atlas pages, cutting regions out of atlases, and PSD import.
 
 import { readPsd, type Layer } from 'ag-psd';
-import { defaultSkin, findSkin, uniqueName, type SpineDoc } from '../model/doc';
+import { defaultSkin, findSkin, isMesh, uniqueName, type SpineDoc } from '../model/doc';
 import { planPsd, type PsdLayer } from '../model/psdtags';
 import { outlineMesh } from '../model/mesh';
 import { regionDraw, type AtlasData, type PackResult } from '../io/atlas';
@@ -76,7 +76,8 @@ export function alphaReader(img: ImageEntry) {
  * [path:], [name:], [scale:], [origin], blend modes). See model/psdtags.ts. Without tags each visible layer
  * becomes a slot with an image; the origin is the bottom centre of the canvas.
  */
-export async function importPsd(buf: ArrayBuffer, doc: SpineDoc, images: Map<string, ImageEntry>, prefix = ''): Promise<{ slots: number; bones: number; skins: number }> {
+export async function importPsd(buf: ArrayBuffer, doc: SpineDoc, images: Map<string, ImageEntry>, prefix = ''): Promise<{ slots: number; bones: number; skins: number; notes: string[] }> {
+  const notes: string[] = [];
   const psd = readPsd(buf, { skipThumbnail: true, skipCompositeImageData: true });
   const plan = planPsd((psd.children ?? []) as PsdLayer[], psd.width, psd.height, prefix);
   // Pictures: a layer's own canvas, a merged group drawn into one, scaled by [scale:].
@@ -98,11 +99,27 @@ export async function importPsd(buf: ArrayBuffer, doc: SpineDoc, images: Map<str
   for (const im of plan.images) {
     let c = picture(im.layer as Layer, im.merge);
     if (!c || !c.width || !c.height) continue;
+    if (im.full) {
+      // [trim:false]: the layer drawn where it sits on the whole canvas.
+      const f = document.createElement('canvas');
+      f.width = im.full[0]; f.height = im.full[1];
+      const l = im.layer as Layer;
+      let ox = l.left ?? 0, oy = l.top ?? 0;
+      if (im.merge) { const lb = groupLeft(l); ox = lb[0]; oy = lb[1]; }
+      f.getContext('2d')!.drawImage(c, ox, oy);
+      c = f;
+    }
     if (im.scale !== 1) {
       const s = document.createElement('canvas');
       s.width = Math.max(1, Math.round(c.width * im.scale)); s.height = Math.max(1, Math.round(c.height * im.scale));
       s.getContext('2d')!.drawImage(c, 0, 0, s.width, s.height);
       c = s;
+    }
+    if (im.pad > 0) {
+      const p = document.createElement('canvas');
+      p.width = c.width + im.pad * 2; p.height = c.height + im.pad * 2;
+      p.getContext('2d')!.drawImage(c, im.pad, im.pad);
+      c = p;
     }
     const name = uniqueName(im.name, (n) => images.has(n));
     images.set(name, entryFromCanvas(name, c));
@@ -122,13 +139,36 @@ export async function importPsd(buf: ArrayBuffer, doc: SpineDoc, images: Map<str
       if (size.name !== a.key) region.path = size.name;
       if (a.color) region.color = a.color;
       let att = region;
-      if (a.mesh) att = outlineMesh(region, size.w, size.h, alphaReader(images.get(size.name)!), 12, 3);
+      if (a.mesh && !a.linked) att = outlineMesh(region, size.w, size.h, alphaReader(images.get(size.name)!), 12, 3);
       const skin = a.skin === 'default' ? defaultSkin(doc) : (findSkin(doc, a.skin) ?? (doc.skins!.push({ name: a.skin, attachments: {} }), findSkin(doc, a.skin)!));
       ((skin.attachments ??= {})[name] ??= {})[a.key] = att;
     }
+    // [mesh:x]: a linked mesh that borrows the points and weights of mesh x in this slot (the same skin first, then any).
+    for (const a of atts) {
+      if (!a.linked) continue;
+      const skin = findSkin(doc, a.skin)!;
+      const own = skin.attachments![name][a.key] as any;
+      const owner = [skin, ...(doc.skins ?? []).filter((k) => k !== skin)].find((k) => isMesh(k.attachments?.[name]?.[a.linked!] as any));
+      if (!owner) { notes.push(`${a.key}: [mesh:${a.linked}]의 메시를 같은 슬롯에서 못 찾아 그냥 이미지로 넣었어요.`); continue; }
+      const parent = owner.attachments![name][a.linked] as any;
+      if (parent.width !== own.width || parent.height !== own.height) notes.push(`${a.key}(${a.skin}): 그림 크기가 메시 ${a.linked}(${parent.width}×${parent.height})와 달라(${own.width}×${own.height}) 조금 늘거나 줄어 보여요. 같은 크기와 [pad]로 맞추면 꼭 맞아요.`);
+      const linked: any = { type: 'linkedmesh', parent: a.linked, width: own.width, height: own.height };
+      if (owner.name !== 'default') linked.skin = owner.name;
+      if (own.path) linked.path = own.path;
+      if (own.color) linked.color = own.color;
+      skin.attachments![name][a.key] = linked;
+    }
     slots++;
   }
-  return { slots, bones: plan.bones.length, skins: plan.skins.length };
+  return { slots, bones: plan.bones.length, skins: plan.skins.length, notes };
 }
 
 const round = (v: number) => Math.round(v * 100) / 100;
+
+/** Top-left of a group's visible layers, where its merged picture starts. */
+function groupLeft(l: Layer): [number, number] {
+  let x = Infinity, y = Infinity;
+  const walk = (n: Layer) => { if (n.hidden) return; if (n.children) n.children.forEach(walk); else if (n.canvas) { x = Math.min(x, n.left ?? 0); y = Math.min(y, n.top ?? 0); } };
+  walk(l);
+  return [Number.isFinite(x) ? x : 0, Number.isFinite(y) ? y : 0];
+}
