@@ -9,9 +9,10 @@ import { zip } from '../io/zip';
 import { hasImage, imagePath, isRegion, newDoc } from '../model/doc';
 import { seqImages } from '../model/sequence';
 import { mirrorSkeleton } from '../model/mirror';
+import { scaleSkeleton } from '../model/scaledoc';
 import { mergeAnimations, type MergeResult } from '../model/merge';
 import { fillDDMotions } from '../model/humanoid';
-import { canvasToPng, drawPages } from './images';
+import { canvasToPng, drawPages, entryFromCanvas } from './images';
 import { importFiles, saveProject } from './project';
 import type { Editor } from './state';
 import { button, checkField, dialog, download, h, numField, pickFiles, readFiles, selectField, textField, toast } from './ui';
@@ -197,8 +198,25 @@ export async function exportDialog(ed: Editor) {
   }], ['취소', () => {}]]);
 }
 
+/** Rough height of a Darkest Dungeon hero in skeleton units, for the default export size. */
+const DD_TALL = 450;
+
+/** Copies of the project's images resized by k, smoothly, for an export drawn at another size. */
+function resizedImages(ed: Editor, k: number) {
+  const out = new Map<string, ReturnType<typeof entryFromCanvas>>();
+  for (const [n, e] of ed.images) {
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(e.w * k)); c.height = Math.max(1, Math.round(e.h * k));
+    const x = c.getContext('2d')!; x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    x.drawImage(e.canvas, 0, 0, c.width, c.height);
+    out.set(n, entryFromCanvas(n, c));
+  }
+  return out;
+}
+
 export async function ddDialog(ed: Editor, keep?: object) {
-  const st = { ...{ cls: safe(ed.projectName).toLowerCase().replace(/[^a-z0-9_]/g, '_') || 'hero', folder: 'heroes' as 'heroes' | 'monsters', flip: false, A: true, B: false, C: false, D: false }, ...keep };
+  const tall = Math.round(skeletonBounds(ed.doc, 1, false).height);
+  const st = { ...{ cls: safe(ed.projectName).toLowerCase().replace(/[^a-z0-9_]/g, '_') || 'hero', folder: 'heroes' as 'heroes' | 'monsters', flip: false, A: true, B: false, C: false, D: false, height: tall > DD_TALL * 1.5 ? DD_TALL : tall }, ...keep };
   const have = Object.keys(ed.doc.animations ?? {});
   const missing = DD_HERO_ANIMS.filter((a) => !have.includes(a));
   const checks = ddChecks(ed.doc);
@@ -207,6 +225,8 @@ export async function ddDialog(ed: Editor, keep?: object) {
     textField('직업 이름(영문)', st.cls, (v) => { st.cls = v; }),
     selectField('종류', st.folder, [['heroes', '영웅 (heroes)'], ['monsters', '몬스터 (monsters)']], (v) => { st.folder = v as any; }),
     checkField('좌우 뒤집어서 내보내기 (영웅은 오른쪽, 몬스터는 왼쪽을 봐요)', st.flip, (v) => { st.flip = v; }),
+    numField('게임 안 키(단위)', st.height, (v) => { st.height = v; }, { min: 50, max: 4000, digits: 0, title: `지금 셋업 자세 키는 ${tall}이에요. 다르게 넣으면 뼈대, 동작, 그림을 모두 같은 비율로 줄이거나 늘려 내보내요 (프로젝트는 그대로).` }),
+    tall > DD_TALL * 1.5 ? h('div', { class: 'info' }, `지금 키(${tall})는 게임 영웅보다 훨씬 커요. 게임 안 키에 맞춰 뼈대와 그림을 함께 줄여 내보내요. 게임에서 크기가 다르면 이 값을 바꿔 다시 만드세요.`) : null,
     h('div', { class: 'row' }, h('span', { class: 'lab' }, '팔레트'), ...(['A', 'B', 'C', 'D'] as const).map((p) => checkField(p, st[p], (v) => { st[p] = v; }))),
     h('div', { class: 'info' }, `가진 애니메이션: ${have.join(', ') || '(없음)'}`),
     missing.length ? h('div', { class: 'warn' }, `영웅에게 보통 있는 애니메이션 중 없는 것: ${missing.join(', ')}`) : null,
@@ -222,12 +242,16 @@ export async function ddDialog(ed: Editor, keep?: object) {
     checks.length ? h('ul', { class: 'notes warn' }, checks.map((c) => h('li', {}, c))) : null);
   await dialog('다키스트 던전으로 내보내기', body, [['만들기', async () => {
     try {
-      const sizes = new Map([...ed.images].map(([n, e]) => [n, { w: e.w, h: e.h }]));
+      const k = tall > 0 && st.height > 0 && Math.abs(st.height - tall) > 0.5 ? st.height / tall : 1;
+      // Pictures keep twice the drawn density (up to their own size) so they stay sharp when the game zooms in.
+      const images = k === 1 ? ed.images : resizedImages(ed, Math.min(1, 2 * k));
+      const sizes = new Map([...images].map(([n, e]) => [n, { w: e.w, h: e.h }]));
       const palettes = (['A', 'B', 'C', 'D'] as const).filter((p) => st[p]);
-      const doc = st.flip ? structuredClone(ed.doc) : ed.doc;
+      const doc = st.flip || k !== 1 ? structuredClone(ed.doc) : ed.doc;
+      if (k !== 1) scaleSkeleton(doc, k);
       if (st.flip) mirrorSkeleton(doc);
       const plan = planDD(doc, st.cls, sizes, { palettes: palettes.length ? palettes : ['A'], folder: st.folder });
-      const [page] = drawPages(plan.packed, ed.images);
+      const [page] = drawPages(plan.packed, images);
       const png = page ? await canvasToPng(page) : new Uint8Array();
       const files = { ...plan.files };
       for (const p of plan.pngPaths) files[p] = png;
