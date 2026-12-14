@@ -78,3 +78,24 @@ describe('human rig and motions', () => {
     expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(30);
   });
 });
+
+describe('posed actions', () => {
+  for (const kind of ['combat', 'attack', 'hit', 'jump'] as const) {
+    it(`${kind}: IK and solved-FK rigs put the feet in the same places`, () => {
+      const ik = newDoc(); addHumanRig(ik); const made = makeMotion(ik, kind);
+      expect(made.notes).toEqual([]);
+      const fk = newDoc(); addHumanRig(fk); fk.ik = []; fk.transform = []; fk.bones = fk.bones.filter((b) => !b.name.endsWith('-target'));
+      makeMotion(fk, kind);
+      const d = Math.max(...Object.values(ik.animations![kind].bones!).flatMap((t) => Object.values(t!).flatMap((ks) => ks!.map((k) => k.time ?? 0))));
+      let worst = 0;
+      for (let i = 0; i <= 40; i++) for (const foot of ['front-foot', 'back-foot']) {
+        const a = ankleAt(ik, kind, (d * i) / 40, foot), b = ankleAt(fk, kind, (d * i) / 40, foot);
+        worst = Math.max(worst, Math.hypot(a[0] - b[0], a[1] - b[1]));
+      }
+      expect(worst).toBeLessThan(4);
+      // Starts and ends on the same pose so it loops or hands back cleanly.
+      const s = ankleAt(ik, kind, 0, 'front-hand'), e = ankleAt(ik, kind, d, 'front-hand');
+      expect(Math.hypot(s[0] - e[0], s[1] - e[1])).toBeLessThan(0.01);
+    });
+  }
+});

@@ -9,6 +9,7 @@
 
 import type { AnimationData, BoneData, IkData, Key, PhysicsData, SpineDoc } from './doc';
 import { applyAnimation, Skeleton } from '../pose/skeleton';
+import { PRESETS, setCurve, setKey, type Norm } from './keys';
 
 const RAD = Math.PI / 180;
 
@@ -167,9 +168,9 @@ function assignSides(doc: SpineDoc, limbs: Limb[]): Limb[] {
 
 // ---------------------------------------------------------------- motions
 
-export type MotionKind = 'idle' | 'blink' | 'walk' | 'run';
+export type MotionKind = 'idle' | 'blink' | 'walk' | 'run' | 'combat' | 'attack' | 'hit' | 'jump';
 export interface MotionOptions { name?: string; duration?: number; stride?: number; energy?: number }
-export const MOTION_NAMES: Record<MotionKind, string> = { idle: 'idle', blink: 'blink', walk: 'walk', run: 'run' };
+export const MOTION_NAMES: Record<MotionKind, string> = { idle: 'idle', blink: 'blink', walk: 'walk', run: 'run', combat: 'combat', attack: 'attack', hit: 'hit', jump: 'jump' };
 
 /** Writes (replacing) a looping animation for a human-shaped skeleton. Returns the animation name and notes on what it could not do. */
 export function makeMotion(doc: SpineDoc, kind: MotionKind, o: MotionOptions = {}): { name: string; notes: string[] } {
@@ -184,8 +185,10 @@ export function makeMotion(doc: SpineDoc, kind: MotionKind, o: MotionOptions = {
     const d = o.duration ?? 3.2;
     idle(a, roles, d, e, notes);
     if (!blink(a, roles, d * 0.62, d)) notes.push('감은 눈 그림이 있는 눈 슬롯이 없어 깜빡임은 빠졌어요.');
-  } else {
+  } else if (kind === 'walk' || kind === 'run') {
     gait(doc, a, roles, kind, o, notes);
+  } else {
+    acting(doc, a, roles, kind, o, notes);
   }
   (doc.animations ??= {})[name] = a;
   return { name, notes };
@@ -216,8 +219,9 @@ function cyc(a: AnimationData, bone: string, tl: 'rotate' | 'translate' | 'scale
   ((a.bones ??= {})[bone] ??= {})[tl] = ks;
 }
 function slope(s: number[][], i: number, j: number, n: number, dt: number) {
-  // samples[n] repeats samples[0]: neighbours wrap around the loop.
-  const prev = i === 0 ? s[n - 1][j] : s[i - 1][j], next = i === n ? s[1][j] : s[i + 1][j];
+  // samples[n] repeats samples[0]: neighbours wrap around the loop (Catmull-Rom).
+  const prev = i === 0 ? s[n - 1][j] : s[i - 1][j], here = s[i][j], next = i === n ? s[1][j] : s[i + 1][j];
+  void here;
   return (next - prev) / (2 * dt);
 }
 
@@ -340,6 +344,143 @@ function gait(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: 'walk' | 'ru
   if (fkLegs.length) bakeFkLegs(doc, a, R, fkLegs, d, N, (l, p) => [f * footX(p - phaseOf(l)), footY(p - phaseOf(l))], (l, p) => f * footRot(p - phaseOf(l)));
   a.events = [{ name: 'footstep' }, { time: r(d / 2), name: 'footstep' }];
   ensureEvent(doc, 'footstep');
+}
+
+// ---------------------------------------------------------------- posed actions
+
+/** One channel's keys: [time, value or [x, y], ease out of this key]. */
+type Spec = [number, number | [number, number], Norm?][];
+const EASE = PRESETS['부드럽게'], IN = PRESETS['천천히 시작'], OUT = PRESETS['천천히 끝'], SNAP = PRESETS['스냅'];
+
+/** Value of a spec at time t, following its eases (for solving FK legs along the same path). */
+function evalSpec(spec: Spec, t: number): [number, number] {
+  const v = (k: Spec[number]): [number, number] => (Array.isArray(k[1]) ? k[1] : [k[1], 0]);
+  if (t <= spec[0][0]) return v(spec[0]);
+  for (let i = 0; i < spec.length - 1; i++) {
+    const [t0, , c] = spec[i], t1 = spec[i + 1][0];
+    if (t > t1) continue;
+    const u = (t - t0) / (t1 - t0 || 1), e = easeAt(c ?? null, u), a = v(spec[i]), b = v(spec[i + 1]);
+    return [a[0] + (b[0] - a[0]) * e, a[1] + (b[1] - a[1]) * e];
+  }
+  return v(spec[spec.length - 1]);
+}
+/** A normalized bezier ease at x = u. */
+function easeAt(c: Norm, u: number): number {
+  if (c === 'stepped') return 0;
+  if (!c) return u;
+  const [x1, y1, x2, y2] = c;
+  let lo = 0, hi = 1, s = u;
+  for (let i = 0; i < 30; i++) { s = (lo + hi) / 2; const x = 3 * (1 - s) * (1 - s) * s * x1 + 3 * (1 - s) * s * s * x2 + s * s * s; if (x < u) lo = s; else hi = s; }
+  return 3 * (1 - s) * (1 - s) * s * y1 + 3 * (1 - s) * s * s * y2 + s * s * s;
+}
+function keyed(a: AnimationData, bone: string, tl: 'rotate' | 'translate', spec: Spec) {
+  const ks: Key[] = (((a.bones ??= {})[bone] ??= {})[tl] ??= []);
+  for (const [t, v] of spec) setKey(ks, tl, t, tl === 'rotate' ? { value: r(v as number) } : { x: r((v as number[])[0]), y: r((v as number[])[1]) });
+  for (const [t, , c] of spec) if (c !== undefined) setCurve(ks, tl, t, c);
+}
+
+/** Battle stance, attack, hit reaction and jump: posed keys with eases, feet planted through IK targets or solved FK. */
+function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: 'combat' | 'attack' | 'hit' | 'jump', o: MotionOptions, notes: string[]) {
+  const L = R.legLength, f = R.facing, e = o.energy ?? 1;
+  const m = (v: number) => v * e; // motion size
+  const front = R.arms.find((x) => x.side === 'front'), back = R.arms.find((x) => x.side === 'back');
+  const legF = R.legs.find((x) => x.side === 'front'), legB = R.legs.find((x) => x.side === 'back');
+  // The battle stance everything else starts from: feet apart, knees bent, leaning in, guard up.
+  const stance = {
+    hip: [f * -0.04 * L, -0.09 * L] as [number, number], hipR: f * 3, spine: -f * 8, chest: -f * 2, head: f * 8,
+    fUp: f * 55, fLo: f * 55, bUp: f * 25, bLo: f * 80, footF: [0.28 * L, 0] as [number, number], footB: [-0.3 * L, 0] as [number, number],
+  };
+  const tracks: { bone?: string; tl: 'rotate' | 'translate'; spec: Spec; leg?: Limb; foot?: boolean }[] = [];
+  const T = (bone: string | undefined, tl: 'rotate' | 'translate', spec: Spec) => { if (bone) tracks.push({ bone, tl, spec }); };
+  const F = (leg: Limb | undefined, spec: Spec, rot?: Spec) => { if (leg) { tracks.push({ leg, tl: 'translate', spec }); if (rot) tracks.push({ leg, tl: 'rotate', spec: rot, foot: true }); } };
+  const S = stance;
+  const hipXY = (x: number, y: number): [number, number] => [f * x * L, y * L];
+  let d = 1;
+  if (kind === 'combat') {
+    d = o.duration ?? 1.2;
+    const h2 = d / 2;
+    T(R.hip, 'translate', [[0, S.hip, EASE], [h2, [S.hip[0], S.hip[1] - m(0.015) * L], EASE], [d, S.hip]]);
+    T(R.hip, 'rotate', [[0, S.hipR]]);
+    T(R.spine, 'rotate', [[0, S.spine, EASE], [h2, S.spine - f * m(1.5), EASE], [d, S.spine]]);
+    T(R.chest, 'rotate', [[0, S.chest, EASE], [h2 * 1.1, S.chest + f * m(1.5), EASE], [d, S.chest]]);
+    T(R.head, 'rotate', [[0, S.head, EASE], [h2 * 1.2, S.head + f * m(1.5), EASE], [d, S.head]]);
+    if (front) { T(front.upper, 'rotate', [[0, S.fUp, EASE], [h2, S.fUp - f * m(4), EASE], [d, S.fUp]]); T(front.lower, 'rotate', [[0, S.fLo, EASE], [h2 * 1.15, S.fLo + f * m(5), EASE], [d, S.fLo]]); }
+    if (back) { T(back.upper, 'rotate', [[0, S.bUp, EASE], [h2, S.bUp + f * m(4), EASE], [d, S.bUp]]); T(back.lower, 'rotate', [[0, S.bLo]]); }
+    F(legF, [[0, S.footF]], [[0, 0]]); F(legB, [[0, S.footB]], [[0, f * -4]]);
+  } else if (kind === 'attack') {
+    // Wind-up, a fast strike with a step in, follow-through, recover to the stance.
+    d = o.duration ?? 0.9;
+    const w = d * 0.24, k = d * 0.38, ft = d * 0.56;
+    T(R.hip, 'translate', [[0, S.hip, IN], [w, hipXY(-0.12, -0.11 * e - 0.02), SNAP], [k, hipXY(0.16 * e, -0.15), OUT], [ft, hipXY(0.18 * e, -0.15), EASE], [d, S.hip]]);
+    T(R.hip, 'rotate', [[0, S.hipR, IN], [w, f * m(8), SNAP], [k, -f * m(6), OUT], [d, S.hipR]]);
+    T(R.spine, 'rotate', [[0, S.spine, IN], [w, f * m(10), SNAP], [k, -f * m(20), OUT], [ft, -f * m(16), EASE], [d, S.spine]]);
+    T(R.chest, 'rotate', [[0, S.chest, IN], [w, f * m(8), SNAP], [k, -f * m(8), OUT], [d, S.chest]]);
+    T(R.head, 'rotate', [[0, S.head, IN], [w, f * 2, SNAP], [k, f * m(16), OUT], [ft, f * m(14), EASE], [d, S.head]]);
+    if (front) {
+      T(front.upper, 'rotate', [[0, S.fUp, IN], [w, -f * m(40), SNAP], [k, f * m(95), OUT], [ft, f * m(72), EASE], [d, S.fUp]]);
+      T(front.lower, 'rotate', [[0, S.fLo, IN], [w, f * m(105), SNAP], [k + d * 0.03, f * 4, OUT], [ft, f * 22, EASE], [d, S.fLo]]);
+      if (front.end) T(front.end, 'rotate', [[0, 0, IN], [w, f * m(25), SNAP], [k + d * 0.05, -f * m(15), OUT], [d, 0]]);
+    }
+    if (back) { T(back.upper, 'rotate', [[0, S.bUp, IN], [w, f * m(50), SNAP], [k, -f * m(15), OUT], [ft, -f * m(8), EASE], [d, S.bUp]]); T(back.lower, 'rotate', [[0, S.bLo, IN], [w, f * 60, SNAP], [k, f * 30, OUT], [d, S.bLo]]); }
+    F(legF, [[0, S.footF, IN], [w, S.footF, EASE], [(w + k) / 2, [0.42 * L, 0.08 * L * e], OUT], [k, [0.28 * L + 0.24 * L * e, 0]], [ft + d * 0.1, [0.28 * L + 0.24 * L * e, 0], EASE], [d * 0.8, [0.4 * L, 0.05 * L], OUT], [d, S.footF]],
+      [[0, 0, IN], [w, 0, EASE], [(w + k) / 2, f * 15, OUT], [k, 0], [d, 0]]);
+    F(legB, [[0, S.footB]], [[0, f * -4, IN], [k, f * -18, OUT], [ft + d * 0.1, f * -18, EASE], [d, f * -4]]);
+    a.events = [{ time: r(k), name: 'hit' }];
+    (doc.events ??= {}).hit ??= {};
+  } else if (kind === 'hit') {
+    // Knocked back hard, then pulled back into the stance.
+    d = o.duration ?? 0.6;
+    const h = d * 0.12, h2 = d * 0.38;
+    T(R.hip, 'translate', [[0, S.hip, SNAP], [h, hipXY(-0.04 - 0.1 * e, -0.06), OUT], [h2, hipXY(-0.04 - 0.08 * e, -0.1), EASE], [d, S.hip]]);
+    T(R.spine, 'rotate', [[0, S.spine, SNAP], [h, f * m(16), OUT], [h2, f * m(10), EASE], [d, S.spine]]);
+    T(R.chest, 'rotate', [[0, S.chest, SNAP], [h, f * m(8), OUT], [d, S.chest]]);
+    T(R.head, 'rotate', [[0, S.head, SNAP], [h * 1.3, f * m(26), OUT], [h2, f * m(14), EASE], [d, S.head]]);
+    if (front) { T(front.upper, 'rotate', [[0, S.fUp, SNAP], [h * 1.4, f * m(15), OUT], [d, S.fUp]]); T(front.lower, 'rotate', [[0, S.fLo, SNAP], [h * 1.6, f * m(95), OUT], [d, S.fLo]]); }
+    if (back) { T(back.upper, 'rotate', [[0, S.bUp, SNAP], [h * 1.4, -f * m(25), OUT], [d, S.bUp]]); T(back.lower, 'rotate', [[0, S.bLo, SNAP], [h * 1.6, f * 40, OUT], [d, S.bLo]]); }
+    F(legF, [[0, S.footF]], [[0, 0, SNAP], [h, f * m(12), OUT], [d, 0]]);
+    F(legB, [[0, S.footB]], [[0, f * -4]]);
+  } else {
+    // Jump: crouch, push off with the arms thrown up, tuck in the air, land soft, stand.
+    d = o.duration ?? 1.1;
+    const c = d * 0.22, to = d * 0.33, ap = d * 0.52, ld = d * 0.74, sq = d * 0.84;
+    const up = 0.55 * L * e;
+    T(R.hip, 'translate', [[0, [0, 0], IN], [c, [0, -0.22 * L], SNAP], [to, [f * 0.02 * L, 0.06 * L], OUT], [ap, [f * 0.04 * L, up], IN], [ld, [0, 0.02 * L], SNAP], [sq, [0, -0.2 * L], EASE], [d, [0, 0]]]);
+    T(R.spine, 'rotate', [[0, 0, IN], [c, -f * m(18), SNAP], [to, f * 4, OUT], [ap, -f * m(8), IN], [ld, -f * 4, SNAP], [sq, -f * m(16), EASE], [d, 0]]);
+    T(R.head, 'rotate', [[0, 0, IN], [c, f * m(12), SNAP], [to, -f * 4, OUT], [ap, f * 6, IN], [sq, f * m(10), EASE], [d, 0]]);
+    for (const arm of R.arms) {
+      const s = arm.side === 'front' ? 1 : 0.85;
+      T(arm.upper, 'rotate', [[0, 0, IN], [c, -f * m(45) * s, SNAP], [to, f * m(150) * s, OUT], [ap, f * m(110) * s, IN], [ld, f * m(40) * s, SNAP], [sq, f * m(25) * s, EASE], [d, 0]]);
+      T(arm.lower, 'rotate', [[0, 0, IN], [c, f * 10, SNAP], [to, f * 15, OUT], [ap, f * 40, IN], [sq, f * 35, EASE], [d, 0]]);
+    }
+    const tuck = (dx: number): Spec => [[0, [0, 0]], [to, [0, 0], OUT], [ap, [dx * L, up - 0.05 * L], IN], [ld, [0, 0]]];
+    F(legF, tuck(0.12), [[0, 0], [to - 0.01, 0, SNAP], [to, f * -30, OUT], [ap, f * -10, IN], [ld, f * 5, SNAP], [sq, 0]]);
+    F(legB, tuck(-0.05), [[0, 0], [to - 0.01, 0, SNAP], [to, f * -35, OUT], [ap, f * -15, IN], [ld, f * 5, SNAP], [sq, 0]]);
+    a.events = [{ time: r(to), name: 'jump' }, { time: r(ld), name: 'land' }];
+    (doc.events ??= {}).jump ??= {}; doc.events.land ??= {};
+  }
+  // Foot specs are world offsets (x along facing for stance points): IK targets get them, FK legs get solved to them.
+  const fkLegs: Limb[] = [];
+  const worldFoot = (spec: Spec): Spec => spec.map(([t, v, c]) => [t, [f * (v as number[])[0], (v as number[])[1]], c]);
+  for (const tr of tracks) {
+    if (!tr.leg) { keyed(a, tr.bone!, tr.tl, tr.spec); continue; }
+    const leg = tr.leg;
+    if (leg.target) {
+      if (tr.foot) { if (leg.level) keyed(a, leg.target, 'rotate', tr.spec); else if (leg.end) keyed(a, leg.end, 'rotate', tr.spec); continue; }
+      const sk = new Skeleton(doc); sk.setToSetup(); sk.updateWorld();
+      const tb = doc.bones.find((b) => b.name === leg.target)!, parent = tb.parent ? sk.findBone(tb.parent) : null;
+      const toLocal = (dx: number, dy: number): [number, number] => { if (!parent) return [dx, dy]; const [x0, y0] = parent.worldToLocal(0, 0), [x1, y1] = parent.worldToLocal(dx, dy); return [x1 - x0, y1 - y0]; };
+      keyed(a, leg.target, 'translate', worldFoot(tr.spec).map(([t, v, c]) => [t, toLocal(...(v as [number, number])), c]));
+    } else if (!fkLegs.includes(leg)) fkLegs.push(leg);
+  }
+  if (fkLegs.length) {
+    // Fast moves (a landing squash) need dense keys so the solved feet stay on the floor between them.
+    const n = Math.max(24, Math.round(d * 90));
+    const pathOf = new Map(fkLegs.map((l) => [l, worldFoot(tracks.find((t) => t.leg === l && !t.foot)!.spec)]));
+    const rotOf = new Map(fkLegs.map((l) => [l, tracks.find((t) => t.leg === l && t.foot)?.spec]));
+    bakeFkLegs(doc, a, R, fkLegs, d, n, (l, p) => evalSpec(pathOf.get(l)!, p * d), (l, p) => { const sp = rotOf.get(l); return sp ? evalSpec(sp, p * d)[0] : 0; });
+  }
+  if (!R.legs.length) notes.push('다리 뼈를 찾지 못해 다리는 움직이지 않아요.');
+  if (!R.arms.length) notes.push('팔 뼈를 찾지 못해 팔 동작은 빠졌어요.');
 }
 
 /** For each leg: setup horizontal offset hip→ankle, drop hip→ankle, and straight-leg reach (world units). */

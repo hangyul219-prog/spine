@@ -71,7 +71,7 @@ function renderToolbar() {
       ['물리(흔들림) 추가', () => tree.addPhysics()],
       null,
       ['사람 뼈대 틀 넣기…', () => humanRigDialog(ed)],
-      ['자동 동작 만들기 (대기, 걷기, 뛰기, 깜빡임)…', () => motionDialog(ed)],
+      ['자동 동작 만들기 (대기, 걷기, 뛰기, 전투, 공격, 맞기, 점프)…', () => motionDialog(ed)],
       ['선택한 것 삭제', () => del(), 'Delete'],
     ]),
     menu('보기', [
