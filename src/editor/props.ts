@@ -191,7 +191,7 @@ export class PropsPanel {
     this.body.append(this.section('뼈',
       textField('이름', name, (v) => { let ok = false; ed.edit('뼈 이름', () => { ok = renameBone(doc, name, v); }); if (ok) ed.select({ kind: 'bone', name: v }); else toast('같은 이름이 있어요.'); }),
       d.parent ? h('div', { class: 'info' }, `부모: ${d.parent} (목록에서 끌어다 놓아 바꿔요)`) : h('div', { class: 'info' }, '루트 뼈예요.'),
-      anim ? null : numField('길이', d.length ?? 0, (v) => ed.edit('길이', () => { d.length = Math.max(0, v); })),
+      anim ? null : numField('길이', d.length ?? 0, (v) => ed.edit('길이', () => { for (const n of ed.multi.length > 1 && ed.multi.includes(name) ? ed.multi : [name]) { const x = doc.bones.find((q) => q.name === n); if (x) x.length = Math.max(0, v); } })),
       anim ? null : colorField('색', d.color ?? '989898ff', (v) => ed.edit('뼈 색', () => { for (const n of ed.multi.length > 1 ? ed.multi : [name]) { const x = doc.bones.find((q) => q.name === n); if (x) x.color = v; } })),
       checkField('화면에서 고를 수 있음', !ed.lockedBones.has(name), (v) => { v ? ed.lockedBones.delete(name) : ed.lockedBones.add(name); ed.emit('ui'); }),
       anim || !d.parent ? null : checkField(`스킨에 넣기${ed.skin ? ` (${ed.skin})` : ''}`, !!ed.skin && ((findSkin(doc, ed.skin)?.bones as string[] | undefined) ?? []).includes(name),
@@ -199,29 +199,38 @@ export class PropsPanel {
       h('div', { class: 'info' }, `월드: x ${b.worldX.toFixed(1)}, y ${b.worldY.toFixed(1)}, 회전 ${b.worldRotationX.toFixed(1)}°`),
       anim || !(d.length ?? 0) ? null : h('div', { class: 'row' }, button('나누기…', () => this.splitDialog(name), { title: '뼈를 길이 방향으로 여러 개로 나눠요 (꼬리, 머리카락, 천)' }))));
 
+    // With several bones picked, a value typed here goes into every one of them, as in Spine.
+    const group = ed.multi.length > 1 && ed.multi.includes(name) ? ed.multi.filter((n) => doc.bones.some((q) => q.name === n)) : [name];
     const set = (label: string, which: 'rotate' | 'translate' | 'scale' | 'shear', apply: (t: any, v: number) => void) => (v: number) => {
-      if (anim) ed.edit(label, () => { apply(b, v); ed.keyBone(name, [which]); });
+      if (anim) ed.edit(label, () => { for (const n of group) { const pb = ed.sk.boneByName.get(n); if (pb) { apply(pb, v); ed.keyBone(n, [which]); } } });
       else ed.edit(label, () => {
-        apply(d, v);
-        for (const [f, def] of [['x', 0], ['y', 0], ['rotation', 0], ['scaleX', 1], ['scaleY', 1], ['shearX', 0], ['shearY', 0]] as const) {
-          const val = d[f] as number | undefined;
-          if (val === undefined) continue;
-          if (Math.abs(val - def) < 1e-9) delete d[f]; else d[f] = round(val);
+        for (const n of group) {
+          const q = doc.bones.find((x) => x.name === n);
+          if (!q) continue;
+          apply(q, v);
+          for (const [f, def] of [['x', 0], ['y', 0], ['rotation', 0], ['scaleX', 1], ['scaleY', 1], ['shearX', 0], ['shearY', 0]] as const) {
+            const val = q[f] as number | undefined;
+            if (val === undefined) continue;
+            if (Math.abs(val - def) < 1e-9) delete q[f]; else q[f] = round(val);
+          }
         }
       });
     };
     const src = anim ? b : { x: d.x ?? 0, y: d.y ?? 0, rotation: d.rotation ?? 0, scaleX: d.scaleX ?? 1, scaleY: d.scaleY ?? 1, shearX: d.shearX ?? 0, shearY: d.shearY ?? 0 };
     this.body.append(this.section(anim ? `포즈 (${fmtTime(ed)}에 키가 들어가요)` : '셋업 위치',
+      group.length > 1 ? h('div', { class: 'info' }, `고른 뼈 ${group.length}개에 같은 값이 들어가요. 화면 각도는 모두 같은 만큼 돌아요.`) : null,
       h('div', { class: 'pair' },
         numField('X', src.x, set('이동', 'translate', (t, v) => { t.x = v; })),
         numField('Y', src.y, set('이동', 'translate', (t, v) => { t.y = v; }))),
       numField('회전', src.rotation, set('회전', 'rotate', (t, v) => { t.rotation = v; })),
       numField('화면 각도', round(b.worldRotationX), (v) => {
         // Screen-space angle: turns the bone so it points this way on screen, whatever its parents do.
-        const flip = (b.parent ? Math.sign(b.parent.a * b.parent.d - b.parent.b * b.parent.c) : 1) || 1;
-        let delta = (v - b.worldRotationX) * flip;
+        // Other picked bones turn by the same amount on screen.
+        let delta = v - b.worldRotationX;
         delta = ((delta + 540) % 360) - 180;
-        set('화면 각도', 'rotate', (t) => { t.rotation = (t.rotation ?? 0) + delta; })(0);
+        const flip = (n: string) => { const p = ed.sk.boneByName.get(n)?.parent; return (p ? Math.sign(p.a * p.d - p.b * p.c) : 1) || 1; };
+        const byName = new Map(group.map((n) => [n, delta * flip(n)]));
+        set('화면 각도', 'rotate', (t) => { t.rotation = (t.rotation ?? 0) + (byName.get(t.name ?? t.data?.name) ?? 0); })(0);
       }, { title: '화면에서 오른쪽이 0°, 위쪽이 90°예요. 부모가 어떻게 돌아 있어도 그 방향을 보게 돌려요.' }),
       h('div', { class: 'pair' },
         numField('크기 X', src.scaleX, set('크기', 'scale', (t, v) => { t.scaleX = v; }), { step: 0.01, digits: 3 }),
