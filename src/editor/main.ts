@@ -12,7 +12,7 @@ import { ddDialog, mediaDialog, exportDialog, importFromFiles, newProject, openD
 import { autosave, loadAutosave } from './project';
 import { button, dialog, h, readFiles, toast } from './ui';
 import { deleteVertices } from './meshtools';
-import { pngSequence, renderFrame, type FrameView } from './render';
+import { gifAnimation, pngSequence, renderFrame, type FrameView } from './render';
 import { addImageData, cleanPins, cutSheet, imagePngBase64, referenceDialog, setReference } from './sheet';
 
 const ed = new Editor();
@@ -216,7 +216,7 @@ function help() {
 function versions() {
   dialog('스파인 버전 지원', h('div', { class: 'help' },
     h('p', {}, '읽기: JSON은 2.x, 3.0~3.8, 4.0~4.3을 모두 읽어 4.2 형식으로 바꿔요. 바이너리 .skel은 2.1(다키스트 던전), 3.7, 3.8, 4.0, 4.1, 4.2, 4.3을 읽어요. 4.3의 슬라이더처럼 4.2에 없는 것은 열 때 알려 드려요.'),
-    h('p', {}, '쓰기: JSON은 4.3, 4.2, 4.1, 4.0, 3.8, 3.7, 3.6, 3.5, 3.4, 3.0, 2.1로 내보내요. 바이너리는 2.1, 3.7, 3.8, 4.0, 4.1, 4.2로 써요.'),
+    h('p', {}, '쓰기: JSON은 4.3, 4.2, 4.1, 4.0, 3.8, 3.7, 3.6, 3.5, 3.4, 3.0, 2.1로 내보내요. 바이너리는 2.1, 3.7, 3.8, 4.0, 4.1, 4.2, 4.3으로 써요.'),
     h('p', {}, '낮은 버전에 없는 기능은 내보낼 때 빼거나 비슷하게 바꾸고, 무엇을 바꿨는지 알려 드려요. 예: 4.2 물리는 4.1 이하에서 빠지고, 3.x에서는 180도 넘게 도는 회전 키를 나눠서 저장해요.')),
   [['닫기', () => {}]]);
 }
@@ -235,4 +235,5 @@ function versions() {
   /** A clean frame (no grid or bones) as a PNG data URL. */
   frame: (anim: string | null, time: number, view: FrameView, background?: string) => renderFrame(ed, anim ? ed.doc.animations?.[anim] ?? null : null, time, view, background).toDataURL('image/png'),
   pngSequence: (anim: string, fps = 30, scale = 1) => pngSequence(ed, anim, { fps, scale }),
+  gif: (anim: string, fps = 30, scale = 1, background?: string) => gifAnimation(ed, anim, { fps, scale, background, physics: true }),
 };

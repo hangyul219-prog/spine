@@ -125,7 +125,7 @@ export async function exportDialog(ed: Editor) {
   renderFmt();
   const body = h('div', { class: 'form' },
     textField('파일 이름', st.name, (v) => { st.name = safe(v); }),
-    selectField('스파인 버전', st.version, EXPORT_VERSIONS.map((v) => [v, v === '4.3' ? '4.3 (최신 베타, JSON)' : v === '4.2' ? '4.2 (물리 포함)' : v === '2.1' ? '2.1 (다키스트 던전 등 옛 게임)' : v]), (v) => { st.version = v as ExportVersion; renderFmt(); }),
+    selectField('스파인 버전', st.version, EXPORT_VERSIONS.map((v) => [v, v === '4.3' ? '4.3 (최신 베타)' : v === '4.2' ? '4.2 (물리 포함)' : v === '2.1' ? '2.1 (다키스트 던전 등 옛 게임)' : v]), (v) => { st.version = v as ExportVersion; renderFmt(); }),
     fmtRow,
     checkField('JSON 보기 좋게 줄바꿈', st.pretty, (v) => { st.pretty = v; }),
     checkField('물리·제약을 키로 구워 움직임 남기기 (낮은 버전)', st.bake, (v) => { st.bake = v; }),
@@ -139,7 +139,7 @@ export async function exportDialog(ed: Editor) {
     checkField('투명한 테두리 잘라내기 (메시가 쓰는 이미지는 그대로)', st.trim, (v) => { st.trim = v; }),
     checkField('미리 곱한 알파 (PMA, 4.x)', st.pma, (v) => { st.pma = v; }),
     checkField('2의 거듭제곱 크기', st.pot, (v) => { st.pot = v; }),
-    h('div', { class: 'info' }, '낮은 버전으로 내보내면 그 버전에 없는 물리와 제약은 프레임마다 뼈 키로 구워서 움직임을 그대로 남기고, 그 밖에 빠진 것은 내보낸 다음 알려 드려요. 바이너리(.skel)는 2.1, 3.7, 3.8, 4.0, 4.1, 4.2로 쓸 수 있고, 3.0~3.6과 4.3은 JSON으로 내보내요.'));
+    h('div', { class: 'info' }, '낮은 버전으로 내보내면 그 버전에 없는 물리와 제약은 프레임마다 뼈 키로 구워서 움직임을 그대로 남기고, 그 밖에 빠진 것은 내보낸 다음 알려 드려요. 바이너리(.skel)는 2.1, 3.7, 3.8, 4.0, 4.1, 4.2, 4.3으로 쓸 수 있고, 3.0~3.6은 JSON으로 내보내요.'));
   await dialog('내보내기', body, [['내보내기', async () => {
     try {
       const { json, warnings } = exportJson(ed.doc, st.version, { bake: st.bake });
@@ -198,25 +198,30 @@ export async function ddDialog(ed: Editor) {
 export async function mediaDialog(ed: Editor) {
   const anims = Object.keys(ed.doc.animations ?? {});
   if (!anims.length) { toast('애니메이션이 없어요. 먼저 애니메이션을 만드세요.'); return; }
-  const { pngSequence, webmVideo } = await import('./render');
-  const st = { anim: ed.anim && anims.includes(ed.anim) ? ed.anim : anims[0], kind: 'png' as 'png' | 'webm', fps: 30, scale: 1, bg: false, color: '#202020', physics: true, loops: 1 };
+  const { pngSequence, webmVideo, gifAnimation } = await import('./render');
+  const st = { anim: ed.anim && anims.includes(ed.anim) ? ed.anim : anims[0], kind: 'png' as 'png' | 'gif' | 'webm', fps: 30, scale: 1, bg: false, color: '#202020', physics: true, loops: 1 };
   const body = h('div', { class: 'form' },
     selectField('애니메이션', st.anim, anims.map((a) => [a, a]), (v) => { st.anim = v; }),
-    selectField('형식', st.kind, [['png', 'PNG 그림 묶음 (.zip, 투명 배경)'], ['webm', 'WebM 영상']], (v) => { st.kind = v as 'png' | 'webm'; }),
+    selectField('형식', st.kind, [['png', 'PNG 그림 묶음 (.zip, 투명 배경)'], ['gif', '움직이는 GIF (계속 반복)'], ['webm', 'WebM 영상']], (v) => { st.kind = v as 'png' | 'gif' | 'webm'; }),
     h('div', { class: 'pair' },
       numField('초당 프레임', st.fps, (v) => { st.fps = v; }, { min: 1, max: 120, digits: 0 }),
       selectField('배율', String(st.scale), [['0.5', '50%'], ['1', '100%'], ['2', '200%']], (v) => { st.scale = +v; })),
-    checkField('배경색 깔기 (PNG)', st.bg, (v) => { st.bg = v; }),
+    checkField('배경색 깔기 (PNG, GIF)', st.bg, (v) => { st.bg = v; }),
     textField('배경색', st.color, (v) => { st.color = v; }),
     checkField('물리를 프레임마다 움직이기', st.physics, (v) => { st.physics = v; }),
     numField('영상 반복 횟수', st.loops, (v) => { st.loops = v; }, { min: 1, max: 10, digits: 0 }),
-    h('div', { class: 'info' }, '움직임 전체가 들어가게 크기를 맞춰요. 뼈와 손잡이는 빼고 그림만 그려요. 영상은 실제 시간만큼 걸려요.'));
+    h('div', { class: 'info' }, '움직임 전체가 들어가게 크기를 맞춰요. 뼈와 손잡이는 빼고 그림만 그려요. GIF는 256색이라 배경색을 깔면 가장자리가 더 매끄러워요. 영상은 실제 시간만큼 걸려요.'));
   await dialog('그림·영상으로 내보내기', body, [['내보내기', async () => {
     try {
       if (st.kind === 'png') {
         const files = await pngSequence(ed, st.anim, { fps: st.fps, scale: st.scale, background: st.bg ? st.color : undefined, physics: st.physics });
         download(`${safe(st.anim)}-png.zip`, zip(files), 'application/zip');
         toast(`PNG ${Object.keys(files).length}장을 묶었어요.`);
+      } else if (st.kind === 'gif') {
+        const g = await gifAnimation(ed, st.anim, { fps: Math.min(st.fps, 50), scale: st.scale, background: st.bg ? st.color : undefined, physics: st.physics });
+        if (!g) return false;
+        download(`${safe(st.anim)}.gif`, g, 'image/gif');
+        toast(`GIF를 만들었어요 (${Math.round(g.length / 1024)}KB).`);
       } else {
         toast('영상을 녹화하고 있어요…', 3000);
         const v = await webmVideo(ed, st.anim, { fps: st.fps, scale: st.scale, background: st.color, loops: st.loops });

@@ -5,6 +5,7 @@ import type { AnimationData } from '../model/doc';
 import { applyAnimation, Skeleton } from '../pose/skeleton';
 import { GLRenderer } from './gl';
 import { canvasToPng } from './images';
+import { encodeGif, type GifFrame } from '../io/gif';
 import type { Editor } from './state';
 
 export interface FrameView { x: number; y: number; zoom: number; w: number; h: number }
@@ -59,17 +60,15 @@ export function fitView(b: [number, number, number, number], w: number, h: numbe
   return { x: (b[0] + b[2]) / 2, y: (b[1] + b[3]) / 2, zoom, w, h };
 }
 
-/** Every frame of an animation as PNG files (name_0000.png …), sized to fit the whole motion. */
-export async function pngSequence(ed: Editor, animName: string, o: { fps: number; scale: number; background?: string; physics?: boolean }): Promise<Record<string, Uint8Array>> {
+/** Every frame of an animation drawn in order (physics stepped one frame at a time), sized to fit the whole motion. */
+async function eachFrame(ed: Editor, animName: string, o: { fps: number; scale: number; background?: string; physics?: boolean }, use: (c: HTMLCanvasElement, i: number, n: number) => Promise<void> | void) {
   const anim = ed.doc.animations?.[animName];
-  if (!anim) return {};
+  if (!anim) return 0;
   const dur = Math.max(0, ...durationsOf(anim)), n = Math.max(1, Math.round(dur * o.fps) + 1);
   const times = Array.from({ length: n }, (_, i) => Math.min(dur, i / o.fps));
   const b = animBounds(ed, anim, times);
   const w = Math.max(2, Math.ceil((b[2] - b[0]) * o.scale) + 4), h = Math.max(2, Math.ceil((b[3] - b[1]) * o.scale) + 4);
   const view: FrameView = { x: (b[0] + b[2]) / 2, y: (b[1] + b[3]) / 2, zoom: o.scale, w, h };
-  const out: Record<string, Uint8Array> = {};
-  // Physics needs the frames in order, stepped by one frame each.
   const sk = new Skeleton(ed.doc);
   sk.skin = ed.skin;
   for (let i = 0; i < n; i++) {
@@ -77,10 +76,28 @@ export async function pngSequence(ed: Editor, animName: string, o: { fps: number
     applyAnimation(sk, anim, times[i]);
     sk.physicsDelta = o.physics && i ? 1 / o.fps : 0;
     sk.updateWorld();
-    out[`${animName}_${String(i).padStart(4, '0')}.png`] = await canvasToPng(renderFrame(ed, anim, times[i], view, o.background, sk));
+    await use(renderFrame(ed, anim, times[i], view, o.background, sk), i, n);
   }
+  return n;
+}
+
+/** Every frame of an animation as PNG files (name_0000.png …), sized to fit the whole motion. */
+export async function pngSequence(ed: Editor, animName: string, o: { fps: number; scale: number; background?: string; physics?: boolean }): Promise<Record<string, Uint8Array>> {
+  const out: Record<string, Uint8Array> = {};
+  await eachFrame(ed, animName, o, async (c, i) => { out[`${animName}_${String(i).padStart(4, '0')}.png`] = await canvasToPng(c); });
   return out;
 }
+
+/** An animated GIF of an animation that loops forever. The last frame is left out when it matches the first, so the loop has no stutter. */
+export async function gifAnimation(ed: Editor, animName: string, o: { fps: number; scale: number; background?: string; physics?: boolean }): Promise<Uint8Array | null> {
+  const frames: GifFrame[] = [];
+  let w = 0, h = 0;
+  await eachFrame(ed, animName, o, (c) => { w = c.width; h = c.height; frames.push({ rgba: c.getContext('2d')!.getImageData(0, 0, w, h).data, delayMs: 1000 / o.fps }); });
+  if (!frames.length) return null;
+  if (frames.length > 2 && same(frames[0].rgba, frames[frames.length - 1].rgba)) frames.pop();
+  return encodeGif(frames, { width: w, height: h });
+}
+const same = (a: ArrayLike<number>, b: ArrayLike<number>) => { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 2) return false; return true; };
 
 /** A WebM video of an animation, recorded from a canvas in real time. */
 export async function webmVideo(ed: Editor, animName: string, o: { fps: number; scale: number; background: string; loops: number }): Promise<Uint8Array | null> {
