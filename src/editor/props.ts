@@ -47,7 +47,7 @@ export class PropsPanel {
     if (active && this.body.contains(active) && (active as HTMLElement).tagName === 'INPUT' && (active as HTMLInputElement).type !== 'checkbox') return;
     clear(this.body);
     const s = ed.sel;
-    if (!s) { this.body.append(this.hintBox()); return; }
+    if (!s) { this.body.append(this.hintBox()); if (this.ed.doc.bones.length) this.body.append(this.skinsSection()); return; }
     if (s.kind === 'skeleton') this.skeleton();
     else if (s.kind === 'bone') this.bone(s.name);
     else if (s.kind === 'slot') this.slot(s.name);
@@ -93,6 +93,16 @@ export class PropsPanel {
           const n = await ask('스킨 이름 바꾸기', sk.name); if (!n || n === sk.name || findSkin(doc, n)) return;
           ed.edit('스킨 이름', () => { renameSkin(doc, sk.name, n); }); if (ed.skin === sk.name) ed.skin = n; ed.rebuild(); ed.emit('skin');
         }),
+        button('복제', async () => {
+          const n = await ask('복제한 스킨 이름', uniqueName(sk.name + '-copy', (x) => !!findSkin(doc, x)));
+          if (!n || findSkin(doc, n)) return;
+          ed.edit('스킨 복제', () => {
+            const copy = { ...structuredClone(sk), name: n };
+            doc.skins!.splice(doc.skins!.indexOf(sk) + 1, 0, copy);
+            for (const a of Object.values(doc.animations ?? {})) if (a.attachments?.[sk.name]) a.attachments[n] = structuredClone(a.attachments[sk.name]);
+          });
+          ed.skin = n; ed.rebuild(); ed.emit('skin');
+        }, { title: '이미지와 스킨 뼈·제약까지 그대로 복사해 새 스킨을 만들어요. 그다음 그림만 바꾸면 돼요.' }),
         sk.name === 'default' ? null : button('삭제', () => { ed.edit('스킨 삭제', () => { doc.skins = doc.skins!.filter((x) => x !== sk); for (const a of Object.values(doc.animations ?? {})) delete a.attachments?.[sk.name]; }); if (ed.skin === sk.name) ed.skin = null; ed.rebuild(); ed.emit('skin'); })));
     }
     return this.section('스킨',
@@ -360,6 +370,13 @@ export class PropsPanel {
     this.body.append(this.section(isMesh(a) ? '메시' : isRegion(a) ? '이미지' : a.type,
       textField('이름', key, (v) => { let ok = false; ed.edit('이름', () => { ok = renameAttachment(doc, slot, key, v); }); if (ok) ed.select({ kind: 'attachment', slot, name: v }); }),
       h('div', { class: 'info' }, `슬롯 ${slot} · 스킨 ${skin.name}`),
+      // Spine's skin workflow: the same slot and name in the chosen skin replaces this one while that skin is on.
+      !anim && ed.skin && ed.skin !== skin.name ? h('div', { class: 'row' }, button(`스킨 ${ed.skin}에 복사해 바꿔 끼우기`, () => {
+        const target = findSkin(doc, ed.skin!); if (!target) return;
+        ed.edit('스킨에 복사', () => { ((target.attachments ??= {})[slot] ??= {})[key] = structuredClone(a); });
+        ed.select({ kind: 'attachment', slot, name: key });
+        toast(`스킨 ${ed.skin}에 복사했어요. 이제 그림을 바꾸면 이 스킨일 때만 바뀌어요.`);
+      }, { title: '이 이미지를 같은 슬롯·이름으로 지금 스킨에 복사해요. 스킨을 켜면 원래 것 대신 복사본이 보여요.' })) : null,
       (isRegion(a) || isMesh(a)) && !anim && !(a as any).sequence ? selectField('그림', img, imgOpts, (v) => ed.edit('그림', () => {
         if (v === key) { delete a.path; delete a.name; } else a.path = v;
         const e = ed.images.get(v); if (e && isRegion(a)) { a.width = e.w; a.height = e.h; } else if (e && isMesh(a)) { a.width = e.w; a.height = e.h; }

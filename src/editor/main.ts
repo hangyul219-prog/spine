@@ -107,6 +107,9 @@ function renderToolbar() {
       toolSelect('붓', ed.sculpt, [['', '끔'], ['push', '밀기'], ['inflate', '부풀리기'], ['smooth', '고르게']],
         (v) => { ed.sculpt = v as typeof ed.sculpt; ed.emit('ui'); }, '메시 붓: 켜면 점을 고르지 않고 붓 안의 점을 한꺼번에 다듬어요. 밀기는 끄는 쪽으로, 부풀리기는 바깥으로(Alt는 오므리기), 고르게는 울퉁불퉁한 점을 펴요. 크기·세기는 속성의 붓 크기·세기')) : '',
     h('span', { class: 'grow' }),
+    // Quick skin switch, as in Spine's tree: the viewport, tree and new images follow the chosen skin.
+    (ed.doc.skins?.length ?? 0) > 1 ? toolSelect('스킨', ed.skin ?? 'default', ed.doc.skins!.map((k) => [k.name, k.name] as [string, string]),
+      (v) => { ed.skin = v === 'default' ? null : v; ed.rebuild(); ed.emit('skin'); }, '보이는 스킨을 바꿔요. 고른 스킨에 넣는 이미지는 그 스킨에만 들어가요.') : '',
     button('↶', () => ed.doUndo(), { disabled: !ed.canUndo(), title: '되돌리기 (Ctrl+Z)' }),
     button('↷', () => ed.doRedo(), { disabled: !ed.canRedo(), title: '다시 하기 (Ctrl+Y)' }),
     h('span', { class: 'proj' + (ed.dirty ? ' dirty' : '') }, ed.projectName + (ed.dirty ? ' •' : '')));
