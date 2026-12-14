@@ -332,18 +332,18 @@ export class PropsPanel {
     const c = doc.ik?.find((x) => x.name === name);
     if (!c) return;
     const anim = ed.mode === 'animate';
-    const ik = ed.sk.ik.find((x) => x.data === c);
+    const ik = ed.sk.ik.find((x) => x.data.name === c.name);
     const bones: [string, string][] = doc.bones.map((b) => [b.name, b.name]);
     const keyIk = (fields: Record<string, unknown>) => ed.edit('IK 키', () => {
       const a = ed.current!; a.ik ??= {}; const k = (a.ik[name] ??= []);
-      setKey(k, 'ik', ed.time, { mix: ik?.mix ?? 1, bendPositive: (ik?.bendDir ?? 1) > 0, softness: ik?.softness || undefined, ...fields });
+      setKey(k, 'ik', ed.time, { mix: ik?.mix ?? 1, bendPositive: (ik?.bendDirection ?? 1) > 0, softness: ik?.softness || undefined, ...fields });
     });
     this.body.append(this.section('IK (역운동학)',
       h('div', { class: 'info' }, `움직일 뼈: ${c.bones.join(' → ')}`),
       anim ? null : selectField('목표 뼈', c.target, bones, (v) => ed.edit('IK 목표', () => { c.target = v; })),
       numField(anim ? '섞기 (키)' : '섞기', anim ? ik?.mix ?? 1 : c.mix ?? 1, (v) => anim ? keyIk({ mix: v }) : ed.edit('IK', () => { c.mix = v; }), { step: 0.01, min: 0, max: 1, digits: 2 }),
       numField('부드러움', anim ? ik?.softness ?? 0 : c.softness ?? 0, (v) => anim ? keyIk({ softness: v }) : ed.edit('IK', () => { if (v) c.softness = v; else delete c.softness; }), { min: 0 }),
-      checkField(anim ? '굽힘 방향 + (키)' : '굽힘 방향 +', anim ? (ik?.bendDir ?? 1) > 0 : c.bendPositive !== false, (v) => anim ? keyIk({ bendPositive: v }) : ed.edit('IK', () => { c.bendPositive = v; })),
+      checkField(anim ? '굽힘 방향 + (키)' : '굽힘 방향 +', anim ? (ik?.bendDirection ?? 1) > 0 : c.bendPositive !== false, (v) => anim ? keyIk({ bendPositive: v }) : ed.edit('IK', () => { c.bendPositive = v; })),
       anim ? null : checkField('늘어나기', !!c.stretch, (v) => ed.edit('IK', () => { c.stretch = v || undefined; })),
       anim ? null : checkField('줄어들기', !!c.compress, (v) => ed.edit('IK', () => { c.compress = v || undefined; })),
       h('div', { class: 'info' }, 'P 도구로 목표 뼈를 끌면 팔다리가 따라와요.')));

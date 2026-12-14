@@ -3,7 +3,10 @@ import {
   type AnimationData, type Attachment, type BoneData, type IkData, type Inherit, type Key,
   type MeshAttachment, type PhysicsData, type RegionAttachment, type SlotData, type SpineDoc,
 } from '../model/doc';
-import { bezierAt, sample } from './curve';
+import { runtimeBezier, sample } from './curve';
+import { MathUtils, Inherit as INH, Physics, ikData, transformData, pathData, physicsData, pathAttachment, type RtPath } from './rt';
+import { IkConstraint, TransformConstraint, PathConstraint, PhysicsConstraint } from './rt-constraints';
+export { IkConstraint, TransformConstraint, PathConstraint, PhysicsConstraint, Physics };
 
 const RAD = Math.PI / 180;
 const cosd = (d: number) => Math.cos(d * RAD);
@@ -18,7 +21,9 @@ export class Bone {
   a = 1; b = 0; c = 0; d = 1; worldX = 0; worldY = 0;
   inherit: Inherit = 'normal';
   children: Bone[] = [];
-  constructor(public data: BoneData, public parent: Bone | null, public index: number) {}
+  /** Update-order bookkeeping, as in the runtime. */
+  sorted = false; active = true;
+  constructor(public data: BoneData, public parent: Bone | null, public index: number, public skeleton: Skeleton) {}
 
   setToSetup() {
     const d = this.data;
@@ -33,63 +38,209 @@ export class Bone {
     this.ascaleX = this.scaleX; this.ascaleY = this.scaleY; this.ashearX = this.shearX; this.ashearY = this.shearY;
   }
 
-  /** World transform from the applied pose; follows Spine's inherit modes. */
-  updateWorld(rootX = 0, rootY = 0) {
-    const { ax: x, ay: y, arotation: r, ascaleX: sx, ascaleY: sy, ashearX: hx, ashearY: hy } = this;
-    const p = this.parent;
-    const la = cosd(r + hx) * sx, lb = cosd(r + 90 + hy) * sy, lc = sind(r + hx) * sx, ld = sind(r + 90 + hy) * sy;
-    if (!p) {
-      this.a = la; this.b = lb; this.c = lc; this.d = ld;
-      this.worldX = x + rootX; this.worldY = y + rootY;
-      return;
-    }
-    let pa = p.a, pb = p.b, pc = p.c, pd = p.d;
-    this.worldX = pa * x + pb * y + p.worldX;
-    this.worldY = pc * x + pd * y + p.worldY;
-    switch (this.inherit) {
-      case 'normal':
-        this.a = pa * la + pb * lc; this.b = pa * lb + pb * ld;
-        this.c = pc * la + pd * lc; this.d = pc * lb + pd * ld;
-        return;
-      case 'onlyTranslation':
-        this.a = la; this.b = lb; this.c = lc; this.d = ld;
-        return;
-      case 'noRotationOrReflection': {
-        let s = pa * pa + pc * pc, prx: number;
-        if (s > 1e-4) {
-          s = Math.abs(pa * pd - pb * pc) / s;
-          pb = pc * s; pd = pa * s;
-          prx = Math.atan2(pc, pa) / RAD;
-        } else {
-          pa = 0; pc = 0;
-          prx = 90 - Math.atan2(pd, pb) / RAD;
-        }
-        const rx = r + hx - prx, ry = r + hy - prx + 90;
-        const a = cosd(rx) * sx, b = cosd(ry) * sy, c = sind(rx) * sx, d = sind(ry) * sy;
-        this.a = pa * a - pb * c; this.b = pa * b - pb * d;
-        this.c = pc * a + pd * c; this.d = pc * b + pd * d;
-        return;
-      }
-      case 'noScale':
-      case 'noScaleOrReflection': {
-        const cos = cosd(r), sin = sind(r);
-        let za = pa * cos + pb * sin, zc = pc * cos + pd * sin;
-        let s = Math.hypot(za, zc);
-        if (s > 1e-5) s = 1 / s;
-        za *= s; zc *= s;
-        s = Math.hypot(za, zc);
-        if (this.inherit === 'noScale' && pa * pd - pb * pc < 0) s = -s;
-        const rr = Math.PI / 2 + Math.atan2(zc, za);
-        const zb = Math.cos(rr) * s, zd = Math.sin(rr) * s;
-        const a = cosd(hx) * sx, b = cosd(90 + hy) * sy, c = sind(hx) * sx, d = sind(90 + hy) * sy;
-        this.a = za * a + zb * c; this.b = za * b + zb * d;
-        this.c = zc * a + zd * c; this.d = zc * b + zd * d;
-        return;
-      }
-    }
+  isActive() { return this.active; }
+  /** Runtime update step: world transform from the applied pose. */
+  update(_physics?: Physics) { this.updateWorldTransformWith(this.ax, this.ay, this.arotation, this.ascaleX, this.ascaleY, this.ashearX, this.ashearY); }
+  /** World transform from the applied pose (kept for callers that place the skeleton at a root offset). */
+  updateWorld(rootX = this.skeleton.x, rootY = this.skeleton.y) {
+    const sx = this.skeleton.x, sy = this.skeleton.y;
+    this.skeleton.x = rootX; this.skeleton.y = rootY;
+    this.update();
+    this.skeleton.x = sx; this.skeleton.y = sy;
   }
 
-  updateSubtree(rootX: number, rootY: number) {
+  /** Ported from the runtime's Bone.updateWorldTransformWith. */
+  updateWorldTransformWith (x: number, y: number, rotation: number, scaleX: number, scaleY: number, shearX: number, shearY: number) {
+    this.ax = x;
+    this.ay = y;
+    this.arotation = rotation;
+    this.ascaleX = scaleX;
+    this.ascaleY = scaleY;
+    this.ashearX = shearX;
+    this.ashearY = shearY;
+
+    let parent = this.parent;
+    if (!parent) { // Root bone.
+      const skeleton = this.skeleton;
+      const sx = skeleton.scaleX, sy = skeleton.scaleY;
+      const rx = (rotation + shearX) * MathUtils.degRad;
+      const ry = (rotation + 90 + shearY) * MathUtils.degRad;
+      this.a = Math.cos(rx) * scaleX * sx;
+      this.b = Math.cos(ry) * scaleY * sx;
+      this.c = Math.sin(rx) * scaleX * sy;
+      this.d = Math.sin(ry) * scaleY * sy;
+      this.worldX = x * sx + skeleton.x;
+      this.worldY = y * sy + skeleton.y;
+      return;
+    }
+
+    let pa = parent.a, pb = parent.b, pc = parent.c, pd = parent.d;
+    this.worldX = pa * x + pb * y + parent.worldX;
+    this.worldY = pc * x + pd * y + parent.worldY;
+
+    switch (this.inherit) {
+      case INH.Normal: {
+        const rx = (rotation + shearX) * MathUtils.degRad;
+        const ry = (rotation + 90 + shearY) * MathUtils.degRad;
+        const la = Math.cos(rx) * scaleX;
+        const lb = Math.cos(ry) * scaleY;
+        const lc = Math.sin(rx) * scaleX;
+        const ld = Math.sin(ry) * scaleY;
+        this.a = pa * la + pb * lc;
+        this.b = pa * lb + pb * ld;
+        this.c = pc * la + pd * lc;
+        this.d = pc * lb + pd * ld;
+        return;
+      }
+      case INH.OnlyTranslation: {
+        const rx = (rotation + shearX) * MathUtils.degRad;
+        const ry = (rotation + 90 + shearY) * MathUtils.degRad;
+        this.a = Math.cos(rx) * scaleX;
+        this.b = Math.cos(ry) * scaleY;
+        this.c = Math.sin(rx) * scaleX;
+        this.d = Math.sin(ry) * scaleY;
+        break;
+      }
+      case INH.NoRotationOrReflection: {
+        let sx = 1 / this.skeleton.scaleX, sy = 1 / this.skeleton.scaleY;
+        pa *= sx;
+        pc *= sy;
+        let s = pa * pa + pc * pc;
+        let prx = 0;
+        if (s > 0.0001) {
+          s = Math.abs(pa * pd * sy - pb * sx * pc) / s;
+          pb = pc * s;
+          pd = pa * s;
+          prx = Math.atan2(pc, pa) * MathUtils.radDeg;
+        } else {
+          pa = 0;
+          pc = 0;
+          prx = 90 - Math.atan2(pd, pb) * MathUtils.radDeg;
+        }
+        const rx = (rotation + shearX - prx) * MathUtils.degRad;
+        const ry = (rotation + shearY - prx + 90) * MathUtils.degRad;
+        const la = Math.cos(rx) * scaleX;
+        const lb = Math.cos(ry) * scaleY;
+        const lc = Math.sin(rx) * scaleX;
+        const ld = Math.sin(ry) * scaleY;
+        this.a = pa * la - pb * lc;
+        this.b = pa * lb - pb * ld;
+        this.c = pc * la + pd * lc;
+        this.d = pc * lb + pd * ld;
+        break;
+      }
+      case INH.NoScale:
+      case INH.NoScaleOrReflection: {
+        rotation *= MathUtils.degRad;
+        const cos = Math.cos(rotation), sin = Math.sin(rotation);
+        let za = (pa * cos + pb * sin) / this.skeleton.scaleX;
+        let zc = (pc * cos + pd * sin) / this.skeleton.scaleY;
+        let s = Math.sqrt(za * za + zc * zc);
+        if (s > 0.00001) s = 1 / s;
+        za *= s;
+        zc *= s;
+        s = Math.sqrt(za * za + zc * zc);
+        if (this.inherit == INH.NoScale
+          && (pa * pd - pb * pc < 0) != (this.skeleton.scaleX < 0 != this.skeleton.scaleY < 0)) s = -s;
+        rotation = Math.PI / 2 + Math.atan2(zc, za);
+        const zb = Math.cos(rotation) * s;
+        const zd = Math.sin(rotation) * s;
+        shearX *= MathUtils.degRad;
+        shearY = (90 + shearY) * MathUtils.degRad;
+        const la = Math.cos(shearX) * scaleX;
+        const lb = Math.cos(shearY) * scaleY;
+        const lc = Math.sin(shearX) * scaleX;
+        const ld = Math.sin(shearY) * scaleY;
+        this.a = za * la + zb * lc;
+        this.b = za * lb + zb * ld;
+        this.c = zc * la + zd * lc;
+        this.d = zc * lb + zd * ld;
+        break;
+      }
+    }
+    this.a *= this.skeleton.scaleX;
+    this.b *= this.skeleton.scaleX;
+    this.c *= this.skeleton.scaleY;
+    this.d *= this.skeleton.scaleY;
+  }
+  /** Ported from the runtime's Bone.updateAppliedTransform. */
+  updateAppliedTransform () {
+    let parent = this.parent;
+    if (!parent) {
+      this.ax = this.worldX - this.skeleton.x;
+      this.ay = this.worldY - this.skeleton.y;
+      this.arotation = Math.atan2(this.c, this.a) * MathUtils.radDeg;
+      this.ascaleX = Math.sqrt(this.a * this.a + this.c * this.c);
+      this.ascaleY = Math.sqrt(this.b * this.b + this.d * this.d);
+      this.ashearX = 0;
+      this.ashearY = Math.atan2(this.a * this.b + this.c * this.d, this.a * this.d - this.b * this.c) * MathUtils.radDeg;
+      return;
+    }
+    let pa = parent.a, pb = parent.b, pc = parent.c, pd = parent.d;
+    let pid = 1 / (pa * pd - pb * pc);
+    let ia = pd * pid, ib = pb * pid, ic = pc * pid, id = pa * pid;
+    let dx = this.worldX - parent.worldX, dy = this.worldY - parent.worldY;
+    this.ax = (dx * ia - dy * ib);
+    this.ay = (dy * id - dx * ic);
+
+    let ra, rb, rc, rd;
+    if (this.inherit == INH.OnlyTranslation) {
+      ra = this.a;
+      rb = this.b;
+      rc = this.c;
+      rd = this.d;
+    } else {
+      switch (this.inherit) {
+        case INH.NoRotationOrReflection: {
+          let s = Math.abs(pa * pd - pb * pc) / (pa * pa + pc * pc);
+          pb = -pc * this.skeleton.scaleX * s / this.skeleton.scaleY;
+          pd = pa * this.skeleton.scaleY * s / this.skeleton.scaleX;
+          pid = 1 / (pa * pd - pb * pc);
+          ia = pd * pid;
+          ib = pb * pid;
+          break;
+        }
+        case INH.NoScale:
+        case INH.NoScaleOrReflection:
+          let cos = MathUtils.cosDeg(this.rotation), sin = MathUtils.sinDeg(this.rotation);
+          pa = (pa * cos + pb * sin) / this.skeleton.scaleX;
+          pc = (pc * cos + pd * sin) / this.skeleton.scaleY;
+          let s = Math.sqrt(pa * pa + pc * pc);
+          if (s > 0.00001) s = 1 / s;
+          pa *= s;
+          pc *= s;
+          s = Math.sqrt(pa * pa + pc * pc);
+          if (this.inherit == INH.NoScale && pid < 0 != (this.skeleton.scaleX < 0 != this.skeleton.scaleY < 0)) s = -s;
+          let r = MathUtils.PI / 2 + Math.atan2(pc, pa);
+          pb = Math.cos(r) * s;
+          pd = Math.sin(r) * s;
+          pid = 1 / (pa * pd - pb * pc);
+          ia = pd * pid;
+          ib = pb * pid;
+          ic = pc * pid;
+          id = pa * pid;
+      }
+      ra = ia * this.a - ib * this.c;
+      rb = ia * this.b - ib * this.d;
+      rc = id * this.c - ic * this.a;
+      rd = id * this.d - ic * this.b;
+    }
+
+    this.ashearX = 0;
+    this.ascaleX = Math.sqrt(ra * ra + rc * rc);
+    if (this.ascaleX > 0.0001) {
+      let det = ra * rd - rb * rc;
+      this.ascaleY = det / this.ascaleX;
+      this.ashearY = -Math.atan2(ra * rb + rc * rd, det) * MathUtils.radDeg;
+      this.arotation = Math.atan2(rc, ra) * MathUtils.radDeg;
+    } else {
+      this.ascaleX = 0;
+      this.ascaleY = Math.sqrt(rb * rb + rd * rd);
+      this.ashearY = 0;
+      this.arotation = 90 - Math.atan2(rd, rb) * MathUtils.radDeg;
+    }
+  }
+  updateSubtree(rootX?: number, rootY?: number) {
     this.updateWorld(rootX, rootY);
     for (const c of this.children) c.updateSubtree(rootX, rootY);
   }
@@ -103,6 +254,13 @@ export class Bone {
   localToWorld(lx: number, ly: number): [number, number] {
     return [this.a * lx + this.b * ly + this.worldX, this.c * lx + this.d * ly + this.worldY];
   }
+  localToWorldV(v: { x: number; y: number }) {
+    const x = v.x, y = v.y;
+    v.x = this.a * x + this.b * y + this.worldX; v.y = this.c * x + this.d * y + this.worldY;
+    return v;
+  }
+  getWorldScaleX() { return Math.sqrt(this.a * this.a + this.c * this.c); }
+  getWorldScaleY() { return Math.sqrt(this.b * this.b + this.d * this.d); }
   /** World rotation of the bone's x axis, degrees. */
   get worldRotationX() { return Math.atan2(this.c, this.a) / RAD; }
   get worldScaleX() { return Math.hypot(this.a, this.c); }
@@ -116,7 +274,12 @@ export class Slot {
   attachmentName: string | null = null;
   /** Deform deltas for the current mesh attachment, or null. */
   deform: number[] | null = null;
-  constructor(public data: SlotData, public bone: Bone, public index: number) {}
+  constructor(public data: SlotData, public bone: Bone, public index: number, public skeleton: Skeleton) {}
+  /** The current attachment; a path comes wrapped for the path solver. */
+  getAttachment(): any {
+    const a = this.skeleton.attachment(this);
+    return a && (a as any).type === 'path' ? this.skeleton.pathOf(a) : a;
+  }
   setToSetup() {
     parseColor(this.data.color, this.color);
     this.attachmentName = this.data.attachment ?? null;
@@ -124,152 +287,90 @@ export class Slot {
   }
 }
 
-export class IkConstraint {
-  mix = 1; softness = 0; bendDir = 1; compress = false; stretch = false;
-  constructor(public data: IkData, public bones: Bone[], public target: Bone) {}
-  setToSetup() {
-    const d = this.data;
-    this.mix = d.mix ?? 1; this.softness = d.softness ?? 0; this.bendDir = d.bendPositive === false ? -1 : 1;
-    this.compress = !!d.compress; this.stretch = !!d.stretch;
-  }
-}
-
-/** A light spring per physics constraint: a preview that follows the bone's world motion. */
-export class PhysicsConstraint {
-  ox = 0; oy = 0; vx = 0; vy = 0; lastX = NaN; lastY = NaN;
-  mix = 1; inertia = 1; strength = 100; damping = 1; mass = 1; wind = 0; gravity = 0;
-  constructor(public data: PhysicsData, public bone: Bone) {}
-  setToSetup() {
-    const d = this.data;
-    this.mix = d.mix ?? 1; this.inertia = d.inertia ?? 1; this.strength = d.strength ?? 100; this.damping = d.damping ?? 1;
-    this.mass = d.mass ?? 1; this.wind = d.wind ?? 0; this.gravity = d.gravity ?? 0;
-  }
-  reset() { this.ox = this.oy = this.vx = this.vy = 0; this.lastX = this.lastY = NaN; }
-}
+type Updatable = { update(physics: Physics): void };
 
 export class Skeleton {
   bones: Bone[] = [];
   slots: Slot[] = [];
   drawOrder: Slot[] = [];
   ik: IkConstraint[] = [];
+  transform: TransformConstraint[] = [];
+  path: PathConstraint[] = [];
   physics: PhysicsConstraint[] = [];
   boneByName = new Map<string, Bone>();
   slotByName = new Map<string, Slot>();
   skin: string | null = null;
-  x = 0; y = 0;
-  /** Seconds to advance physics on the next updateWorld; 0 holds the springs still. */
+  x = 0; y = 0; scaleX = 1; scaleY = 1;
+  /** Seconds physics has run; advanced by physicsDelta on each updateWorld. */
+  time = 0;
+  /** Seconds to advance physics on the next updateWorld; 0 poses the springs where they are. */
   physicsDelta = 0;
+  data: { referenceScale: number };
+  private cache: Updatable[] = [];
+  private cacheSkin: string | null | undefined = undefined;
+  private resetNext = false;
+  private paths = new WeakMap<object, RtPath>();
 
   constructor(public doc: SpineDoc) {
+    this.data = { referenceScale: Number(doc.skeleton?.referenceScale ?? 100) };
     for (const bd of doc.bones) {
       const parent = bd.parent ? this.boneByName.get(bd.parent) ?? null : null;
-      const b = new Bone(bd, parent, this.bones.length);
+      const b = new Bone(bd, parent, this.bones.length, this);
       parent?.children.push(b);
       this.bones.push(b);
       this.boneByName.set(bd.name, b);
     }
     for (const sd of doc.slots ?? []) {
       const bone = this.boneByName.get(sd.bone) ?? this.bones[0];
-      const s = new Slot(sd, bone, this.slots.length);
+      const s = new Slot(sd, bone, this.slots.length, this);
       this.slots.push(s);
       this.slotByName.set(sd.name, s);
     }
-    for (const d of doc.ik ?? []) {
-      const bones = d.bones.map((n) => this.boneByName.get(n)).filter((b): b is Bone => !!b);
-      const target = this.boneByName.get(d.target);
-      if (bones.length && target) this.ik.push(new IkConstraint(d, bones, target));
-    }
+    // A half-made constraint (missing bone or target) is skipped rather than breaking the whole pose.
+    const add = <T>(list: T[], make: () => T) => { try { list.push(make()); } catch { /* incomplete */ } };
+    for (const d of doc.ik ?? []) if (d.bones?.length) add(this.ik, () => new IkConstraint(ikData(d), this));
+    for (const d of doc.transform ?? []) add(this.transform, () => new TransformConstraint(transformData(d), this));
+    for (const d of doc.path ?? []) add(this.path, () => new PathConstraint(pathData(d), this));
     for (const d of doc.physics ?? []) {
       const b = this.boneByName.get(d.bone);
-      if (b) this.physics.push(new PhysicsConstraint(d, b));
+      if (b) add(this.physics, () => new PhysicsConstraint(physicsData(d, b.index), this as any));
     }
     this.setToSetup();
+  }
+
+  findBone(name: string) { const b = this.boneByName.get(name); return b ?? (null as unknown as Bone); }
+  findSlot(name: string) { const s = this.slotByName.get(name); return s ?? (null as unknown as Slot); }
+  pathOf(a: object): RtPath {
+    let p = this.paths.get(a);
+    if (!p) { p = pathAttachment(a); this.paths.set(a, p); }
+    return p;
   }
 
   setToSetup() {
     for (const b of this.bones) b.setToSetup();
     for (const s of this.slots) s.setToSetup();
-    for (const c of this.ik) c.setToSetup();
-    for (const c of this.physics) c.setToSetup();
+    for (const c of this.ik) c.setToSetupPose();
+    for (const c of this.transform) c.setToSetupPose();
+    for (const c of this.path) c.setToSetupPose();
+    for (const c of this.physics) c.setToSetupPose();
     this.drawOrder = this.slots.slice();
   }
 
-  /** Builds world transforms, then applies constraints in their order. */
+  /** Builds world transforms and applies every constraint in the runtime's update order. */
   updateWorld() {
+    if (this.cacheSkin !== this.skin) this.updateCache();
     for (const b of this.bones) b.resetApplied();
-    for (const b of this.bones) b.updateWorld(this.x, this.y);
-    const cons: { order: number; run: () => void }[] = [];
-    for (const c of this.ik) cons.push({ order: c.data.order ?? 0, run: () => this.solveIk(c) });
-    for (const c of this.physics) cons.push({ order: c.data.order ?? 0, run: () => this.stepPhysics(c) });
-    cons.sort((p, q) => p.order - q.order);
-    for (const c of cons) c.run();
+    let mode = Physics.pose;
+    if (this.resetNext) mode = Physics.reset;
+    else if (this.physicsDelta > 0) mode = Physics.update;
+    this.time += Math.max(0, this.physicsDelta);
+    for (const u of this.cache) u.update(mode);
     this.physicsDelta = 0;
+    this.resetNext = false;
   }
 
-  private solveIk(c: IkConstraint) {
-    if (c.mix === 0) return;
-    const tx = c.target.worldX, ty = c.target.worldY;
-    if (c.bones.length === 1) {
-      aimBone(c.bones[0], tx, ty, c.mix, c.compress, c.stretch, !!c.data.uniform);
-      c.bones[0].updateSubtree(this.x, this.y);
-      return;
-    }
-    const [p, ch] = c.bones;
-    if (Math.hypot(ch.worldX - p.worldX, ch.worldY - p.worldY) < 1e-4 || (ch.data.length ?? 0) * ch.worldScaleX < 1e-4) {
-      aimBone(p, tx, ty, c.mix, false, false, false);
-      p.updateSubtree(this.x, this.y);
-      return;
-    }
-    const dx = tx - p.worldX, dy = ty - p.worldY, d = Math.hypot(dx, dy);
-    let L1 = Math.hypot(ch.worldX - p.worldX, ch.worldY - p.worldY), L2 = (ch.data.length ?? 0) * ch.worldScaleX;
-    if (c.stretch && d > L1 + L2) {
-      const s = (d / (L1 + L2) - 1) * c.mix + 1;
-      p.ascaleX *= s; p.updateSubtree(this.x, this.y);
-      L1 = Math.hypot(ch.worldX - p.worldX, ch.worldY - p.worldY); L2 = (ch.data.length ?? 0) * ch.worldScaleX;
-    }
-    const dc = Math.min(Math.max(d, Math.abs(L1 - L2) + 1e-4), L1 + L2 - 1e-4);
-    const cos = Math.max(-1, Math.min(1, (L1 * L1 + dc * dc - L2 * L2) / (2 * L1 * dc)));
-    const reflect = p.det < 0 ? -1 : 1;
-    const desired = Math.atan2(dy, dx) / RAD - c.bendDir * reflect * Math.acos(cos) / RAD;
-    const current = Math.atan2(ch.worldY - p.worldY, ch.worldX - p.worldX) / RAD;
-    const pSign = p.parent && p.parent.det < 0 ? -1 : 1;
-    p.arotation += wrap180(desired - current) * c.mix * pSign;
-    p.updateSubtree(this.x, this.y);
-    aimBone(ch, tx, ty, c.mix, false, false, false);
-    ch.updateSubtree(this.x, this.y);
-  }
-
-  private stepPhysics(c: PhysicsConstraint) {
-    const b = c.bone, d = c.data, dt = this.physicsDelta;
-    if (Number.isNaN(c.lastX)) { c.lastX = b.worldX; c.lastY = b.worldY; }
-    if (dt > 0) {
-      const steps = Math.min(8, Math.max(1, Math.ceil(dt * (d.fps ?? 60))));
-      const h = dt / steps;
-      c.ox -= (b.worldX - c.lastX) * c.inertia; c.oy -= (b.worldY - c.lastY) * c.inertia;
-      const k = c.strength, damp = Math.max(0, 1 - c.damping * 6 * h), inv = 1 / (c.mass || 1);
-      for (let i = 0; i < steps; i++) {
-        c.vx += (-k * c.ox + c.wind * 100) * inv * h;
-        c.vy += (-k * c.oy - c.gravity * 100) * inv * h;
-        c.vx *= damp; c.vy *= damp;
-        c.ox += c.vx * h; c.oy += c.vy * h;
-      }
-      const lim = d.limit ?? 5000;
-      c.ox = Math.max(-lim, Math.min(lim, c.ox)); c.oy = Math.max(-lim, Math.min(lim, c.oy));
-    }
-    c.lastX = b.worldX; c.lastY = b.worldY;
-    const mx = (d.x ?? 0) * c.mix, my = (d.y ?? 0) * c.mix, mr = (d.rotate ?? 0) * c.mix;
-    if (mx || my) {
-      const p = b.parent, wx = b.worldX + c.ox * mx, wy = b.worldY + c.oy * my;
-      const [lx, ly] = p ? p.worldToLocal(wx, wy) : [wx - this.x, wy - this.y];
-      b.ax = lx; b.ay = ly;
-    }
-    if (mr) {
-      const [tx, ty] = b.tip();
-      const ang = Math.atan2(ty - b.worldY + c.oy, tx - b.worldX + c.ox) - Math.atan2(ty - b.worldY, tx - b.worldX);
-      b.arotation += wrap180(ang / RAD) * mr;
-    }
-    if (mx || my || mr) b.updateSubtree(this.x, this.y);
-  }
+  /** Starts physics over on the next update, from wherever the bones are then. */
+  resetPhysics() { this.resetNext = true; }
 
   attachment(slot: Slot): Attachment | undefined {
     if (!slot.attachmentName) return undefined;
@@ -277,25 +378,105 @@ export class Skeleton {
     return resolveLinked(this.doc, this.skin, slot.data.name, slot.attachmentName, a);
   }
 
-  resetPhysics() { for (const c of this.physics) c.reset(); }
-}
+  // ---- Update order, ported from the runtime's Skeleton.updateCache. ----
+  updateCache() {
+    this.cacheSkin = this.skin;
+    const cache = this.cache;
+    cache.length = 0;
+    const skin = this.skin ? this.doc.skins?.find((s) => s.name === this.skin) : undefined;
+    const skinCons = new Set<string>([...((skin as any)?.ik ?? []), ...((skin as any)?.transform ?? []), ...((skin as any)?.path ?? []), ...((skin as any)?.physics ?? [])]);
+    for (const bone of this.bones) { bone.sorted = !!bone.data.skin; bone.active = !bone.sorted; }
+    for (const name of ((skin as any)?.bones ?? []) as string[]) {
+      let bone: Bone | null = this.boneByName.get(name) ?? null;
+      while (bone) { bone.sorted = false; bone.active = true; bone = bone.parent; }
+    }
+    const ok = (c: { data: { skinRequired: boolean; name: string } }) => !c.data.skinRequired || skinCons.has(c.data.name);
+    // By order, as the runtime does. Documents where orders repeat or skip (older versions had none) still run
+    // every constraint: ties keep the list order IK, transform, path, physics.
+    const all = [...this.ik, ...this.transform, ...this.path, ...this.physics] as any[];
+    const sorted = all.map((c, i) => ({ c, i })).sort((p, q) => (p.c.data.order - q.c.data.order) || (p.i - q.i)).map((x) => x.c);
+    for (const c of sorted) {
+      if (c instanceof IkConstraint) this.sortIk(c, ok(c));
+      else if (c instanceof TransformConstraint) this.sortTransform(c, ok(c));
+      else if (c instanceof PathConstraint) this.sortPath(c, ok(c));
+      else this.sortPhysics(c, ok(c));
+    }
+    for (const b of this.bones) this.sortBone(b);
+  }
 
-/** Rotates (and optionally stretches) one bone so its x axis points at a world point. */
-function aimBone(bone: Bone, tx: number, ty: number, mix: number, compress: boolean, stretch: boolean, uniform: boolean) {
-  const p = bone.parent;
-  let lx: number, ly: number;
-  if (p) [lx, ly] = p.worldToLocal(tx, ty);
-  else { lx = tx - (bone.worldX - bone.ax); ly = ty - (bone.worldY - bone.ay); }
-  lx -= bone.ax; ly -= bone.ay;
-  let rot = Math.atan2(ly, lx) / RAD - bone.ashearX - bone.arotation;
-  if (bone.ascaleX < 0) rot += 180;
-  bone.arotation += wrap180(rot) * mix;
-  if (compress || stretch) {
-    const b = (bone.data.length ?? 0) * bone.ascaleX, dd = Math.hypot(lx, ly);
-    if (b > 1e-4 && ((compress && dd < b) || (stretch && dd > b))) {
-      const s = (dd / b - 1) * mix + 1;
-      bone.ascaleX *= s;
-      if (uniform) bone.ascaleY *= s;
+  private sortIk(c: IkConstraint, skinOk: boolean) {
+    c.active = c.target.isActive() && skinOk;
+    if (!c.active) return;
+    this.sortBone(c.target);
+    const cons = c.bones, parent = cons[0];
+    this.sortBone(parent);
+    if (cons.length === 1) { this.cache.push(c); this.sortReset(parent.children); }
+    else {
+      const child = cons[cons.length - 1];
+      this.sortBone(child);
+      this.cache.push(c);
+      this.sortReset(parent.children);
+      child.sorted = true;
+    }
+  }
+
+  private sortPath(c: PathConstraint, skinOk: boolean) {
+    c.active = c.target.bone.isActive() && skinOk;
+    if (!c.active) return;
+    const slot = c.target, slotBone = slot.bone;
+    // Bones of every path attachment the slot could show, in any skin.
+    for (const s of this.doc.skins ?? []) for (const a of Object.values(s.attachments?.[slot.data.name] ?? {})) this.sortPathAttachment(a, slotBone);
+    const cons = c.bones;
+    for (const b of cons) this.sortBone(b);
+    this.cache.push(c);
+    for (const b of cons) this.sortReset(b.children);
+    for (const b of cons) b.sorted = true;
+  }
+  private sortPathAttachment(a: any, slotBone: Bone) {
+    if (a?.type !== 'path') return;
+    const p = this.pathOf(a);
+    if (!p.bones) { this.sortBone(slotBone); return; }
+    for (let i = 0, n = p.bones.length; i < n;) {
+      let nn = p.bones[i++];
+      nn += i;
+      while (i < nn) this.sortBone(this.bones[p.bones[i++]]);
+    }
+  }
+
+  private sortTransform(c: TransformConstraint, skinOk: boolean) {
+    c.active = c.target.isActive() && skinOk;
+    if (!c.active) return;
+    this.sortBone(c.target);
+    const cons = c.bones;
+    if (c.data.local) for (const child of cons) { if (child.parent) this.sortBone(child.parent); this.sortBone(child); }
+    else for (const b of cons) this.sortBone(b);
+    this.cache.push(c);
+    for (const b of cons) this.sortReset(b.children);
+    for (const b of cons) b.sorted = true;
+  }
+
+  private sortPhysics(c: PhysicsConstraint, skinOk: boolean) {
+    const bone = c.bone;
+    c.active = bone.active && skinOk;
+    if (!c.active) return;
+    this.sortBone(bone);
+    this.cache.push(c as unknown as Updatable);
+    this.sortReset(bone.children);
+    bone.sorted = true;
+  }
+
+  private sortBone(bone: Bone | null | undefined) {
+    if (!bone || bone.sorted) return;
+    if (bone.parent) this.sortBone(bone.parent);
+    bone.sorted = true;
+    this.cache.push(bone);
+  }
+
+  private sortReset(bones: Bone[]) {
+    for (const bone of bones) {
+      if (!bone.active) continue;
+      if (bone.sorted) this.sortReset(bone.children);
+      bone.sorted = false;
     }
   }
 }
@@ -347,6 +528,13 @@ export function meshWorld(sk: Skeleton, slot: Slot, m: MeshAttachment, deform: n
   return out;
 }
 
+function pathDeformLength(p: RtPath): number {
+  if (!p.bones) return p.worldVerticesLength;
+  let n = 0;
+  for (let i = 0; i < p.bones.length; i += p.bones[i] + 1) n += p.bones[i] * 2;
+  return n;
+}
+
 /** Number of deform values a mesh takes: 2 per vertex, or 2 per bone influence when weighted. */
 export function deformLength(m: MeshAttachment): number {
   if (!isWeighted(m)) return m.vertices.length;
@@ -376,11 +564,12 @@ export function animationDuration(anim: AnimationData | undefined): number {
 /** Index of the last key at or before t, or -1. */
 export function keyBefore(keys: { time?: number }[], t: number): number {
   let i = -1;
-  for (let j = 0; j < keys.length; j++) if ((keys[j].time ?? 0) <= t + 1e-9) i = j;
+  for (let j = 0; j < keys.length; j++) if (Math.fround(keys[j].time ?? 0) <= t) i = j;
   return i;
 }
 
-/** Poses the skeleton from setup + animation at time t (full replace, alpha 1). */
+/** Poses the skeleton from setup + animation at time t (full replace, alpha 1), as the runtime does with
+ *  MixBlend.setup: before a timeline's first key, its property stays at the setup pose. */
 export function applyAnimation(sk: Skeleton, anim: AnimationData | undefined, t: number) {
   sk.setToSetup();
   if (!anim) return;
@@ -388,21 +577,21 @@ export function applyAnimation(sk: Skeleton, anim: AnimationData | undefined, t:
     const b = sk.boneByName.get(name);
     if (!b) continue;
     const { rotate, translate, scale, shear } = tls;
-    if (rotate?.length) b.rotation += sample(rotate, t, 0, (k) => num(k, 'value', 0));
+    if (rotate?.length) b.rotation += sample(rotate, t, 0, (k) => num(k, 'value', 0), 0);
     if (translate?.length) {
-      b.x += sample(translate, t, 0, (k) => num(k, 'x', 0));
-      b.y += sample(translate, t, 1, (k) => num(k, 'y', 0));
+      b.x += sample(translate, t, 0, (k) => num(k, 'x', 0), 0);
+      b.y += sample(translate, t, 1, (k) => num(k, 'y', 0), 0);
     }
-    const one = (keys: Key[] | undefined, d: number) => (keys?.length ? sample(keys, t, 0, (k) => num(k, 'value', d)) : d);
+    const one = (keys: Key[] | undefined, d: number) => (keys?.length ? sample(keys, t, 0, (k) => num(k, 'value', d), d) : d);
     b.x += one(tls.translatex, 0); b.y += one(tls.translatey, 0);
     if (scale?.length) {
-      b.scaleX *= sample(scale, t, 0, (k) => num(k, 'x', 1));
-      b.scaleY *= sample(scale, t, 1, (k) => num(k, 'y', 1));
+      b.scaleX *= sample(scale, t, 0, (k) => num(k, 'x', 1), 1);
+      b.scaleY *= sample(scale, t, 1, (k) => num(k, 'y', 1), 1);
     }
     b.scaleX *= one(tls.scalex, 1); b.scaleY *= one(tls.scaley, 1);
     if (shear?.length) {
-      b.shearX += sample(shear, t, 0, (k) => num(k, 'x', 0));
-      b.shearY += sample(shear, t, 1, (k) => num(k, 'y', 0));
+      b.shearX += sample(shear, t, 0, (k) => num(k, 'x', 0), 0);
+      b.shearY += sample(shear, t, 1, (k) => num(k, 'y', 0), 0);
     }
     b.shearX += one(tls.shearx, 0); b.shearY += one(tls.sheary, 0);
     const inh = tls.inherit;
@@ -416,30 +605,56 @@ export function applyAnimation(sk: Skeleton, anim: AnimationData | undefined, t:
       const i = keyBefore(att, t);
       if (i >= 0) s.attachmentName = (att[i].name as string | null) ?? null;
     }
-    const rgba = tls.rgba ?? tls.rgb;
+    const rgba = tls.rgba ?? tls.rgb ?? tls.rgba2 ?? tls.rgb2;
     if (rgba?.length) {
-      const cols = rgba.map((k) => parseColor(k.color as string));
-      const n = tls.rgba ? 4 : 3;
-      for (let ch = 0; ch < n; ch++) s.color[ch] = sample(rgba, t, ch, (k) => cols[rgba.indexOf(k)][ch]);
+      const cols = rgba.map((k) => parseColor((k.light ?? k.color) as string));
+      const n = tls.rgba || tls.rgba2 ? 4 : 3, setup = [...s.color];
+      for (let ch = 0; ch < n; ch++) s.color[ch] = sample(rgba, t, ch, (k) => cols[rgba.indexOf(k)][ch], setup[ch]);
     }
     const alpha = tls.alpha;
-    if (alpha?.length) s.color[3] = sample(alpha, t, 0, (k) => num(k, 'value', 1));
+    if (alpha?.length) s.color[3] = sample(alpha, t, 0, (k) => num(k, 'value', 1), s.color[3]);
   }
   for (const [name, keys] of Object.entries(anim.ik ?? {})) {
     const c = sk.ik.find((k) => k.data.name === name);
-    if (!c || !keys.length) continue;
+    if (!c || !keys.length || t < Math.fround(keys[0].time ?? 0)) continue;
     c.mix = sample(keys, t, 0, (k) => num(k, 'mix', 1));
     c.softness = sample(keys, t, 1, (k) => num(k, 'softness', 0));
-    const i = Math.max(0, keyBefore(keys, t));
-    c.bendDir = keys[i].bendPositive === false ? -1 : 1;
-    c.compress = !!keys[i].compress; c.stretch = !!keys[i].stretch;
+    const k = keys[Math.max(0, keyBefore(keys, t))];
+    c.bendDirection = k.bendPositive === false ? -1 : 1;
+    c.compress = !!k.compress; c.stretch = !!k.stretch;
+  }
+  for (const [name, keys] of Object.entries((anim as any).transform ?? {}) as [string, Key[]][]) {
+    const c = sk.transform.find((k) => k.data.name === name);
+    if (!c || !keys.length || t < Math.fround(keys[0].time ?? 0)) continue;
+    c.mixRotate = sample(keys, t, 0, (k) => num(k, 'mixRotate', 1));
+    c.mixX = sample(keys, t, 1, (k) => num(k, 'mixX', 1));
+    c.mixY = sample(keys, t, 2, (k) => num(k, 'mixY', num(k, 'mixX', 1)));
+    c.mixScaleX = sample(keys, t, 3, (k) => num(k, 'mixScaleX', 1));
+    c.mixScaleY = sample(keys, t, 4, (k) => num(k, 'mixScaleY', num(k, 'mixScaleX', 1)));
+    c.mixShearY = sample(keys, t, 5, (k) => num(k, 'mixShearY', 1));
+  }
+  for (const [name, tls] of Object.entries((anim as any).path ?? {}) as [string, Record<string, Key[]>][]) {
+    const c = sk.path.find((k) => k.data.name === name);
+    if (!c) continue;
+    const first = (keys?: Key[]) => !!keys?.length && t >= Math.fround(keys[0].time ?? 0);
+    if (first(tls.position)) c.position = sample(tls.position, t, 0, (k) => num(k, 'value', 0));
+    if (first(tls.spacing)) c.spacing = sample(tls.spacing, t, 0, (k) => num(k, 'value', 0));
+    if (first(tls.mix)) {
+      c.mixRotate = sample(tls.mix, t, 0, (k) => num(k, 'mixRotate', 1));
+      c.mixX = sample(tls.mix, t, 1, (k) => num(k, 'mixX', 1));
+      c.mixY = sample(tls.mix, t, 2, (k) => num(k, 'mixY', num(k, 'mixX', 1)));
+    }
   }
   for (const [name, tls] of Object.entries(anim.physics ?? {})) {
-    const c = sk.physics.find((k) => k.data.name === name);
-    if (!c) continue;
-    for (const prop of ['inertia', 'strength', 'damping', 'mass', 'wind', 'gravity', 'mix'] as const) {
-      const keys = tls[prop];
-      if (keys?.length) c[prop] = sample(keys, t, 0, (k) => num(k, 'value', c[prop]));
+    // An empty name keys every physics constraint at once.
+    const targets = name === '' ? sk.physics : sk.physics.filter((k) => k.data.name === name);
+    for (const c of targets) for (const prop of ['inertia', 'strength', 'damping', 'mass', 'wind', 'gravity', 'mix'] as const) {
+      // The all-constraints timeline only drives properties a constraint marks as global.
+      if (name === '' && !c.data.global[prop]) continue;
+      const keys = (tls as Record<string, Key[]>)[prop];
+      if (!keys?.length || t < Math.fround(keys[0].time ?? 0)) continue;
+      if (prop === 'mass') c.massInverse = 1 / sample(keys, t, 0, (k) => num(k, 'value', 1));
+      else c[prop] = sample(keys, t, 0, (k) => num(k, 'value', 0));
     }
   }
   const skinName = sk.skin ?? 'default';
@@ -449,11 +664,12 @@ export function applyAnimation(sk: Skeleton, anim: AnimationData | undefined, t:
       const s = sk.slotByName.get(slotName);
       if (!s || !s.attachmentName) continue;
       const m = sk.attachment(s);
-      if (!isMesh(m)) continue;
+      if (!isMesh(m) && (m as any)?.type !== 'path') continue;
       // A linked mesh that inherits timelines takes its parent's deform keys.
       const keys = atts[(m as { timelineKey?: string }).timelineKey ?? s.attachmentName]?.deform;
       if (!keys?.length) continue;
-      s.deform = sampleDeform(keys, t, deformLength(m));
+      if (t < Math.fround(keys[0].time ?? 0)) continue;
+      s.deform = sampleDeform(keys, t, isMesh(m) ? deformLength(m) : pathDeformLength(sk.pathOf(m as object)));
     }
   }
   if (anim.drawOrder?.length) {
@@ -469,7 +685,7 @@ export function sampleDeform(keys: Key[], t: number, len: number): number[] {
     for (let i = 0; i < vs.length && off + i < len; i++) out[off + i] = vs[i];
     return out;
   };
-  const time = (k: Key) => k.time ?? 0;
+  const time = (k: Key) => Math.fround(k.time ?? 0);
   if (t <= time(keys[0])) return full(keys[0]);
   if (t >= time(keys[keys.length - 1])) return full(keys[keys.length - 1]);
   let i = 0;
@@ -478,7 +694,7 @@ export function sampleDeform(keys: Key[], t: number, len: number): number[] {
   if (a.curve === 'stepped') return va;
   const t0 = time(a), t1 = time(b), vb = full(b);
   let pct = (t - t0) / (t1 - t0 || 1);
-  if (Array.isArray(a.curve) && a.curve.length >= 4) pct = bezierAt(t0, 0, a.curve[0], a.curve[1], a.curve[2], a.curve[3], t1, 1, t);
+  if (Array.isArray(a.curve) && a.curve.length >= 4) pct = runtimeBezier(t0, 0, a.curve[0], a.curve[1], a.curve[2], a.curve[3], t1, 1, t);
   return va.map((v, j) => v + (vb[j] - v) * pct);
 }
 

@@ -73,7 +73,7 @@ async function buildAtlas(ed: Editor, base: string, style: '4' | '2', opts: { ma
 }
 
 export async function exportDialog(ed: Editor) {
-  const st = { version: '4.2' as ExportVersion, format: 'json', pretty: true, atlas: true, max: 2048, padding: 2, pot: false, name: safe(ed.projectName) };
+  const st = { version: '4.2' as ExportVersion, format: 'json', pretty: true, atlas: true, max: 2048, padding: 2, pot: false, bake: true, name: safe(ed.projectName) };
   const binaryOk = (v: string) => (SKEL_VERSIONS as readonly string[]).includes(v);
   const fmtRow = h('div');
   const renderFmt = () => {
@@ -86,15 +86,16 @@ export async function exportDialog(ed: Editor) {
     selectField('스파인 버전', st.version, EXPORT_VERSIONS.map((v) => [v, v === '4.2' ? '4.2 (최신, 물리 포함)' : v === '2.1' ? '2.1 (다키스트 던전 등 옛 게임)' : v]), (v) => { st.version = v as ExportVersion; renderFmt(); }),
     fmtRow,
     checkField('JSON 보기 좋게 줄바꿈', st.pretty, (v) => { st.pretty = v; }),
+    checkField('물리·제약을 키로 구워 움직임 남기기 (낮은 버전)', st.bake, (v) => { st.bake = v; }),
     checkField('아틀라스(.atlas + .png)도 만들기', st.atlas, (v) => { st.atlas = v; }),
     h('div', { class: 'pair' },
       selectField('아틀라스 최대 크기', String(st.max), [['1024', '1024'], ['2048', '2048'], ['4096', '4096'], ['8192', '8192']], (v) => { st.max = +v; }),
       numField('간격', st.padding, (v) => { st.padding = v; }, { min: 0, max: 16, digits: 0 })),
     checkField('2의 거듭제곱 크기', st.pot, (v) => { st.pot = v; }),
-    h('div', { class: 'info' }, '낮은 버전으로 내보내면 그 버전에 없는 기능(물리, 일부 제약 등)은 빠지고, 빠진 것은 내보낸 다음 알려 드려요. 바이너리(.skel)는 2.1, 3.7, 3.8, 4.0, 4.1, 4.2로 쓸 수 있고, 3.0~3.6은 JSON으로 내보내요.'));
+    h('div', { class: 'info' }, '낮은 버전으로 내보내면 그 버전에 없는 물리와 제약은 프레임마다 뼈 키로 구워서 움직임을 그대로 남기고, 그 밖에 빠진 것은 내보낸 다음 알려 드려요. 바이너리(.skel)는 2.1, 3.7, 3.8, 4.0, 4.1, 4.2로 쓸 수 있고, 3.0~3.6은 JSON으로 내보내요.'));
   await dialog('내보내기', body, [['내보내기', async () => {
     try {
-      const { json, warnings } = exportJson(ed.doc, st.version);
+      const { json, warnings } = exportJson(ed.doc, st.version, { bake: st.bake });
       const files: Record<string, Uint8Array | string> = {};
       if (st.format === 'binary') {
         files[`${st.name}.skel`] = writeSkel(json, st.version);

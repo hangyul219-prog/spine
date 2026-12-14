@@ -6,6 +6,11 @@ import { planDD, readDD, DD_HERO_ANIMS } from '../src/io/dd';
 import { Skeleton, applyAnimation, animationDuration, meshWorld } from '../src/pose/skeleton';
 import { isMesh, type SpineDoc } from '../src/model/doc';
 import { expectSameDoc } from './helpers';
+import { bakeConstraints } from '../src/io/bake';
+
+/** What an export to `v` should play like: the constraints that version lacks, baked into keys. */
+const refFor = (doc: SpineDoc, v: string) => v === '4.2' ? structuredClone(doc)
+  : bakeConstraints(doc, { physics: true, transform: v === '2.1', path: v === '2.1' || v === '3.0', shear: v !== '2.1' }).doc;
 
 /** World positions of every drawn vertex (regions and meshes) for one skin at one moment. */
 function drawn(doc: SpineDoc, skin: string, anim: string, t: number) {
@@ -53,11 +58,9 @@ describe('example character: the mercenary', () => {
     for (const v of EXPORT_VERSIONS) {
       const { json } = exportJson(doc, v);
       const back = importJson(JSON.parse(JSON.stringify(json))).doc;
-      const ref = structuredClone(doc);
-      // 2.1 has no transform constraints, so the feet are compared without them.
-      if (v === '2.1') delete ref.transform;
+      const ref = refFor(doc, v);
       expectSameDoc(ref, back, v.startsWith('4') ? 0.05 : 1, `json ${v}`);
-      if (v !== '2.1') expectSameMeshes(ref, back, v.startsWith('4') ? 0.05 : 1, `json ${v}`);
+      expectSameMeshes(ref, back, v.startsWith('4') ? 0.05 : 1, `json ${v}`);
     }
   });
 
@@ -65,10 +68,9 @@ describe('example character: the mercenary', () => {
     for (const v of SKEL_VERSIONS) {
       const { json } = exportJson(doc, v);
       const back = importJson(readSkel(writeSkel(json, v))).doc;
-      const ref = structuredClone(doc);
-      if (v === '2.1') delete ref.transform;
+      const ref = refFor(doc, v);
       expectSameDoc(ref, back, v.startsWith('4') ? 0.05 : 1, `skel ${v}`);
-      if (v !== '2.1') expectSameMeshes(ref, back, v.startsWith('4') ? 0.05 : 1, `skel ${v}`);
+      expectSameMeshes(ref, back, v.startsWith('4') ? 0.05 : 1, `skel ${v}`);
     }
   });
 
@@ -81,8 +83,34 @@ describe('example character: the mercenary', () => {
     expect(plan.pngPaths).toContain('heroes/mercenary/mercenary_B/anim/mercenary.sprite.idle.png');
     const bytes = Object.fromEntries(Object.entries(plan.files).map(([k, v]) => [k, typeof v === 'string' ? new TextEncoder().encode(v) : v]));
     const back = readDD(bytes).doc;
-    const ref = structuredClone(doc);
-    delete ref.transform;
-    expectSameDoc(ref, back, 1, 'darkest dungeon');
+    expectSameDoc(refFor(doc, '2.1'), back, 1, 'darkest dungeon');
+  });
+
+  it('bakes physics and constraints into keys that play like the real thing', () => {
+    for (const shear of [true, false]) {
+    const { doc: baked, baked: list } = bakeConstraints(doc, { physics: true, transform: true, path: true, shear });
+    expect(list.map((b) => b.kind).sort()).toEqual(['physics', 'physics', 'physics', 'physics', 'transform', 'transform']);
+    expect(baked.physics).toBeUndefined();
+    expect(baked.transform).toBeUndefined();
+    // Play the original with physics running, the way the game would, and compare with the baked keys.
+    for (const anim of ['idle', 'walk', 'attack']) {
+      const a = doc.animations![anim], dur = animationDuration(a), fps = 30, count = Math.ceil(dur * fps - 1e-6);
+      const live = new Skeleton(doc), cooked = new Skeleton(baked);
+      live.skin = 'knight'; cooked.skin = 'knight';
+      live.resetPhysics();
+      const step = (t: number, dt: number) => { live.setToSetup(); applyAnimation(live, a, t); live.physicsDelta = dt; live.updateWorld(); };
+      step(0, 0);
+      for (let s = 0; s < 2; s++) for (let f = 0; f < count; f++) step((f / fps) % dur, 1 / fps);
+      let worst = 0;
+      for (let f = 0; f <= count; f++) {
+        const t = Math.min(dur, f / fps);
+        step(t, 1 / fps);
+        cooked.setToSetup(); applyAnimation(cooked, baked.animations![anim], t); cooked.updateWorld();
+        live.bones.forEach((b, i) => { worst = Math.max(worst, Math.hypot(b.worldX - cooked.bones[i].worldX, b.worldY - cooked.bones[i].worldY)); });
+      }
+      // With shear the keys rebuild the pose exactly; 2.1 has no shear, so a squashed parent leaves a pixel or two.
+      expect(worst, `${anim} shear ${shear}`).toBeLessThan(shear ? 0.5 : 3);
+    }
+    }
   });
 });

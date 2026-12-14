@@ -42,7 +42,11 @@ describe.skipIf(!samples.length)('binary .skel against the official examples', (
         const back = importJson(readSkel(bin)).doc;
         // Physics exists only in 4.2, so the celestial circus is compared as far as it can go.
         if (s.name.startsWith('celestial')) { expect(back.bones.length).toBe(doc.bones.length); continue; }
-        expectSameDoc(doc, back, target.startsWith('3') ? 2 : 0.05, `${s.name} → ${target}`);
+        // 3.x has one curve per key, so 4.x per-channel curves are split. Spine samples every curve in 10 straight steps,
+        // so the split halves land a little off the original's own steps: up to about 3 px at the end of a long arm.
+        // IK softness came in 3.8, so a 3.7 export loses it: compare against the same character without softness.
+        const ref = target === '3.7' ? withoutSoftness(doc) : doc;
+        expectSameDoc(ref, back, target.startsWith('3') ? 3 : 0.05, `${s.name} → ${target}`);
       }
     }
   });
@@ -53,3 +57,14 @@ describe('binary versions', () => {
     expect(SKEL_VERSIONS).toEqual(expect.arrayContaining(['4.2', '4.1', '4.0', '3.8', '3.7', '2.1']));
   });
 });
+
+function withoutSoftness(doc: any) {
+  const d = JSON.parse(JSON.stringify(doc));
+  for (const c of d.ik ?? []) delete c.softness;
+  for (const a of Object.values(d.animations ?? {}) as any[]) for (const keys of Object.values(a.ik ?? {}) as any[][]) for (const k of keys) {
+    delete k.softness;
+    // The curve holds the softness channel's handle values too: flatten them so softness stays 0.
+    if (Array.isArray(k.curve) && k.curve.length >= 8) { k.curve[5] = 0; k.curve[7] = 0; }
+  }
+  return d;
+}

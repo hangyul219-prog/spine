@@ -50,7 +50,6 @@ export function ddChecks(doc: SpineDoc): string[] {
     if (/[^a-z0-9_]/.test(n)) out.push(`애니메이션 이름 "${n}"은 영어 소문자, 숫자, 밑줄만 쓰는 게 안전해요.`);
   }
   if (!Object.keys(doc.animations ?? {}).length) out.push('애니메이션이 하나도 없어요. 다키스트 던전은 애니메이션마다 파일을 하나씩 만들어요.');
-  if ((doc.physics ?? []).length) out.push('물리 제약은 2.1에 없어서 빠져요. 흔들림은 키로 구워 넣어야 해요.');
   return out;
 }
 

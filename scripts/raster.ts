@@ -33,13 +33,26 @@ export function blit(dst: Picture, src: Picture, x: number, y: number) {
 
 /** Draws the skeleton posed at `anim`, time t, into a w×h picture (y up, origin at `ox`,`oy`). */
 export function render(doc: SpineDoc, pics: Map<string, Picture>, anim: string | null, t: number, w = 260, h = 300, ox = 110, oy = 20, skin?: string): Picture {
-  const out: Picture = { w, h, rgba: new Uint8Array(w * h * 4) };
-  for (let i = 0; i < w * h; i++) out.rgba.set([214, 205, 186, 255], i * 4);
+  const out = blank(w, h, [214, 205, 186, 255]);
   const sk = new Skeleton(doc);
   if (skin) sk.skin = skin;
   sk.setToSetup();
   if (anim) applyAnimation(sk, doc.animations![anim], t);
   sk.updateWorld();
+  drawSkeleton(sk, pics, out, ox, oy);
+  return out;
+}
+
+export function blank(w: number, h: number, fill: number[]): Picture {
+  const out: Picture = { w, h, rgba: new Uint8Array(w * h * 4) };
+  for (let i = 0; i < w * h; i++) out.rgba.set(fill, i * 4);
+  return out;
+}
+
+/** Draws an already posed skeleton into `out`: world point (x, y) lands at (ox + x*scale, h - (oy + y*scale)).
+ *  `smooth` samples textures bilinearly (use with supersampling for clean edges). */
+export function drawSkeleton(sk: Skeleton, pics: Map<string, Picture>, out: Picture, ox: number, oy: number, scale = 1, smooth = false) {
+  const { w, h } = out;
   for (const slot of sk.drawOrder) {
     const a = sk.attachment(slot);
     if (!a || !slot.attachmentName) continue;
@@ -51,9 +64,11 @@ export function render(doc: SpineDoc, pics: Map<string, Picture>, anim: string |
     else if (isMesh(a)) { pos = meshWorld(sk, slot, a); uvs = a.uvs; tris = a.triangles; }
     else continue;
     const tint = slot.color;
+    const add = slot.data.blend === 'additive';
+    const px4 = new Float32Array(4);
     for (let k = 0; k < tris.length; k += 3) {
       const ids = [tris[k], tris[k + 1], tris[k + 2]];
-      const P = ids.map((i) => [pos[i * 2] + ox, h - (pos[i * 2 + 1] + oy)]);
+      const P = ids.map((i) => [pos[i * 2] * scale + ox, h - (pos[i * 2 + 1] * scale + oy)]);
       const U = ids.map((i) => [uvs[i * 2] * img.w, uvs[i * 2 + 1] * img.h]);
       const minX = Math.max(0, Math.floor(Math.min(...P.map((p) => p[0])))), maxX = Math.min(w - 1, Math.ceil(Math.max(...P.map((p) => p[0]))));
       const minY = Math.max(0, Math.floor(Math.min(...P.map((p) => p[1])))), maxY = Math.min(h - 1, Math.ceil(Math.max(...P.map((p) => p[1]))));
@@ -65,18 +80,44 @@ export function render(doc: SpineDoc, pics: Map<string, Picture>, anim: string |
         const l2 = ((P[2][0] - px) * (P[0][1] - py) - (P[0][0] - px) * (P[2][1] - py)) / det;
         const l3 = 1 - l1 - l2;
         if (l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6) continue;
-        const u = Math.min(img.w - 1, Math.max(0, Math.floor(l1 * U[0][0] + l2 * U[1][0] + l3 * U[2][0])));
-        const v = Math.min(img.h - 1, Math.max(0, Math.floor(l1 * U[0][1] + l2 * U[1][1] + l3 * U[2][1])));
-        const s = (v * img.w + u) * 4, d = (y * w + x) * 4;
-        const al = (img.rgba[s + 3] / 255) * tint[3];
+        const fu = l1 * U[0][0] + l2 * U[1][0] + l3 * U[2][0], fv = l1 * U[0][1] + l2 * U[1][1] + l3 * U[2][1];
+        if (smooth) sampleBilinear(img, fu - 0.5, fv - 0.5, px4);
+        else {
+          const s = (Math.min(img.h - 1, Math.max(0, Math.floor(fv))) * img.w + Math.min(img.w - 1, Math.max(0, Math.floor(fu)))) * 4;
+          px4[0] = img.rgba[s]; px4[1] = img.rgba[s + 1]; px4[2] = img.rgba[s + 2]; px4[3] = img.rgba[s + 3];
+        }
+        const d = (y * w + x) * 4;
+        const al = (px4[3] / 255) * tint[3];
         if (al <= 0) continue;
-        const add = slot.data.blend === 'additive';
         for (let c = 0; c < 3; c++) {
-          const src = img.rgba[s + c] * tint[c];
+          const src = px4[c] * tint[c];
           out.rgba[d + c] = add ? Math.min(255, out.rgba[d + c] + src * al) : out.rgba[d + c] * (1 - al) + src * al;
         }
       }
     }
+  }
+}
+
+/** Bilinear sample with colours weighted by alpha, so transparent edges don't darken. */
+function sampleBilinear(img: Picture, u: number, v: number, out: Float32Array) {
+  const x0 = Math.floor(u), y0 = Math.floor(v), fx = u - x0, fy = v - y0;
+  let r = 0, g = 0, b = 0, a = 0;
+  for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) {
+    const x = Math.min(img.w - 1, Math.max(0, x0 + i)), y = Math.min(img.h - 1, Math.max(0, y0 + j));
+    const wgt = (i ? fx : 1 - fx) * (j ? fy : 1 - fy), s = (y * img.w + x) * 4, al = img.rgba[s + 3] * wgt;
+    r += img.rgba[s] * al; g += img.rgba[s + 1] * al; b += img.rgba[s + 2] * al; a += al;
+  }
+  if (a > 0) { out[0] = r / a; out[1] = g / a; out[2] = b / a; } else out[0] = out[1] = out[2] = 0;
+  out[3] = a;
+}
+
+/** Averages each f×f block: draw at f times the size, then shrink for anti-aliased edges. */
+export function shrink(p: Picture, f: number): Picture {
+  const w = Math.floor(p.w / f), h = Math.floor(p.h / f), out: Picture = { w, h, rgba: new Uint8Array(w * h * 4) };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 4; c++) {
+    let s = 0;
+    for (let j = 0; j < f; j++) for (let i = 0; i < f; i++) s += p.rgba[((y * f + j) * p.w + x * f + i) * 4 + c];
+    out.rgba[(y * w + x) * 4 + c] = Math.round(s / (f * f));
   }
   return out;
 }

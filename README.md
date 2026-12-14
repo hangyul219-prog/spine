@@ -29,6 +29,10 @@
 
 낮은 버전에 없는 기능(예: 2.1의 변환 제약·물리·2색 틴트·연결 메시, 3.x의 채널별 곡선)은 내보낼 때 바꾸거나 빼고, 무엇을 바꿨는지 `notes.txt`와 내보내기 창에 적어 줍니다. 4.x의 채널별 곡선은 3.x로 내보낼 때 키를 나눠 같은 움직임을 유지합니다.
 
+물리와 제약은 그 버전에 없으면 **키로 구워서** 내보냅니다. 애니메이션을 초당 30프레임으로 물리까지 돌려 보고, 그 움직임을 뼈 키로 적어 넣으니 2.1이나 다키스트 던전에서도 머리카락·망토 흔들림이 그대로 남습니다. 내보내기 창에서 끌 수 있습니다.
+
+움직임 계산은 공식 스파인 4.2 런타임과 같은 방식으로 만들었고, 공식 예제(spineboy, raptor 등)의 모든 애니메이션에서 0.01px 안으로 같은 자세가 나오는지 테스트합니다.
+
 ## 예제 캐릭터
 
 `examples/mercenary/`에 편집기 기능으로 만든 용병 캐릭터가 들어 있습니다.
@@ -38,7 +42,17 @@
 - 애니메이션 10개: idle, walk, combat, attack, defend, afflicted, investigate, riposte, heroic, camp.
 - `export/<버전>/`에 모든 버전의 JSON·바이너리, `darkest-dungeon/`에 다키스트 던전 묶음, `preview/`에 장면 그림.
 
-다시 만들려면 `npm run example`.
+`examples/heroine/`에는 같은 방식으로 만든 여전사가 들어 있습니다.
+
+![여전사 애니메이션](examples/heroine/showcase.gif)
+
+- 그림은 코드로 그린 셀 셰이딩(`examples/paint.ts`)이고 부위마다 따로 나뉘어 있습니다.
+- 뼈 31개, 다리 IK 2개, 발 높이 변환 제약 2개, 물리 9개(머리카락 4, 스카프 2, 가슴 1, 치마 2).
+- 몸통·머리카락·스카프는 가중치 메시라서 허리가 휘고 머리카락이 물리를 따라 흐릅니다.
+- 눈, 눈썹 3종, 입 2종을 바꿔 끼우는 표정, 스킨 2개(구리빛 머리, 흑발).
+- 애니메이션 10개: idle, walk, combat, attack, defend, riposte, afflicted, heroic, investigate, camp.
+
+다시 만들려면 `npm run example` (여전사는 `CHAR=heroine npm run example`).
 
 ## 개발 명령
 

@@ -3,6 +3,7 @@
 
 import { parseColor, colorHex, SPINE_VERSION, type Key, type SpineDoc } from '../model/doc';
 import { sample } from '../pose/curve';
+import { bakeConstraints } from './bake';
 
 export type Ver = [number, number];
 export const EXPORT_VERSIONS = ['4.2', '4.1', '4.0', '3.8', '3.7', '3.6', '3.5', '3.4', '3.0', '2.1'] as const;
@@ -266,10 +267,26 @@ export function importJson(src: any): Converted {
 }
 
 /** Editor document (4.2) → JSON for an older (or the same) version. */
-export function exportJson(doc: SpineDoc, target: ExportVersion): { json: any; warnings: string[] } {
+export interface ExportOptions {
+  /** Write what physics, transform and path constraints do as plain bone keys when the target lacks them (default on). */
+  bake?: boolean;
+  /** Frames per second for baking. */
+  bakeFps?: number;
+}
+
+export function exportJson(doc: SpineDoc, target: ExportVersion, opts: ExportOptions = {}): { json: any; warnings: string[] } {
   const tv = parseVersion(target)!;
-  const d: any = clone(doc);
   const warn = new Set<string>();
+  if (target !== '4.2' && opts.bake !== false) {
+    const res = bakeConstraints(doc, { physics: true, transform: lt(tv, 3, 0), path: lt(tv, 3, 4), fps: opts.bakeFps, shear: !lt(tv, 3, 0) });
+    const label: Record<string, string> = { physics: '물리', transform: 'transform', path: 'path' };
+    for (const kind of ['physics', 'transform', 'path']) {
+      const list = res.baked.filter((b) => b.kind === kind);
+      if (list.length) warn.add(`${label[kind]} 제약 ${list.length}개는 ${target}에 없어서, 움직임을 뼈 키로 구워 넣었어요.`);
+    }
+    doc = res.doc;
+  }
+  const d: any = clone(doc);
   d.skeleton.spine = FULL[target];
   if (target === '4.2') return { json: d, warnings: [] };
 
@@ -351,12 +368,19 @@ export function exportJson(doc: SpineDoc, target: ExportVersion): { json: any; w
         if (tls.rgb2) { tls.rgba2 = tls.rgb2.map((k: any) => ({ ...k, light: (k.light ?? 'ffffff').slice(0, 6) + 'ff' })); delete tls.rgb2; }
         if (tls.rgba2) {
           downgradeCurves(tls.rgba2, [0, 1, 2, 3].map((i) => (k: any) => parseColor(k.light)[i]), style);
-          if (lt(tv, 3, 6)) warn.add(`2색 틴트는 ${target}에 없어서 뺐어요.`);
-          else tls.twoColor = tls.rgba2;
+          if (lt(tv, 3, 6)) {
+            // No dark colour here: keep the light colour as ordinary colour keys so the tint still shows.
+            if (!tls.color) tls.color = tls.rgba2.map(({ light, dark, ...k }: any) => ({ ...k, color: light ?? 'ffffffff' }));
+            warn.add(`2색 틴트는 ${target}에 없어서 어두운 색은 빼고 밝은 색만 남겼어요.`);
+          } else tls.twoColor = tls.rgba2;
           delete tls.rgba2;
         }
       }
-      for (const keys of Object.values(a.ik ?? {}) as any[][]) downgradeCurves(keys, [v('mix', 1), v('softness')], style, false, ['mix', 'softness']);
+      for (const keys of Object.values(a.ik ?? {}) as any[][]) {
+        // Before 3.8 there is no softness, so the one curve per key follows mix alone.
+        if (lt(tv, 3, 8)) downgradeCurves(keys, [v('mix', 1)], style, false, ['mix']);
+        else downgradeCurves(keys, [v('mix', 1), v('softness')], style, false, ['mix', 'softness']);
+      }
       for (const keys of Object.values(a.transform ?? {}) as any[][]) {
         downgradeCurves(keys, [v('mixRotate', 1), v('mixX', 1), v('mixY', 1), v('mixScaleX', 1), v('mixScaleY', 1), v('mixShearY', 1)], style, false, ['mixRotate', 'mixX', 'mixY', 'mixScaleX', 'mixScaleY', 'mixShearY']);
         for (const k of keys) back(k);
@@ -372,6 +396,11 @@ export function exportJson(doc: SpineDoc, target: ExportVersion): { json: any; w
       for (const slots of Object.values(a.deform ?? {}) as any[]) for (const atts of Object.values(slots) as any[]) for (const keys of Object.values(atts) as any[][]) downgradeCurves(keys, [], style, true);
     }
     if (lt(tv, 3, 8)) {
+      // IK softness came in 3.8; compress, stretch and uniform in 3.7.
+      const ikFields = lt(tv, 3, 7) ? ['softness', 'compress', 'stretch', 'uniform'] : ['softness'];
+      const drop = (o: any) => { for (const f of ikFields) if (o[f]) { warn.add(`IK ${f}는 ${target}에 없어서 뺐어요.`); } for (const f of ikFields) delete o[f]; };
+      for (const c of d.ik ?? []) drop(c);
+      for (const a of Object.values(d.animations ?? {}) as any[]) for (const keys of Object.values(a.ik ?? {}) as any[][]) for (const k of keys) drop(k);
       const map: any = {};
       for (const s of d.skins ?? []) {
         if (s.bones || s.ik || s.transform || s.path) warn.add(`스킨 전용 뼈와 제약은 ${target}에 없어서 모든 스킨에 들어가요.`);
@@ -383,6 +412,10 @@ export function exportJson(doc: SpineDoc, target: ExportVersion): { json: any; w
     for (const s of d.slots ?? []) if (lt(tv, 3, 6) && s.dark) { delete s.dark; warn.add(`2색 틴트는 ${target}에 없어서 뺐어요.`); }
   }
 
+  if (lt(tv, 3, 4) && !lt(tv, 3, 0)) {
+    if (d.path?.length) { warn.add(`path 제약은 ${target}에 없어서 뺐어요.`); delete d.path; }
+    for (const a of Object.values(d.animations ?? {}) as any[]) { delete a.path; delete a.paths; }
+  }
   if (lt(tv, 3, 0)) {
     for (const b of d.bones) {
       if (b.shearX || b.shearY) warn.add('기울이기(shear)는 2.1에 없어서 뺐어요.');
