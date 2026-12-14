@@ -197,3 +197,45 @@ describe('bows and two-handed weapons', () => {
     expect(makeMotion(axe, 'attack').notes.join(' ')).not.toContain('양손');
   });
 });
+
+describe('spears and staffs', () => {
+  const armed = (name: string) => { const d = newDoc(); addHumanRig(d); (d.slots ??= []).push({ name, bone: 'front-hand' } as any); return d; };
+  it('thrusts a spear straight out at shoulder height with both hands on the shaft', () => {
+    const doc = armed('spear');
+    const notes = makeMotion(doc, 'attack').notes.join(' ');
+    expect(notes).toContain('찌르');
+    expect(notes).toContain('두 손');
+    const R = findHuman(doc), f = R.facing, fa = R.arms.find((l) => l.side === 'front')!;
+    const k = doc.animations!.attack.events![0].time!;
+    // At the strike the hand is far in front of the chest and near the shoulder's height (a straight thrust, not a cut down low).
+    const hand = ankleAt(doc, 'attack', k + 0.03, fa.end!), chest = ankleAt(doc, 'attack', k + 0.03, R.chest ?? R.spine!), sh = ankleAt(doc, 'attack', k + 0.03, fa.upper);
+    expect(f * (hand[0] - chest[0])).toBeGreaterThan(R.legLength * 0.5);
+    expect(Math.abs(hand[1] - sh[1])).toBeLessThan(R.legLength * 0.25);
+    // At the wind-up the hand is drawn back near the body.
+    const back = ankleAt(doc, 'attack', 0.9 * 0.24, fa.end!), c0 = ankleAt(doc, 'attack', 0.9 * 0.24, R.chest ?? R.spine!);
+    expect(f * (back[0] - c0[0])).toBeLessThan(f * (hand[0] - chest[0]) - R.legLength * 0.3);
+  });
+
+  it('raises a staff high, then points it to cast with the feet planted', () => {
+    const doc = armed('staff');
+    expect(makeMotion(doc, 'attack').notes.join(' ')).toContain('주문');
+    const R = findHuman(doc), f = R.facing, fa = R.arms.find((l) => l.side === 'front')!, ba = R.arms.find((l) => l.side === 'back')!;
+    const k = doc.animations!.attack.events![0].time!, w = 1 * 0.3;
+    const head = ankleAt(doc, 'attack', w, R.head!), raised = ankleAt(doc, 'attack', w, fa.end!);
+    // Gathering: the staff hand is up above the head.
+    expect(raised[1]).toBeGreaterThan(head[1]);
+    // Casting: both hands point out in front.
+    const chest = ankleAt(doc, 'attack', k, R.chest ?? R.spine!);
+    for (const arm of [fa, ba]) expect(f * (ankleAt(doc, 'attack', k, arm.end!)[0] - chest[0])).toBeGreaterThan(R.legLength * 0.35);
+    // The feet do not step.
+    const foot = R.legs.find((l) => l.side === 'front')!;
+    const f0 = ankleAt(doc, 'attack', 0, foot.end ?? foot.lower), f1 = ankleAt(doc, 'attack', k, foot.end ?? foot.lower);
+    expect(Math.hypot(f1[0] - f0[0], f1[1] - f0[1])).toBeLessThan(2);
+  });
+
+  it('does not take a spike or a staff for something else', () => {
+    expect(armed('hair-spike').slots!.length).toBeGreaterThan(0);
+    const spiky = armed('hair-spike');
+    expect(makeMotion(spiky, 'attack').notes.join(' ')).not.toContain('찌르');
+  });
+});

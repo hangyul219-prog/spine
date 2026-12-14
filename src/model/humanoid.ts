@@ -186,7 +186,7 @@ function assignSides(doc: SpineDoc, limbs: Limb[]): Limb[] {
 export type MotionKind = 'idle' | 'blink' | 'look' | 'walk' | 'run' | 'combat' | 'attack' | 'hit' | 'jump' | 'defend' | 'sit' | 'death';
 type ActKind = 'combat' | 'attack' | 'hit' | 'jump' | 'defend' | 'sit' | 'death';
 /** Names of held weapons (and tools held like one). */
-export const WEAPON_RE = /axe|sword|blade|shaft|haft|handle|spear|lance|mace|hammer|staff|wand|shield|dagger|knife|bow(?!l)|gun|pistol|rifle|musket|club|flail|whip|scythe|torch|lantern|weapon|도끼|검|칼|창(?!문)|방패|지팡이|망치|활|총|무기|횃불|등불/;
+export const WEAPON_RE = /axe|sword|blade|shaft|haft|handle|spear|lance|(?<!s)pike|trident|javelin|halberd|glaive|polearm|scepter|sceptre|mace|hammer|staff|wand|shield|dagger|knife|bow(?!l)|gun|pistol|rifle|musket|club|flail|whip|scythe|torch|lantern|weapon|도끼|검|칼|창(?!문)|방패|지팡이|망치|활|총|무기|횃불|등불/;
 
 /** Bows: drawn and loosed instead of swung. */
 export const BOW_RE = /(^|[-_ ])(long|short|cross)?bow(?!l)|활(?!동)/;
@@ -194,6 +194,11 @@ export const BOW_RE = /(^|[-_ ])(long|short|cross)?bow(?!l)|활(?!동)/;
 export const TWO_HAND_RE = /great|two-?hand|zwei|claymore|halberd|glaive|poleaxe|polearm|maul|양손|대검|할버드/;
 /** Two hands on one weapon: a weapon named as two-handed, with nothing in the other hand. */
 const twoHanded = (front: string[], back: string[]) => !back.length && front.some((n) => TWO_HAND_RE.test(n));
+
+/** Spears and other long weapons that are thrust point first. */
+export const SPEAR_RE = /spear|lance|(?<!s)pike|trident|javelin|창(?!문)/;
+/** Staffs and wands: a caster raises them to gather power and points them to loose a spell. */
+export const STAFF_RE = /staff|wand|scepter|sceptre|지팡이|마법봉/;
 
 /** Shields, held out in front to block. */
 export const SHIELD_RE = /shield|buckler|방패/;
@@ -205,8 +210,9 @@ export interface MotionOptions {
   name?: string; duration?: number; stride?: number; energy?: number;
   /** Walk and run only: 0 = flat side view, 1 = turned three-quarters toward the viewer (far foot plants higher, hips and shoulders counter-twist). */
   view?: number;
-  /** Attack only: 'chop' raises the weapon overhead and brings it down (axes, hammers), 'swing' is the quick forward cut. Left out, the weapon's name decides. */
-  swing?: 'chop' | 'swing';
+  /** Attack only: 'chop' raises the weapon overhead and brings it down (axes, hammers), 'swing' is the quick forward cut,
+   * 'thrust' drives the point straight ahead (spears), 'cast' raises a staff high and points it to loose a spell. Left out, the weapon's name decides. */
+  swing?: 'chop' | 'swing' | 'thrust' | 'cast';
 }
 export const MOTION_NAMES: Record<MotionKind, string> = { idle: 'idle', blink: 'blink', look: 'look', walk: 'walk', run: 'run', combat: 'combat', attack: 'attack', hit: 'hit', jump: 'jump', defend: 'defend', sit: 'sit', death: 'death' };
 
@@ -480,6 +486,8 @@ function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: ActKind, o
   const held = (l?: Limb) => (l ? (doc.slots ?? []).filter((s) => WEAPON_RE.test(s.name.toLowerCase()) && (s.bone === l.end || s.bone === l.lower)).map((s) => s.name.toLowerCase()) : []);
   const holds = (l?: Limb) => held(l).length > 0;
   if (holds(back) && !holds(front)) { [front, back] = [back, front]; notes.push('무기를 든 뒤쪽 팔을 앞세웠어요.'); }
+  // How the weapon strikes: the chosen style, or the held weapon's kind.
+  const style = o.swing ?? (held(front).some((n) => HEAVY_RE.test(n)) ? 'chop' : held(front).some((n) => STAFF_RE.test(n)) ? 'cast' : held(front).some((n) => SPEAR_RE.test(n)) ? 'thrust' : 'swing');
   // The battle stance everything else starts from: feet apart, knees bent, leaning in, guard up.
   const stance = {
     hip: [f * -0.04 * L, -0.09 * L] as [number, number], hipR: f * 3, spine: -f * 8, chest: -f * 2, head: f * 8,
@@ -502,6 +510,31 @@ function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: ActKind, o
     if (front) { T(front.upper, 'rotate', [[0, S.fUp, EASE], [h2, S.fUp - f * m(4), EASE], [d, S.fUp]]); T(front.lower, 'rotate', [[0, S.fLo, EASE], [h2 * 1.15, S.fLo + f * m(5), EASE], [d, S.fLo]]); }
     if (back) { T(back.upper, 'rotate', [[0, S.bUp, EASE], [h2, S.bUp + f * m(4), EASE], [d, S.bUp]]); T(back.lower, 'rotate', [[0, S.bLo]]); }
     F(legF, [[0, S.footF]], [[0, 0]]); F(legB, [[0, S.footB]], [[0, f * -4]]);
+  } else if (kind === 'attack' && style === 'cast') {
+    // A spell: the staff goes up high while the body leans back to gather, then everything drives forward and the
+    // staff points at the target with the free hand thrust out beside it. The feet stay planted.
+    d = o.duration ?? 1;
+    const w = d * 0.3, k = d * 0.45, ft = d * 0.62;
+    T(R.hip, 'translate', [[0, S.hip, IN], [w, hipXY(-0.08, -0.06), SNAP], [k, hipXY(0.06 * e, -0.13), OUT], [ft, hipXY(0.05 * e, -0.13), EASE], [d, S.hip]]);
+    T(R.hip, 'rotate', [[0, S.hipR, IN], [w, f * m(6), SNAP], [k, -f * m(4), OUT], [d, S.hipR]]);
+    T(R.spine, 'rotate', [[0, S.spine, IN], [w, f * m(14), SNAP], [k, -f * m(14), OUT], [ft, -f * m(12), EASE], [d, S.spine]]);
+    T(R.chest, 'rotate', [[0, S.chest, IN], [w, f * m(8), SNAP], [k, -f * m(6), OUT], [d, S.chest]]);
+    T(R.head, 'rotate', [[0, S.head, IN], [w, -f * m(10), SNAP], [k, f * m(10), OUT], [ft, f * m(8), EASE], [d, S.head]]);
+    if (front) {
+      T(front.upper, 'rotate', [[0, S.fUp, IN], [w, f * m(160), SNAP], [k, f * m(100), OUT], [ft, f * m(95), EASE], [d, S.fUp]]);
+      T(front.lower, 'rotate', [[0, S.fLo, IN], [w, f * 10, SNAP], [k, f * 4, OUT], [d, S.fLo]]);
+      if (front.end) T(front.end, 'rotate', [[0, 0, IN], [w, f * 10, SNAP], [k, -f * m(10), OUT], [d, 0]]);
+    }
+    if (back) {
+      T(back.upper, 'rotate', [[0, S.bUp, IN], [w, f * m(30), SNAP], [k, f * m(85), OUT], [ft, f * m(80), EASE], [d, S.bUp]]);
+      T(back.lower, 'rotate', [[0, S.bLo, IN], [w, f * 95, SNAP], [k, f * 6, OUT], [ft, f * 10, EASE], [d, S.bLo]]);
+      if (back.end) T(back.end, 'rotate', [[0, 0, IN], [w, f * 10, SNAP], [k, -f * m(35), OUT], [ft, -f * m(30), EASE], [d, 0]]);
+    }
+    F(legF, [[0, S.footF]], [[0, 0]]);
+    F(legB, [[0, S.footB]], [[0, f * -4, IN], [k, f * -12, OUT], [ft, f * -12, EASE], [d, f * -4]]);
+    a.events = [{ time: r(k), name: 'hit' }];
+    (doc.events ??= {}).hit ??= {};
+    notes.push('지팡이라서 높이 들어 힘을 모았다가 앞으로 겨눠 주문을 쏘게 했어요.');
   } else if (kind === 'attack') {
     // Wind-up, a fast strike with a step in, follow-through, recover to the stance.
     d = o.duration ?? 0.9;
@@ -511,8 +544,13 @@ function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: ActKind, o
     T(R.spine, 'rotate', [[0, S.spine, IN], [w, f * m(10), SNAP], [k, -f * m(20), OUT], [ft, -f * m(16), EASE], [d, S.spine]]);
     T(R.chest, 'rotate', [[0, S.chest, IN], [w, f * m(8), SNAP], [k, -f * m(8), OUT], [d, S.chest]]);
     T(R.head, 'rotate', [[0, S.head, IN], [w, f * 2, SNAP], [k, f * m(16), OUT], [ft, f * m(14), EASE], [d, S.head]]);
-    const chop = o.swing ? o.swing === 'chop' : held(front).some((n) => HEAVY_RE.test(n));
-    if (front && chop) {
+    if (front && style === 'thrust') {
+      // Point first: the hands draw back to the hip, then drive straight out at shoulder height with the step in.
+      T(front.upper, 'rotate', [[0, S.fUp, IN], [w, f * m(15), SNAP], [k, f * m(124), OUT], [ft, f * m(116), EASE], [d, S.fUp]]);
+      T(front.lower, 'rotate', [[0, S.fLo, IN], [w, f * m(115), SNAP], [k + d * 0.03, f * 2, OUT], [ft, f * 8, EASE], [d, S.fLo]]);
+      if (front.end) T(front.end, 'rotate', [[0, 0, IN], [w, -f * 10, SNAP], [k, 0, OUT], [d, 0]]);
+      notes.push('창이라서 앞으로 곧게 찌르게 했어요.');
+    } else if (front && style === 'chop') {
       // Overhead chop: the weapon goes up behind the head, then comes down hard in front and sinks low.
       T(front.upper, 'rotate', [[0, S.fUp, IN], [w, -f * m(165), SNAP], [k, f * m(70), OUT], [ft, f * m(60), EASE], [d, S.fUp]]);
       T(front.lower, 'rotate', [[0, S.fLo, IN], [w, f * m(45), SNAP], [k + d * 0.03, f * 5, OUT], [ft, f * 12, EASE], [d, S.fLo]]);
@@ -653,12 +691,12 @@ function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: ActKind, o
       a.events = [{ time: r(rl), name: 'hit' }];
     }
     notes.push(kind === 'combat' ? '활을 든 팔을 앞으로 뻗고 다른 손은 시위를 잡게 했어요.' : '활이라서 시위를 당겼다 놓게 했어요.');
-  } else if (front && back && (kind === 'combat' || kind === 'attack' || kind === 'defend') && twoHanded(held(front), held(back))) {
+  } else if (front && back && (kind === 'combat' || kind === 'attack' || kind === 'defend') && !(kind === 'attack' && style === 'cast') && (twoHanded(held(front), held(back)) || (!held(back).length && held(front).some((n) => SPEAR_RE.test(n))))) {
     // Two hands on one weapon: the far arm follows the near arm onto the haft, a little behind and more bent.
     const copy = (bone: string, add: number): Spec => (tracks.find((t) => !t.leg && t.bone === bone && t.tl === 'rotate')?.spec ?? [[0, 0]]).map(([t, v, c]) => [t, (v as number) + add, c] as Spec[number]);
     const up = copy(front.upper, -f * 10), lo = copy(front.lower, f * 14);
     replace(back, up, lo);
-    notes.push('양손 무기라서 뒤쪽 손도 자루를 함께 잡게 했어요.');
+    notes.push(held(front).some((n) => SPEAR_RE.test(n)) && !held(front).some((n) => TWO_HAND_RE.test(n)) ? '창은 두 손으로 자루를 잡게 했어요.' : '양손 무기라서 뒤쪽 손도 자루를 함께 잡게 했어요.');
   }
   // Foot specs are world offsets (x along facing for stance points): IK targets get them, FK legs get solved to them.
   const fkLegs: Limb[] = [];
