@@ -6,7 +6,8 @@
     "dev": "vite --port 8850 --strictPort",
     "build": "vite build",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "example": "vite-node scripts/build-example.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
