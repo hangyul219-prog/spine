@@ -1,0 +1,21 @@
+{
+  "name": "spine-studio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 8850 --strictPort",
+    "build": "vite build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "ag-psd": "^34.2.6",
+    "typescript": "~5.9.3",
+    "vite": "^6.4.6",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^3.2.7"
+  },
+  "allowScripts": {
+    "esbuild@0.25.12": true
+  }
+}
