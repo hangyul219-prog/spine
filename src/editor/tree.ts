@@ -2,6 +2,7 @@
 
 import { isMesh, isRegion, isWeighted, type MeshAttachment, type RegionAttachment } from '../model/doc';
 import { addPathConstraint, addTransform, pathSlots } from '../model/shapes';
+import { addChainPath } from '../model/chainpath';
 import { deleteAttachment, deleteBone, deleteConstraint, deleteSlot, descendants, reparentBone, uniqueBone, uniqueConstraint } from '../model/ops';
 import type { Editor, Sel } from './state';
 import { button, clear, h, toast } from './ui';
@@ -26,7 +27,7 @@ export class TreePanel {
         button('+뼈', () => this.addBone(), { title: '선택한 뼈 아래에 새 뼈 (B 도구로 끌어서 만들 수도 있어요)' }),
         button('+IK', () => this.addIk(), { title: '뼈 1~2개를 Shift로 고른 다음, 마지막에 목표 뼈를 고르세요' }),
         button('+변환', () => this.addTransform(), { title: '따라갈 뼈들을 Shift로 고른 다음, 마지막에 기준 뼈를 고르세요 (회전·위치·크기를 따라가요)' }),
-        button('+경로', () => this.addPath(), { title: '경로를 따라갈 뼈들을 Shift로 고르고, 경로가 있는 슬롯을 마지막에 고르세요' }),
+        button('+경로', () => this.addPath(), { title: '꼬리·밧줄: 이어진 뼈를 Shift로 고르거나 첫 뼈를 고르고 누르면 경로와 조절 뼈를 만들어요. 만든 경로를 쓰려면 뼈들과 경로 슬롯을 함께 고르세요.' }),
         button('+물리', () => this.addPhysics(), { title: '선택한 뼈에 흔들림(물리) 추가' }),
         button('삭제', () => this.deleteSel(), { title: 'Delete' })),
       search, this.body);
@@ -215,13 +216,35 @@ export class TreePanel {
     const bones = ed.multi.filter((n) => ed.doc.bones.some((b) => b.name === n));
     const paths = pathSlots(ed.doc);
     if (!slot || !paths.includes(slot)) {
-      toast(paths.length ? 'Shift로 뼈들을 고른 다음, 경로가 있는 슬롯도 Shift로 누르고 +경로를 누르세요.' : '먼저 슬롯을 고르고 오른쪽 "모양 추가"에서 경로를 만드세요.');
+      // No path picked: build one through the chosen bone chain (a tail, rope or strand) with control bones.
+      const chain = bones.length >= 2 ? bones : ed.sel?.kind === 'bone' ? this.chainBelow(ed.sel.name) : [];
+      if (chain.length >= 2) { this.chainPath(chain); return; }
+      toast('꼬리·밧줄처럼 이어진 뼈를 Shift로 고르거나 사슬의 첫 뼈를 고르고 누르면 경로와 조절 뼈를 만들어요. 이미 만든 경로를 쓰려면 뼈들과 경로 슬롯을 Shift로 고르고 누르세요.', 7000);
       return;
     }
     if (!bones.length) { toast('경로를 따라갈 뼈를 Shift로 먼저 고르세요.'); return; }
     let name = '';
     ed.edit('경로 제약 추가', () => { name = addPathConstraint(ed.doc, bones, slot); });
     ed.select({ kind: 'path', name });
+  }
+
+  /** The bone and its descendants while each has exactly one child bone. */
+  chainBelow(name: string): string[] {
+    const out = [name];
+    for (;;) {
+      const kids = this.ed.doc.bones.filter((b) => b.parent === out[out.length - 1]);
+      if (kids.length !== 1) return out;
+      out.push(kids[0].name);
+    }
+  }
+
+  chainPath(chain: string[]) {
+    const ed = this.ed;
+    let res = { error: '' } as ReturnType<typeof addChainPath>;
+    ed.edit('뼈 사슬 경로', () => { res = addChainPath(ed.doc, chain); });
+    if ('error' in res) { ed.doUndo(); toast(res.error, 6000); return; }
+    ed.select({ kind: 'bone', name: res.controls[res.controls.length - 1] });
+    toast(`뼈 ${chain.length}개를 따라가는 경로와 조절 뼈 ${res.controls.length}개를 만들었어요. 주황색 조절 뼈를 옮기면 사슬 전체가 부드럽게 휘어요.`, 7000);
   }
 
   addPhysics() {
