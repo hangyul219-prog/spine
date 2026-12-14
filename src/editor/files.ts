@@ -9,6 +9,7 @@ import { zip } from '../io/zip';
 import { hasImage, imagePath, isRegion, newDoc } from '../model/doc';
 import { seqImages } from '../model/sequence';
 import { mirrorSkeleton } from '../model/mirror';
+import { mergeAnimations, type MergeResult } from '../model/merge';
 import { canvasToPng, drawPages } from './images';
 import { importFiles, saveProject } from './project';
 import type { Editor } from './state';
@@ -24,9 +25,32 @@ export async function importFromFiles(ed: Editor, files: Record<string, Uint8Arr
       toast((r.imagesOnly.size ? `이미지 ${r.imagesOnly.size}개를 넣었어요. 이미지 패널에서 화면으로 끌어다 놓으세요. ` : '') + r.notes.join(' '));
       return;
     }
-    // PSD into the current project adds to it (undoable); anything else replaces the project.
+    // PSD into the current project adds to it (undoable); a skeleton file replaces the project, or, when a
+    // character is open, can bring just its animations over (Spine's Import Data into an existing skeleton).
     if (r.doc === ed.doc) { ed.images = r.images; ed.dirty = true; ed.rebuild(); ed.emit('doc:psd'); }
-    else ed.load(r.doc, r.images, r.name);
+    else {
+      const anims = Object.keys(r.doc.animations ?? {});
+      if (ed.doc.bones.length > 1 && anims.length) {
+        let pick: 'open' | 'merge' | null = null;
+        await dialog('불러오기', h('div', { class: 'form' },
+          h('div', {}, `${r.name}에 애니메이션 ${anims.length}개가 있어요. 새로 열까요, 아니면 지금 캐릭터에 애니메이션만 합칠까요?`),
+          h('div', { class: 'info' }, '합치면 이름이 같은 뼈·슬롯·제약·메시를 움직이는 키만 가져와요. 같은 뼈대로 만든 다른 파일의 동작을 옮길 때 써요. 되돌리기로 취소할 수 있어요.')),
+          [['애니메이션만 합치기', () => { pick = 'merge'; }], ['새로 열기', () => { pick = 'open'; }], ['취소', () => {}]]);
+        if (!pick) return;
+        if (pick === 'merge') {
+          let res: MergeResult | null = null;
+          ed.edit('애니메이션 합치기', () => { res = mergeAnimations(ed.doc, r.doc); });
+          const m = res as MergeResult | null;
+          if (!m) return;
+          if (m.added.length) { ed.anim = m.added[0].to; ed.emit('anim'); }
+          const lines = [`애니메이션 ${m.added.length}개를 합쳤어요: ${m.added.map((a) => a.from === a.to ? a.to : `${a.from} → ${a.to}`).join(', ')}.`];
+          if (m.skipped.length) lines.push(`여기 없어서 빼고 가져온 것: ${m.skipped.slice(0, 12).join(', ')}${m.skipped.length > 12 ? ` 외 ${m.skipped.length - 12}개` : ''}.`);
+          if (lines.length === 1) toast(lines[0], 5000); else showNotes('애니메이션 합치기', lines);
+          return;
+        }
+      }
+      ed.load(r.doc, r.images, r.name);
+    }
     onFit();
     // One line is just what was loaded; warnings come as more lines and get a dialog so they aren't missed.
     if (r.notes.length === 1) toast(r.notes[0], 5000);
