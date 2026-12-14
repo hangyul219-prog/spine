@@ -167,3 +167,5 @@ button.on.preview { background: #1f5a3c; border-color: #3fbf7f; }
 .ctx-menu button { text-align: left; background: none; border: 0; padding: 6px 10px; }
 .ctx-menu button:hover { background: #3a4150; }
 .info.warn { color: #ffb44c; }
+.toolbar .proj { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 220px; }
+.panel-head { white-space: nowrap; } .panel-head button { padding: 1px 4px; }

@@ -193,6 +193,7 @@ export class Viewport {
       const b = sk.boneByName.get(sel.name);
       if (b) { const [x, y] = this.toScreen(b.worldX, b.worldY); c.strokeStyle = 'rgba(95,179,255,0.35)'; c.beginPath(); c.arc(x, y, 42, 0, 7); c.stroke(); }
     }
+    if (ed.tool === 'mesh' && g && ed.softRadius > 0) { c.strokeStyle = 'rgba(255,200,80,0.5)'; c.setLineDash([4, 4]); c.beginPath(); c.arc(this.mouse.x, this.mouse.y, ed.softRadius, 0, 7); c.stroke(); c.setLineDash([]); }
     if (ed.tool === 'weights' && g) { c.strokeStyle = 'rgba(255,255,255,0.6)'; c.beginPath(); c.arc(this.mouse.x, this.mouse.y, this.brush.size, 0, 7); c.stroke(); }
     if (this.drag?.kind === 'create' || (this.pendingBone && ed.tool === 'create')) {
       const d = this.drag?.data ?? this.pendingBone!;
@@ -445,7 +446,7 @@ export class Viewport {
       if (hit >= 0) {
         if (e.shiftKey) { this.selVerts.has(hit) ? this.selVerts.delete(hit) : this.selVerts.add(hit); }
         else if (!this.selVerts.has(hit)) { this.selVerts.clear(); this.selVerts.add(hit); }
-        this.drag = { kind: 'verts', sx, sy, wx, wy, data: { g, verts: Float32Array.from(g.verts), deform: g.slot.deform?.slice() ?? null } };
+        this.drag = { kind: 'verts', sx, sy, wx, wy, data: { g, verts: Float32Array.from(g.verts), deform: g.slot.deform?.slice() ?? null, moving: this.softWeights(g.verts) } };
         ed.begin();
         return;
       }
@@ -607,6 +608,23 @@ export class Viewport {
     ed.rebuild(); ed.emit('pose');
   }
 
+  /** The points a vertex drag moves and by how much: the selected ones fully, and with soft dragging on,
+   * the ones nearby less and less with distance (a smooth falloff), so a bulge or a fold stays round. */
+  private softWeights(verts: ArrayLike<number>): [number, number][] {
+    const out: [number, number][] = [...this.selVerts].map((i) => [i, 1]);
+    const r = this.ed.softRadius / this.cam.zoom;
+    if (r <= 0 || !this.selVerts.size) return out;
+    for (let i = 0; i < verts.length / 2; i++) {
+      if (this.selVerts.has(i)) continue;
+      let best = Infinity;
+      for (const j of this.selVerts) best = Math.min(best, Math.hypot(verts[i * 2] - verts[j * 2], verts[i * 2 + 1] - verts[j * 2 + 1]));
+      if (best >= r) continue;
+      const t = 1 - best / r;
+      out.push([i, t * t * (3 - 2 * t)]);
+    }
+    return out;
+  }
+
   private moveVerts(d: NonNullable<Viewport['drag']>, wx: number, wy: number) {
     const ed = this.ed, g: Geo = d.data.g;
     const slot = ed.sk.slotByName.get(g.slot.data.name)!;
@@ -614,19 +632,20 @@ export class Viewport {
     const nv = vertexCountOf(m), weighted = isWeighted(m, nv);
     const dx = wx - d.wx, dy = wy - d.wy;
     const start: Float32Array = d.data.verts;
+    const moving: [number, number][] = d.data.moving;
     if (ed.mode === 'setup') {
       if (!weighted) {
-        for (const i of this.selVerts) {
-          const [lx, ly] = slot.bone.worldToLocal(start[i * 2] + dx, start[i * 2 + 1] + dy);
+        for (const [i, f] of moving) {
+          const [lx, ly] = slot.bone.worldToLocal(start[i * 2] + dx * f, start[i * 2 + 1] + dy * f);
           m.vertices[i * 2] = round(lx); m.vertices[i * 2 + 1] = round(ly);
         }
       } else {
         const ws = readWeights(m, nv);
         d.data.ws0 ??= readWeights(m, nv).map((l) => l.map((q) => ({ ...q })));
-        for (const i of this.selVerts) ws[i] = d.data.ws0[i].map((q: any) => {
+        for (const [i, f] of moving) ws[i] = d.data.ws0[i].map((q: any) => {
           const b = ed.sk.bones[q.bone];
           const [bx, by] = b.localToWorld(q.x, q.y);
-          const [lx, ly] = b.worldToLocal(bx + dx, by + dy);
+          const [lx, ly] = b.worldToLocal(bx + dx * f, by + dy * f);
           return { ...q, x: lx, y: ly };
         });
         m.vertices = writeWeights(ws);
@@ -639,21 +658,23 @@ export class Viewport {
       const base: number[] = d.data.deform?.length === len ? d.data.deform : new Array(len).fill(0);
       const def = base.slice();
       if (!weighted) {
-        for (const i of this.selVerts) {
+        for (const [i, f] of moving) {
           const bx = m.vertices[i * 2] + base[i * 2], by = m.vertices[i * 2 + 1] + base[i * 2 + 1];
           const [wx0, wy0] = slot.bone.localToWorld(bx, by);
-          const [lx, ly] = slot.bone.worldToLocal(wx0 + dx, wy0 + dy);
+          const [lx, ly] = slot.bone.worldToLocal(wx0 + dx * f, wy0 + dy * f);
           def[i * 2] = round(lx - m.vertices[i * 2]); def[i * 2 + 1] = round(ly - m.vertices[i * 2 + 1]);
         }
       } else {
         const ws = readWeights(m, nv);
         let f = 0;
+        const factor = new Map(moving);
         ws.forEach((inf, i) => {
+          const k = factor.get(i) ?? 0;
           for (const q of inf) {
-            if (this.selVerts.has(i)) {
+            if (k) {
               const b = ed.sk.bones[q.bone];
               // Move each influence by the same world delta in its bone's frame.
-              const [ox, oy] = b.localToWorld(0, 0), [px, py] = b.worldToLocal(ox + dx, oy + dy);
+              const [ox, oy] = b.localToWorld(0, 0), [px, py] = b.worldToLocal(ox + dx * k, oy + dy * k);
               def[f] = round(base[f] + px); def[f + 1] = round(base[f + 1] + py);
             }
             f += 2;
