@@ -157,16 +157,39 @@ export class TreePanel {
 
   addIk() {
     const ed = this.ed;
-    const m = ed.multi;
-    if (m.length < 2 || m.length > 3) { toast('IK는 Shift로 뼈를 고르세요: 움직일 뼈 1~2개(위에서 아래 순서), 마지막에 목표 뼈.'); return; }
-    const target = m[m.length - 1], bones = m.slice(0, -1);
-    if (bones.length === 2) {
-      const child = ed.doc.bones.find((b) => b.name === bones[1]);
-      if (child?.parent !== bones[0]) { toast('IK 뼈 2개는 부모와 바로 아래 자식이어야 해요.'); return; }
-    }
+    const m = [...ed.multi];
+    const parentOf = (n: string) => ed.doc.bones.find((b) => b.name === n)?.parent;
+    const under = (n: string, anc: string) => { for (let p = parentOf(n); p; p = parentOf(p)) if (p === anc) return true; return false; };
+    if (m.length < 1 || m.length > 3) { toast('IK는 Shift로 뼈를 고르세요: 움직일 뼈 1~2개(위에서 아래 순서), 마지막에 목표 뼈. 목표가 없으면 뼈 끝에 새로 만들어 드려요.'); return; }
+    let bones: string[], target: string | null;
+    if (m.length === 3) { bones = m.slice(0, 2); target = m[2]; }
+    else if (m.length === 2 && (parentOf(m[1]) === m[0] || parentOf(m[0]) === m[1])) { bones = parentOf(m[1]) === m[0] ? m : [m[1], m[0]]; target = null; }
+    else if (m.length === 2) { bones = [m[0]]; target = m[1]; }
+    else { bones = [m[0]]; target = null; }
+    // Picked bottom to top: put the parent first.
+    if (bones.length === 2 && parentOf(bones[0]) === bones[1]) bones = [bones[1], bones[0]];
+    if (bones.length === 2 && parentOf(bones[1]) !== bones[0]) { toast('IK 뼈 2개는 부모와 바로 아래 자식이어야 해요.'); return; }
+    if (target && bones.some((b) => b === target || under(target!, b))) { toast('목표 뼈가 IK로 움직일 뼈의 자식이면 안 돼요. 다른 곳에 있는 뼈를 목표로 고르세요.'); return; }
     const name = uniqueConstraint(ed.doc, bones[bones.length - 1] + '-ik');
-    ed.edit('IK 추가', () => { (ed.doc.ik ??= []).push({ name, order: ed.doc.ik?.length ?? 0, bones, target, bendPositive: true }); });
+    let made = '';
+    ed.edit('IK 추가', () => {
+      if (!target) {
+        // Like a rigger would: a target bone at the chain's tip, beside the chain so it doesn't move with it.
+        const end = ed.sk.boneByName.get(bones[bones.length - 1])!;
+        const len = end.data.length ?? 0;
+        const tipX = end.worldX + end.a * len, tipY = end.worldY + end.c * len;
+        const home = parentOf(bones[0]) ?? ed.doc.bones[0].name;
+        const hb = ed.sk.boneByName.get(home)!;
+        const [lx, ly] = hb.worldToLocal(tipX, tipY);
+        made = uniqueBone(ed.doc, bones[bones.length - 1] + '-target');
+        const at = ed.doc.bones.findIndex((b) => b.name === bones[bones.length - 1]) + 1;
+        ed.doc.bones.splice(at, 0, { name: made, parent: home, x: Math.round(lx * 100) / 100, y: Math.round(ly * 100) / 100, color: 'ff3f00ff' } as any);
+        target = made;
+      }
+      (ed.doc.ik ??= []).push({ name, order: ed.doc.ik?.length ?? 0, bones, target: target!, bendPositive: true });
+    });
     ed.select({ kind: 'ik', name });
+    if (made) toast(`뼈 끝에 목표 뼈 "${made}"를 만들고 IK를 걸었어요. 포즈 도구(P)로 목표를 끌어 보세요.`, 6000);
   }
 
   addTransform() {
