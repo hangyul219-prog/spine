@@ -1,0 +1,200 @@
+// App shell: menus, toolbar, panels, shortcuts, file drop and autosave.
+
+import './style.css';
+import { Editor, type Tool } from './state';
+import { Viewport, isTyping } from './viewport';
+import { TreePanel } from './tree';
+import { PropsPanel } from './props';
+import { TimelinePanel } from './timeline';
+import { DrawOrderPanel, ImagesPanel } from './panels';
+import { ddDialog, exportDialog, importFromFiles, newProject, openDialog, saveProjectFile } from './files';
+import { autosave, loadAutosave } from './project';
+import { button, dialog, h, readFiles, toast } from './ui';
+
+const ed = new Editor();
+const vp = new Viewport(ed);
+const tree = new TreePanel(ed);
+const props = new PropsPanel(ed, vp);
+const timeline = new TimelinePanel(ed);
+const fit = () => vp.fit();
+const images = new ImagesPanel(ed, vp, () => openDialog(ed, fit));
+const order = new DrawOrderPanel(ed);
+
+// ---------- toolbar ----------
+const TOOLS: [Tool, string, string, string][] = [
+  ['rotate', '회전', 'R', '뼈를 돌려요'],
+  ['translate', '이동', 'T', '뼈나 이미지를 옮겨요'],
+  ['scale', '크기', 'S', '크기를 바꿔요 (Alt: 한 축만)'],
+  ['pose', '포즈', 'P', '뼈 끝을 마우스로 끌어요. IK 목표는 옮겨져요'],
+  ['create', '뼈 만들기', 'B', '부모 뼈를 고르고 화면에서 끌어서 새 뼈를 만들어요'],
+  ['mesh', '메시', 'M', '메시 점을 고르고 끌어요 (애니메이션에서는 변형 키)'],
+  ['weights', '가중치', 'W', '고른 뼈의 가중치를 붓으로 칠해요 (Alt는 빼기)'],
+];
+
+const menu = (label: string, items: ([string, () => void, string?] | null)[]) => {
+  const list = h('div', { class: 'menu-list' }, items.map((it) => it ? h('button', { class: 'menu-item', onclick: () => { close(); it[1](); } }, h('span', {}, it[0]), it[2] ? h('span', { class: 'kbd' }, it[2]) : null) : h('div', { class: 'menu-sep' })));
+  const root = h('div', { class: 'menu' }, h('button', { class: 'menu-btn', onclick: (e: Event) => { e.stopPropagation(); const open = root.classList.contains('open'); document.querySelectorAll('.menu.open').forEach((m) => m.classList.remove('open')); if (!open) root.classList.add('open'); } }, label), list);
+  const close = () => root.classList.remove('open');
+  return root;
+};
+document.addEventListener('click', () => document.querySelectorAll('.menu.open').forEach((m) => m.classList.remove('open')));
+
+const toolbar = h('div', { class: 'toolbar' });
+function renderToolbar() {
+  toolbar.replaceChildren(
+    h('div', { class: 'brand' }, '스파인 스튜디오'),
+    menu('파일', [
+      ['새로 만들기', () => newProject(ed), 'Ctrl+N'],
+      ['열기 / 가져오기…', () => openDialog(ed, fit), 'Ctrl+O'],
+      ['폴더째 가져오기…', () => openDialog(ed, fit, true)],
+      null,
+      ['프로젝트 저장 (.spinestudio)', () => saveProjectFile(ed), 'Ctrl+S'],
+      null,
+      ['내보내기 (스파인 2.1~4.2)…', () => exportDialog(ed), 'Ctrl+E'],
+      ['다키스트 던전으로 내보내기…', () => ddDialog(ed)],
+    ]),
+    menu('편집', [
+      ['되돌리기', () => ed.doUndo(), 'Ctrl+Z'],
+      ['다시 하기', () => ed.doRedo(), 'Ctrl+Y'],
+      null,
+      ['새 뼈', () => tree.addBone()],
+      ['IK 만들기 (Shift로 뼈 고른 뒤)', () => tree.addIk()],
+      ['물리(흔들림) 추가', () => tree.addPhysics()],
+      ['선택한 것 삭제', () => del(), 'Delete'],
+    ]),
+    menu('보기', [
+      ['화면 맞추기', fit, 'F'],
+      [(ed.showImages ? '✓ ' : '　') + '이미지', () => { ed.showImages = !ed.showImages; ed.emit('ui'); }],
+      [(ed.showBones ? '✓ ' : '　') + '뼈', () => { ed.showBones = !ed.showBones; ed.emit('ui'); }],
+      [(ed.showMesh ? '✓ ' : '　') + '메시 선', () => { ed.showMesh = !ed.showMesh; ed.emit('ui'); }],
+      [(ed.onion ? '✓ ' : '　') + '잔상', () => { ed.onion = !ed.onion; ed.emit('ui'); }],
+    ]),
+    menu('도움말', [['단축키와 사용법', help], ['스파인 버전 지원 안내', versions]]),
+    h('div', { class: 'modes' },
+      button('셋업', () => ed.setMode('setup'), { class: ed.mode === 'setup' ? 'on' : '', title: '뼈대와 이미지 배치 (Tab)' }),
+      button('애니메이션', () => ed.setMode('animate'), { class: ed.mode === 'animate' ? 'on anim' : '', title: '키를 넣어 움직임 만들기 (Tab)' })),
+    h('div', { class: 'tools' }, TOOLS.map(([t, label, key, tip]) => button(`${label}`, () => { ed.tool = t; ed.emit('tool'); }, { class: ed.tool === t ? 'on' : '', title: `${tip} (${key})` }))),
+    h('span', { class: 'grow' }),
+    button('↶', () => ed.doUndo(), { disabled: !ed.canUndo(), title: '되돌리기 (Ctrl+Z)' }),
+    button('↷', () => ed.doRedo(), { disabled: !ed.canRedo(), title: '다시 하기 (Ctrl+Y)' }),
+    h('span', { class: 'proj' + (ed.dirty ? ' dirty' : '') }, ed.projectName + (ed.dirty ? ' •' : '')));
+}
+ed.on((why) => { if (why !== 'time' && why !== 'pose') renderToolbar(); });
+renderToolbar();
+
+// ---------- layout ----------
+const app = document.getElementById('app')!;
+app.append(
+  toolbar,
+  h('div', { class: 'main' },
+    h('div', { class: 'left' }, tree.el, images.el),
+    h('div', { class: 'center' }, vp.el, timeline.el),
+    h('div', { class: 'right' }, props.el, order.el)));
+
+// ---------- shortcuts ----------
+function del() {
+  if (ed.mode === 'animate' && ed.selKeys.size) timeline.deleteSelected();
+  else tree.deleteSel();
+}
+window.addEventListener('keydown', (e) => {
+  if (isTyping()) return;
+  const mod = e.ctrlKey || e.metaKey;
+  const k = e.key.toLowerCase();
+  if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? ed.doRedo() : ed.doUndo(); return; }
+  if (mod && k === 'y') { e.preventDefault(); ed.doRedo(); return; }
+  if (mod && k === 's') { e.preventDefault(); saveProjectFile(ed); return; }
+  if (mod && k === 'o') { e.preventDefault(); openDialog(ed, fit); return; }
+  if (mod && k === 'e') { e.preventDefault(); exportDialog(ed); return; }
+  if (mod && k === 'n') { e.preventDefault(); newProject(ed); return; }
+  if (mod && k === 'c') { if (ed.selKeys.size) { e.preventDefault(); timeline.copyKeys(); } return; }
+  if (mod && k === 'v') { e.preventDefault(); timeline.pasteKeys(); return; }
+  if (mod) return;
+  const tool: Record<string, Tool> = { r: 'rotate', t: 'translate', s: 'scale', p: 'pose', b: 'create', m: 'mesh', w: 'weights' };
+  if (tool[k]) { ed.tool = tool[k]; ed.emit('tool'); return; }
+  if (k === 'f') { fit(); return; }
+  if (e.key === 'Tab') { e.preventDefault(); ed.setMode(ed.mode === 'setup' ? 'animate' : 'setup'); return; }
+  if (e.code === 'Space' && ed.mode === 'animate') { e.preventDefault(); timeline.togglePlay(); return; }
+  if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); del(); return; }
+  if (k === 'k' && ed.mode === 'animate' && ed.sel?.kind === 'bone') { const n = ed.sel.name; ed.edit('키', () => ed.keyBone(n, ['rotate', 'translate', 'scale'])); return; }
+  if (e.key === ',' ) { ed.setTime(Math.max(0, ed.time - 1 / ed.fps)); return; }
+  if (e.key === '.') { ed.setTime(ed.time + 1 / ed.fps); return; }
+  if (e.key === 'Home') { ed.setTime(0); return; }
+  if (e.key === 'End') { ed.setTime(ed.duration); return; }
+  if (e.key === 'Escape') { ed.select(null); vp.selVerts.clear(); return; }
+});
+
+// ---------- drop files anywhere ----------
+window.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); document.body.classList.add('dropping'); } });
+window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dropping'); });
+window.addEventListener('drop', async (e) => {
+  document.body.classList.remove('dropping');
+  if (!e.dataTransfer?.files.length) return;
+  e.preventDefault();
+  const files = await collect(e.dataTransfer);
+  await importFromFiles(ed, files, fit);
+});
+
+/** Reads dropped files, including whole folders. */
+async function collect(dt: DataTransfer): Promise<Record<string, Uint8Array>> {
+  const entries = [...dt.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean) as FileSystemEntry[];
+  if (!entries.length) return readFiles([...dt.files]);
+  const out: Record<string, Uint8Array> = {};
+  const walk = async (en: FileSystemEntry, path: string): Promise<void> => {
+    if (en.isFile) {
+      const f = await new Promise<File>((res, rej) => (en as FileSystemFileEntry).file(res, rej));
+      out[path + f.name] = new Uint8Array(await f.arrayBuffer());
+    } else if (en.isDirectory) {
+      const reader = (en as FileSystemDirectoryEntry).createReader();
+      let batch: FileSystemEntry[];
+      do { batch = await new Promise((res, rej) => reader.readEntries(res, rej)); for (const c of batch) await walk(c, path + en.name + '/'); } while (batch.length);
+    }
+  };
+  for (const en of entries) await walk(en, '');
+  return out;
+}
+
+// ---------- autosave ----------
+const pngCache = new WeakMap();
+let saveTimer = 0;
+ed.on((why) => {
+  if (!why.startsWith('doc:') && why !== 'images' && why !== 'rename') return;
+  clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => autosave(ed.doc, ed.images, ed.projectName, pngCache).catch((e) => console.warn('autosave', e)), 1500);
+});
+window.addEventListener('beforeunload', (e) => { if (ed.dirty) { e.preventDefault(); } });
+
+(async () => {
+  const last = await loadAutosave();
+  if (last && last.doc.bones?.length) {
+    ed.load(last.doc, last.images, last.name);
+    ed.dirty = false;
+    setTimeout(fit, 50);
+    toast('지난번 작업을 이어서 열었어요. 새로 시작하려면 파일 > 새로 만들기.');
+  } else setTimeout(fit, 50);
+})();
+
+// ---------- help ----------
+function help() {
+  dialog('사용법', h('div', { class: 'help' },
+    h('h4', {}, '기본 흐름'),
+    h('ol', {},
+      h('li', {}, 'PSD나 PNG를 창에 끌어다 놓아요. PSD는 레이어가 그대로 슬롯이 되고, 그룹 이름에 [bone]을 붙이면 뼈가 돼요.'),
+      h('li', {}, '셋업 모드에서 B로 뼈를 끌어 만들고, 이미지를 뼈 위로 끌거나 슬롯을 구조 목록에서 뼈로 끌어 붙여요.'),
+      h('li', {}, '휘어야 하는 그림은 속성 > 외곽선 메시 > 자동 가중치. W로 가중치를 다듬어요.'),
+      h('li', {}, 'Tab으로 애니메이션 모드로 가서 시간을 옮기고 뼈를 돌리면 키가 자동으로 들어가요. 키를 고르고 곡선을 바꿔 부드럽게 만들어요.'),
+      h('li', {}, '파일 > 내보내기에서 게임에 맞는 스파인 버전을 골라요. 다키스트 던전은 전용 메뉴를 써요.')),
+    h('h4', {}, '단축키'),
+    h('div', { class: 'kbd-list' },
+      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], [', .', '이전 / 다음 프레임'], ['K', '선택한 뼈 키 넣기'], ['F / 더블클릭', '화면 맞추기'], ['Shift+클릭', '여러 개 고르기'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
+    [['닫기', () => {}]]);
+}
+function versions() {
+  dialog('스파인 버전 지원', h('div', { class: 'help' },
+    h('p', {}, '읽기: JSON은 2.x, 3.0~3.8, 4.0~4.2를 모두 읽어 4.2 형식으로 바꿔요. 바이너리 .skel은 2.1(다키스트 던전), 3.7, 3.8, 4.0, 4.1, 4.2를 읽어요.'),
+    h('p', {}, '쓰기: JSON은 4.2, 4.1, 4.0, 3.8, 3.7, 3.6, 3.5, 3.4, 3.0, 2.1로 내보내요. 바이너리는 2.1, 3.8, 4.2로 써요.'),
+    h('p', {}, '낮은 버전에 없는 기능은 내보낼 때 빼거나 비슷하게 바꾸고, 무엇을 바꿨는지 알려 드려요. 예: 4.2 물리는 4.1 이하에서 빠지고, 3.x에서는 180도 넘게 도는 회전 키를 나눠서 저장해요.')),
+  [['닫기', () => {}]]);
+}
+
+// For automation and debugging from the browser console.
+(window as any).studio = { ed, vp, tree, props, timeline, images, order };

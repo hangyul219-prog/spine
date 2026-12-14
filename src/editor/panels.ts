@@ -1,0 +1,111 @@
+// Images panel (drag onto the stage to make a slot) and the draw order panel.
+
+import { addImageSlot, moveSlot } from '../model/ops';
+import { offsetsFromDrawOrder } from '../pose/skeleton';
+import type { Editor } from './state';
+import { button, clear, h, toast } from './ui';
+import type { Viewport } from './viewport';
+
+export class ImagesPanel {
+  el = h('div', { class: 'panel images' });
+  private body = h('div', { class: 'img-grid' });
+  constructor(private ed: Editor, private vp: Viewport, onImport: () => void) {
+    this.el.append(h('div', { class: 'panel-head' }, '이미지', h('span', { class: 'grow' }), button('넣기…', onImport, { title: 'PNG·PSD·아틀라스·스파인 파일' })), this.body);
+    ed.on((why) => { if (why === 'images' || why === 'load' || why.startsWith('doc:psd') || why === 'doc:undo' || why === 'doc:redo') this.render(); });
+    this.render();
+    // Dropping an image card on the stage.
+    vp.el.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('text/x-image')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+    vp.el.addEventListener('drop', (e) => {
+      const name = e.dataTransfer?.getData('text/x-image');
+      if (!name) return;
+      e.preventDefault(); e.stopPropagation();
+      const r = vp.el.getBoundingClientRect();
+      this.place(name, vp.toWorld(e.clientX - r.left, e.clientY - r.top));
+    });
+  }
+
+  place(name: string, world?: [number, number]) {
+    const ed = this.ed, img = ed.images.get(name);
+    if (!img) return;
+    if (ed.mode !== 'setup') { ed.setMode('setup'); }
+    const bone = ed.sel?.kind === 'bone' ? ed.sel.name : ed.doc.bones[0].name;
+    let slot = '';
+    ed.edit('이미지 배치', () => { slot = addImageSlot(ed.doc, ed.sk, bone, name, img.w, img.h, world); });
+    ed.select({ kind: 'slot', name: slot });
+    toast(`"${bone}" 뼈에 슬롯 "${slot}"을 만들었어요.`);
+  }
+
+  render() {
+    const ed = this.ed;
+    clear(this.body);
+    if (!ed.images.size) { this.body.append(h('div', { class: 'muted pad' }, 'PNG나 PSD를 이 창에 끌어다 놓거나 "넣기…"를 누르세요.')); return; }
+    const used = new Set<string>();
+    for (const sk of ed.doc.skins ?? []) for (const atts of Object.values(sk.attachments ?? {})) for (const [k, a] of Object.entries(atts)) used.add(((a as any).path ?? (a as any).name ?? k) as string);
+    for (const [n, e] of ed.images) {
+      const c = h('canvas', { width: 56, height: 56 }) as HTMLCanvasElement;
+      const s = Math.min(56 / e.w, 56 / e.h, 1);
+      c.getContext('2d')!.drawImage(e.canvas, (56 - e.w * s) / 2, (56 - e.h * s) / 2, e.w * s, e.h * s);
+      const card = h('div', { class: 'img-card' + (used.has(n) ? ' used' : ''), title: `${n} (${e.w}×${e.h})\n화면으로 끌어다 놓거나 더블클릭하면 선택한 뼈에 붙어요.`, draggable: true }, c, h('span', {}, n.split('/').pop()!));
+      card.addEventListener('dragstart', (ev) => { ev.dataTransfer!.setData('text/x-image', n); ev.dataTransfer!.effectAllowed = 'copy'; });
+      card.addEventListener('dblclick', () => this.place(n));
+      this.body.append(card);
+    }
+    void this.vp;
+  }
+}
+
+/** Setup draw order, or the keyed draw order at the current time in animate mode. */
+export class DrawOrderPanel {
+  el = h('div', { class: 'panel draworder' });
+  private body = h('div', { class: 'list' });
+  constructor(private ed: Editor) {
+    this.el.append(h('div', { class: 'panel-head' }, '그리는 순서', h('span', { class: 'grow muted' }, '위가 앞')), this.body);
+    ed.on((why) => { if (why !== 'pose' && !(why === 'time' && ed.playing)) this.render(); });
+    this.render();
+  }
+
+  render() {
+    const ed = this.ed;
+    clear(this.body);
+    const anim = ed.mode === 'animate' && ed.current;
+    const order = (anim ? ed.sk.drawOrder : ed.sk.slots).map((s) => s.data.name);
+    const top = [...order].reverse();
+    top.forEach((n, i) => {
+      const sel = ed.sel?.kind === 'slot' && ed.sel.name === n;
+      const row = h('div', { class: 'list-row' + (sel ? ' sel' : ''), draggable: true },
+        h('span', { class: 'grow', onclick: () => ed.select({ kind: 'slot', name: n }) }, n),
+        button('▲', () => this.move(n, +1), { title: '앞으로' }),
+        button('▼', () => this.move(n, -1), { title: '뒤로' }));
+      row.addEventListener('dragstart', (e) => e.dataTransfer!.setData('text/x-order', n));
+      row.addEventListener('dragover', (e) => { if (e.dataTransfer!.types.includes('text/x-order')) e.preventDefault(); });
+      row.addEventListener('drop', (e) => { const m = e.dataTransfer!.getData('text/x-order'); if (m && m !== n) this.moveTo(m, order.length - 1 - i); });
+      this.body.append(row);
+    });
+    if (anim) this.body.prepend(h('div', { class: 'info' }, '애니메이션 모드: 바꾸면 지금 시간에 순서 키가 들어가요.'));
+  }
+
+  private move(name: string, dir: number) {
+    const ed = this.ed;
+    const order = (ed.mode === 'animate' && ed.current ? ed.sk.drawOrder : ed.sk.slots).map((s) => s.data.name);
+    const i = order.indexOf(name), j = i + dir;
+    if (j < 0 || j >= order.length) return;
+    this.moveTo(name, j);
+  }
+
+  private moveTo(name: string, index: number) {
+    const ed = this.ed;
+    if (ed.mode === 'animate' && ed.current) {
+      const order = ed.sk.drawOrder.map((s) => s.data.name).filter((n) => n !== name);
+      order.splice(index, 0, name);
+      const setup = ed.sk.slots.map((s) => s.data.name);
+      const offsets = offsetsFromDrawOrder(setup, order);
+      ed.edit('순서 키', () => {
+        const a = ed.current!; a.drawOrder ??= [];
+        const t = Math.round(ed.time * 1e4) / 1e4;
+        const k = a.drawOrder.find((q) => Math.abs((q.time ?? 0) - t) < 1e-4);
+        if (k) { if (offsets.length) k.offsets = offsets; else delete k.offsets; }
+        else { a.drawOrder.push({ ...(t ? { time: t } : {}), ...(offsets.length ? { offsets } : {}) }); a.drawOrder.sort((p, q) => (p.time ?? 0) - (q.time ?? 0)); }
+      });
+    } else ed.edit('그리는 순서', () => moveSlot(ed.doc, name, index));
+  }
+}

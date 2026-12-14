@@ -65,11 +65,73 @@ function upgradeCurves(keys: any[], channels: ((k: any) => number)[], percent = 
 }
 
 /** Downgrades 4.x absolute curves to one normalized curve per key, using the channel that moves most. */
-function downgradeCurves(keys: any[], channels: ((k: any) => number)[], style: '3.8' | 'array', percent = false) {
+/** True when the curve of the channel that moves most also gives every other channel within a hair. */
+function fits(k: any, n: any, c: number[], channels: ((k: any) => number)[]) {
+  const t0 = time(k), t1 = time(n);
+  let best = 0, bestD = -1;
+  channels.forEach((ch, j) => { const d = Math.abs(ch(n) - ch(k)); if (d > bestD) { bestD = d; best = j; } });
+  const vb0 = channels[best](k), vb1 = channels[best](n), dvb = vb1 - vb0;
+  // A normalized curve can't move when both ends hold the same value.
+  if (Math.abs(dvb) < 1e-6 && channels.some((_, j) => Math.abs(c[j * 4 + 1] - vb0) > 0.005 || Math.abs(c[j * 4 + 3] - vb0) > 0.005)) return false;
+  for (let j = 0; j < channels.length; j++) {
+    if (j === best) continue;
+    const v0 = channels[j](k), v1 = channels[j](n), dv = v1 - v0;
+    for (let q = 1; q < 8; q++) {
+      const t = t0 + (t1 - t0) * q / 8;
+      const exact = channelAt(t0, v0, t1, v1, c, j * 4, t);
+      const shape = Math.abs(dvb) > 1e-9 ? (channelAt(t0, vb0, t1, vb1, c, best * 4, t) - vb0) / dvb : (t - t0) / (t1 - t0);
+      if (Math.abs(v0 + shape * dv - exact) > Math.max(0.005, Math.abs(dv) * 0.002)) return false;
+    }
+  }
+  return true;
+}
+
+const cubic = (a: number, b: number, c: number, d: number, s: number) => {
+  const r = 1 - s;
+  return r * r * r * a + 3 * r * r * s * b + 3 * r * s * s * c + s * s * s * d;
+};
+/** Bezier parameter where the curve's time reaches `t` (time is monotonic for Spine curves). */
+function solveS(x0: number, x1: number, x2: number, x3: number, t: number) {
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (cubic(x0, x1, x2, x3, m) < t) lo = m; else hi = m; }
+  return (lo + hi) / 2;
+}
+/** Value of one channel of a 4.x curve at time t. */
+function channelAt(t0: number, v0: number, t1: number, v1: number, c: number[], o: number, t: number) {
+  const s = solveS(t0, c[o], c[o + 2], t1, t);
+  return cubic(v0, c[o + 1], c[o + 3], v1, s);
+}
+/** De Casteljau split of one channel at time t: control points of the left and right halves. */
+function splitChannel(t0: number, v0: number, t1: number, v1: number, c: number[], o: number, t: number) {
+  const s = solveS(t0, c[o], c[o + 2], t1, t);
+  const lerp = (a: number[], b: number[]) => [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s];
+  const p0 = [t0, v0], p1 = [c[o], c[o + 1]], p2 = [c[o + 2], c[o + 3]], p3 = [t1, v1];
+  const a = lerp(p0, p1), b = lerp(p1, p2), e = lerp(p2, p3), f = lerp(a, b), g = lerp(b, e), m = lerp(f, g);
+  return { left: [a[0], a[1], f[0], f[1]], right: [g[0], g[1], e[0], e[1]], value: m[1] };
+}
+
+/**
+ * 4.x curves → 3.x normalized curves. 3.x has one curve per key, so when the channels of a key
+ * (x and y, or the mixes) follow different curves the segment is split at its middle, exactly,
+ * until one curve fits every channel. `fields` names the channels so split keys can be written.
+ */
+function downgradeCurves(keys: any[], channels: ((k: any) => number)[], style: '3.8' | 'array', percent = false, fields?: string[]) {
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i], n = keys[i + 1], c = k.curve;
     if (c === 'stepped' || !Array.isArray(c) || !n) { if (c !== 'stepped') delete k.curve; continue; }
     const t0 = time(k), t1 = time(n), dt = t1 - t0 || 1;
+    if (fields && channels.length && c.length >= channels.length * 4 && t1 - t0 > 1 / 240 && !fits(k, n, c, channels)) {
+      const tm = (t0 + t1) / 2, mid: any = { time: tm }, left: number[] = [], right: number[] = [];
+      channels.forEach((ch, j) => {
+        const sp = splitChannel(t0, ch(k), t1, ch(n), c, j * 4, tm);
+        mid[fields[j]] = sp.value; left.push(...sp.left); right.push(...sp.right);
+      });
+      for (const f of Object.keys(k)) if (!(f in mid) && f !== 'curve' && f !== 'time' && typeof k[f] !== 'number') mid[f] = k[f];
+      k.curve = left; mid.curve = right;
+      keys.splice(i + 1, 0, mid);
+      i--;
+      continue;
+    }
     let best = 0, bestD = -1;
     const chs = percent ? [() => 0] : channels;
     chs.forEach((ch, j) => { const d = percent ? 1 : Math.abs(ch(n) - ch(k)); if (d > bestD && c.length >= j * 4 + 4) { bestD = d; best = j; } });
@@ -177,6 +239,9 @@ export function importJson(src: any): Converted {
         upgradeCurves(keys, [v('mixRotate', 1), v('mixX', 1), v('mixY', 1), v('mixScaleX', 1), v('mixScaleY', 1), v('mixShearY', 1)]);
         for (const k of keys) if ('mixX' in k && !('mixY' in k)) k.mixY = k.mixX;
       }
+      // Path constraint keys sit under "paths" before 3.8.
+      if (a.paths && !a.path) { a.path = a.paths; }
+      delete a.paths;
       for (const tls of Object.values(a.path ?? {}) as any[]) {
         for (const name of ['position', 'spacing']) {
           for (const k of tls[name] ?? []) { if (name in k) { k.value = k[name]; delete k[name]; } }
@@ -262,13 +327,13 @@ export function exportJson(doc: SpineDoc, target: ExportVersion): { json: any; w
         mergeSplit(tls, 'shear', 'shearx', 'sheary', 0);
         if (tls.rotate) {
           tls.rotate = splitLongRotations(tls.rotate, () => warn.add(`${animName}: 180도 넘는 회전은 ${target}에서 짧은 쪽으로 돌아서 중간 키를 넣었어요.`));
-          downgradeCurves(tls.rotate, [v('value')], style);
+          downgradeCurves(tls.rotate, [v('value')], style, false, ['value']);
           for (const k of tls.rotate) { k.angle = k.value ?? 0; delete k.value; }
         }
-        if (tls.translate) downgradeCurves(tls.translate, [v('x'), v('y')], style);
-        if (tls.shear) downgradeCurves(tls.shear, [v('x'), v('y')], style);
+        if (tls.translate) downgradeCurves(tls.translate, [v('x'), v('y')], style, false, ['x', 'y']);
+        if (tls.shear) downgradeCurves(tls.shear, [v('x'), v('y')], style, false, ['x', 'y']);
         if (tls.scale) {
-          downgradeCurves(tls.scale, [v('x', 1), v('y', 1)], style);
+          downgradeCurves(tls.scale, [v('x', 1), v('y', 1)], style, false, ['x', 'y']);
           if (lt(tv, 3, 0)) {
             const b = boneSetup.get(boneName) ?? {}, sx = b.scaleX ?? 1, sy = b.scaleY ?? 1;
             for (const k of tls.scale) { k.x = sx * (k.x ?? 1) - sx + 1; k.y = sy * (k.y ?? 1) - sy + 1; }
@@ -291,18 +356,19 @@ export function exportJson(doc: SpineDoc, target: ExportVersion): { json: any; w
           delete tls.rgba2;
         }
       }
-      for (const keys of Object.values(a.ik ?? {}) as any[][]) downgradeCurves(keys, [v('mix', 1), v('softness')], style);
+      for (const keys of Object.values(a.ik ?? {}) as any[][]) downgradeCurves(keys, [v('mix', 1), v('softness')], style, false, ['mix', 'softness']);
       for (const keys of Object.values(a.transform ?? {}) as any[][]) {
-        downgradeCurves(keys, [v('mixRotate', 1), v('mixX', 1), v('mixY', 1), v('mixScaleX', 1), v('mixScaleY', 1), v('mixShearY', 1)], style);
+        downgradeCurves(keys, [v('mixRotate', 1), v('mixX', 1), v('mixY', 1), v('mixScaleX', 1), v('mixScaleY', 1), v('mixShearY', 1)], style, false, ['mixRotate', 'mixX', 'mixY', 'mixScaleX', 'mixScaleY', 'mixShearY']);
         for (const k of keys) back(k);
       }
       for (const tls of Object.values(a.path ?? {}) as any[]) {
         for (const name of ['position', 'spacing']) if (tls[name]) {
-          downgradeCurves(tls[name], [v('value')], style);
+          downgradeCurves(tls[name], [v('value')], style, false, ['value']);
           for (const k of tls[name]) { k[name] = k.value; delete k.value; }
         }
-        if (tls.mix) { downgradeCurves(tls.mix, [v('mixRotate', 1), v('mixX', 1), v('mixY', 1)], style); for (const k of tls.mix) back(k); }
+        if (tls.mix) { downgradeCurves(tls.mix, [v('mixRotate', 1), v('mixX', 1), v('mixY', 1)], style, false, ['mixRotate', 'mixX', 'mixY']); for (const k of tls.mix) back(k); }
       }
+      if (lt(tv, 3, 8) && a.path) { a.paths = a.path; delete a.path; }
       for (const slots of Object.values(a.deform ?? {}) as any[]) for (const atts of Object.values(slots) as any[]) for (const keys of Object.values(atts) as any[][]) downgradeCurves(keys, [], style, true);
     }
     if (lt(tv, 3, 8)) {

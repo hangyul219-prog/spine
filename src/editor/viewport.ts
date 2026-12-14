@@ -1,0 +1,592 @@
+// The stage: camera, drawing (WebGL attachments + 2D overlay for bones and handles) and mouse tools.
+
+import { imagePath, isMesh, isRegion, isWeighted, uniqueName, type MeshAttachment, type RegionAttachment } from '../model/doc';
+import { readWeights, writeWeights } from '../model/mesh';
+import { setKey } from '../model/keys';
+import { Skeleton, applyAnimation, deformLength, meshWorld, type Bone } from '../pose/skeleton';
+import { distToSegment, slotGeometry, uvAt, type Geo } from './geometry';
+import { GLRenderer, type View } from './gl';
+import { round, type Editor } from './state';
+
+const RAD = Math.PI / 180;
+
+export class Viewport {
+  el: HTMLDivElement;
+  private bg: HTMLCanvasElement;
+  private glc: HTMLCanvasElement;
+  private ov: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private bgx: CanvasRenderingContext2D;
+  gl: GLRenderer;
+  cam = { x: 0, y: 150, zoom: 1 };
+  private w = 100; private h = 100;
+  private mouse = { x: 0, y: 0, wx: 0, wy: 0 };
+  private drag: null | { kind: string; sx: number; sy: number; wx: number; wy: number; data: any } = null;
+  private spaceDown = false;
+  /** Selected mesh vertices (indices) while the mesh tool is on. */
+  selVerts = new Set<number>();
+  brush = { size: 40, strength: 0.08, add: true };
+  hint = '';
+  private last = performance.now();
+
+  constructor(private ed: Editor) {
+    this.el = document.createElement('div');
+    this.el.className = 'stage';
+    this.bg = document.createElement('canvas');
+    this.glc = document.createElement('canvas');
+    this.ov = document.createElement('canvas');
+    for (const c of [this.bg, this.glc, this.ov]) this.el.appendChild(c);
+    this.ctx = this.ov.getContext('2d')!;
+    this.bgx = this.bg.getContext('2d')!;
+    this.gl = new GLRenderer(this.glc);
+    this.ov.tabIndex = 0;
+    this.bindEvents();
+    new ResizeObserver(() => this.resize()).observe(this.el);
+    const loop = (now: number) => {
+      const dt = Math.min(0.1, (now - this.last) / 1000);
+      this.last = now;
+      if (ed.playing) ed.tick(dt);
+      else if (ed.sk.physics.length && ed.mode === 'animate') ed.pose(dt);
+      this.draw();
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+
+  private resize() {
+    const r = this.el.getBoundingClientRect();
+    this.w = Math.max(10, r.width); this.h = Math.max(10, r.height);
+    const dpr = window.devicePixelRatio || 1;
+    for (const c of [this.bg, this.ov]) { c.width = Math.round(this.w * dpr); c.height = Math.round(this.h * dpr); c.style.width = this.w + 'px'; c.style.height = this.h + 'px'; }
+    this.glc.style.width = this.w + 'px'; this.glc.style.height = this.h + 'px';
+  }
+
+  toScreen(wx: number, wy: number): [number, number] { return [(wx - this.cam.x) * this.cam.zoom + this.w / 2, this.h / 2 - (wy - this.cam.y) * this.cam.zoom]; }
+  toWorld(sx: number, sy: number): [number, number] { return [(sx - this.w / 2) / this.cam.zoom + this.cam.x, (this.h / 2 - sy) / this.cam.zoom + this.cam.y]; }
+
+  /** Frames the whole skeleton. */
+  fit() {
+    const sk = this.ed.sk;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const grow = (x: number, y: number) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); };
+    for (const s of sk.slots) { const g = slotGeometry(sk, s); if (g) for (let i = 0; i < g.verts.length; i += 2) grow(g.verts[i], g.verts[i + 1]); }
+    for (const b of sk.bones) { grow(b.worldX, b.worldY); grow(...b.tip()); }
+    if (!isFinite(x0)) { this.cam = { x: 0, y: 150, zoom: 1 }; return; }
+    const pad = 80;
+    this.cam.x = (x0 + x1) / 2; this.cam.y = (y0 + y1) / 2;
+    this.cam.zoom = Math.max(0.05, Math.min(8, Math.min((this.w - pad) / Math.max(1, x1 - x0), (this.h - pad) / Math.max(1, y1 - y0))));
+  }
+
+  // ---------- drawing ----------
+
+  draw() {
+    const ed = this.ed, sk = ed.sk;
+    const view: View = { ...this.cam, w: this.w, h: this.h };
+    this.drawGrid();
+    this.gl.begin(view);
+    if (ed.showImages) {
+      if (ed.onion && ed.mode === 'animate' && ed.current) {
+        const ghost = new Skeleton(ed.doc);
+        ghost.skin = ed.skin;
+        const step = 1 / ed.fps * 3;
+        for (const [dt, tint] of [[-2 * step, [1, 0.4, 0.4, 0.15]], [-step, [1, 0.5, 0.5, 0.25]], [step, [0.4, 0.7, 1, 0.25]], [2 * step, [0.4, 0.6, 1, 0.15]]] as [number, number[]][]) {
+          const t = ed.time + dt;
+          if (t < 0 || t > ed.duration) continue;
+          applyAnimation(ghost, ed.current, t);
+          ghost.updateWorld();
+          this.gl.drawSkeleton(ghost, ed.images, tint);
+        }
+      }
+      this.gl.drawSkeleton(sk, ed.images);
+    }
+    this.gl.end();
+    this.drawOverlay();
+  }
+
+  private drawGrid() {
+    const c = this.bgx, dpr = window.devicePixelRatio || 1;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.fillStyle = '#23262d'; c.fillRect(0, 0, this.w, this.h);
+    let step = 50 * this.cam.zoom;
+    while (step < 20) step *= 2;
+    while (step > 160) step /= 2;
+    const [ox, oy] = this.toScreen(0, 0);
+    c.strokeStyle = '#2b2f37'; c.lineWidth = 1; c.beginPath();
+    for (let x = ox % step; x < this.w; x += step) { c.moveTo(Math.round(x) + 0.5, 0); c.lineTo(Math.round(x) + 0.5, this.h); }
+    for (let y = oy % step; y < this.h; y += step) { c.moveTo(0, Math.round(y) + 0.5); c.lineTo(this.w, Math.round(y) + 0.5); }
+    c.stroke();
+    c.strokeStyle = '#3a404b'; c.beginPath();
+    c.moveTo(ox + 0.5, 0); c.lineTo(ox + 0.5, this.h); c.moveTo(0, oy + 0.5); c.lineTo(this.w, oy + 0.5); c.stroke();
+  }
+
+  private drawOverlay() {
+    const ed = this.ed, sk = ed.sk, c = this.ctx, dpr = window.devicePixelRatio || 1;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, this.w, this.h);
+    const sel = ed.sel;
+    // Selected attachment outline.
+    const selSlot = sel?.kind === 'slot' ? sel.name : sel?.kind === 'attachment' ? sel.slot : null;
+    if (selSlot) {
+      const s = sk.slotByName.get(selSlot);
+      const g = s && slotGeometry(sk, s);
+      if (g) this.outline(g, '#5fb3ff');
+    }
+    // Missing images get a dashed box so you can still find them.
+    for (const s of sk.drawOrder) {
+      const g = slotGeometry(sk, s);
+      if (g && !ed.images.has(g.image)) { c.setLineDash([4, 3]); this.outline(g, '#8a93a6'); c.setLineDash([]); }
+    }
+    // Mesh wireframe.
+    const g = this.selectedMeshGeo();
+    if (g && (ed.showMesh || ed.tool === 'mesh' || ed.tool === 'weights')) this.drawMesh(g);
+    if (ed.showBones) this.drawBones();
+    // IK lines.
+    for (const k of sk.ik) {
+      const last = k.bones[k.bones.length - 1];
+      const [ax, ay] = this.toScreen(k.bones[0].worldX, k.bones[0].worldY);
+      const [tx, ty] = this.toScreen(k.target.worldX, k.target.worldY);
+      c.strokeStyle = 'rgba(255,170,60,0.7)'; c.setLineDash([5, 4]); c.beginPath(); c.moveTo(ax, ay); c.lineTo(tx, ty); c.stroke(); c.setLineDash([]);
+      const [lx, ly] = this.toScreen(...last.tip());
+      c.fillStyle = '#ffaa3c'; c.beginPath(); c.arc(lx, ly, 3, 0, 7); c.fill();
+      c.strokeStyle = '#ffaa3c'; c.beginPath(); c.arc(tx, ty, 9, 0, 7); c.stroke();
+    }
+    // Rotate gizmo around the selected bone.
+    if (sel?.kind === 'bone' && ed.tool === 'rotate') {
+      const b = sk.boneByName.get(sel.name);
+      if (b) { const [x, y] = this.toScreen(b.worldX, b.worldY); c.strokeStyle = 'rgba(95,179,255,0.35)'; c.beginPath(); c.arc(x, y, 42, 0, 7); c.stroke(); }
+    }
+    if (ed.tool === 'weights' && g) { c.strokeStyle = 'rgba(255,255,255,0.6)'; c.beginPath(); c.arc(this.mouse.x, this.mouse.y, this.brush.size, 0, 7); c.stroke(); }
+    if (this.drag?.kind === 'create') {
+      const d = this.drag.data;
+      const [ax, ay] = this.toScreen(d.wx, d.wy);
+      c.strokeStyle = '#7dff9a'; c.beginPath(); c.moveTo(ax, ay); c.lineTo(this.mouse.x, this.mouse.y); c.stroke();
+    }
+    // Mode frame and hint.
+    if (ed.mode === 'animate') { c.strokeStyle = '#e0544b'; c.lineWidth = 3; c.strokeRect(1.5, 1.5, this.w - 3, this.h - 3); c.lineWidth = 1; }
+    c.fillStyle = '#9aa3b5'; c.font = '12px system-ui, sans-serif';
+    c.fillText(`${this.hint}  x ${this.mouse.wx.toFixed(1)}  y ${this.mouse.wy.toFixed(1)}  ${Math.round(this.cam.zoom * 100)}%`, 10, this.h - 10);
+  }
+
+  private outline(g: Geo, color: string) {
+    const c = this.ctx, v = g.verts;
+    c.strokeStyle = color; c.lineWidth = 1.5; c.beginPath();
+    const n = g.mesh ? g.hull : 4;
+    for (let i = 0; i < n; i++) { const [x, y] = this.toScreen(v[i * 2], v[i * 2 + 1]); i ? c.lineTo(x, y) : c.moveTo(x, y); }
+    c.closePath(); c.stroke(); c.lineWidth = 1;
+  }
+
+  selectedMeshGeo(): Geo | null {
+    const s = this.ed.sel;
+    const slotName = s?.kind === 'attachment' ? s.slot : s?.kind === 'slot' ? s.name : null;
+    if (!slotName) return null;
+    const slot = this.ed.sk.slotByName.get(slotName);
+    if (!slot) return null;
+    const g = slotGeometry(this.ed.sk, slot);
+    return g?.mesh ? g : null;
+  }
+
+  private drawMesh(g: Geo) {
+    const c = this.ctx, v = g.verts, t = g.tris;
+    const m = this.ed.sk.attachment(g.slot) as MeshAttachment;
+    const weightBone = this.ed.tool === 'weights' && this.ed.sel?.kind === 'attachment' ? this.weightBoneIndex() : -1;
+    if (weightBone >= 0 && isWeighted(m)) {
+      // Heat map of the chosen bone's weight.
+      const ws = readWeights(m);
+      for (let i = 0; i < t.length; i += 3) {
+        const w = (ws[t[i]].find((q) => q.bone === weightBone)?.w ?? 0) + (ws[t[i + 1]].find((q) => q.bone === weightBone)?.w ?? 0) + (ws[t[i + 2]].find((q) => q.bone === weightBone)?.w ?? 0);
+        c.fillStyle = heat(w / 3);
+        c.beginPath();
+        for (let j = 0; j < 3; j++) { const [x, y] = this.toScreen(v[t[i + j] * 2], v[t[i + j] * 2 + 1]); j ? c.lineTo(x, y) : c.moveTo(x, y); }
+        c.closePath(); c.fill();
+      }
+    }
+    c.strokeStyle = 'rgba(120,200,255,0.55)'; c.beginPath();
+    for (let i = 0; i < t.length; i += 3) for (let j = 0; j < 3; j++) {
+      const a = t[i + j], b = t[i + ((j + 1) % 3)];
+      const [x0, y0] = this.toScreen(v[a * 2], v[a * 2 + 1]), [x1, y1] = this.toScreen(v[b * 2], v[b * 2 + 1]);
+      c.moveTo(x0, y0); c.lineTo(x1, y1);
+    }
+    c.stroke();
+    for (let i = 0; i < v.length / 2; i++) {
+      const [x, y] = this.toScreen(v[i * 2], v[i * 2 + 1]);
+      c.fillStyle = this.selVerts.has(i) ? '#ffe14d' : i < g.hull ? '#5fb3ff' : '#cfe8ff';
+      c.fillRect(x - 3, y - 3, 6, 6);
+    }
+  }
+
+  weightBoneIndex(): number {
+    const name = this.ed.multi[this.ed.multi.length - 1];
+    return name ? this.ed.sk.boneByName.get(name)?.index ?? -1 : -1;
+  }
+
+  private drawBones() {
+    const ed = this.ed, sk = ed.sk, c = this.ctx;
+    const selName = ed.sel?.kind === 'bone' ? ed.sel.name : null;
+    for (const b of sk.bones) {
+      const [x, y] = this.toScreen(b.worldX, b.worldY);
+      const [tx, ty] = this.toScreen(...b.tip());
+      const len = Math.hypot(tx - x, ty - y);
+      const isSel = b.data.name === selName, inMulti = ed.multi.includes(b.data.name);
+      const base = (b.data.color as string | undefined) ? '#' + (b.data.color as string).slice(0, 6) : '#c8ced9';
+      const col = isSel ? '#5fb3ff' : inMulti ? '#8fd0ff' : base;
+      if (b.parent) {
+        const [px, py] = this.toScreen(b.parent.worldX, b.parent.worldY);
+        c.strokeStyle = 'rgba(200,206,217,0.15)'; c.beginPath(); c.moveTo(px, py); c.lineTo(x, y); c.stroke();
+      }
+      if (len > 2) {
+        const ang = Math.atan2(ty - y, tx - x), wdt = Math.min(7, len * 0.15);
+        const nx = -Math.sin(ang) * wdt, ny = Math.cos(ang) * wdt;
+        const mx = x + (tx - x) * 0.15, my = y + (ty - y) * 0.15;
+        c.fillStyle = isSel ? 'rgba(95,179,255,0.55)' : 'rgba(200,206,217,0.35)';
+        c.strokeStyle = col;
+        c.beginPath(); c.moveTo(x, y); c.lineTo(mx + nx, my + ny); c.lineTo(tx, ty); c.lineTo(mx - nx, my - ny); c.closePath(); c.fill(); c.stroke();
+      }
+      c.fillStyle = col; c.beginPath(); c.arc(x, y, isSel ? 4.5 : 3.5, 0, 7); c.fill();
+      if (len <= 2) { c.strokeStyle = col; c.beginPath(); c.arc(x, y, 7, 0, 7); c.stroke(); }
+    }
+    for (const p of sk.physics) {
+      const [x, y] = this.toScreen(p.bone.worldX, p.bone.worldY);
+      c.strokeStyle = '#c38bff'; c.beginPath(); c.arc(x, y, 6, 0, 7); c.stroke();
+    }
+  }
+
+  // ---------- picking ----------
+
+  pickBone(sx: number, sy: number): Bone | null {
+    let best: Bone | null = null, bd = 8;
+    for (const b of this.ed.sk.bones) {
+      const [x, y] = this.toScreen(b.worldX, b.worldY), [tx, ty] = this.toScreen(...b.tip());
+      const d = Math.min(distToSegment(sx, sy, x, y, tx, ty), Math.hypot(sx - x, sy - y) - 2);
+      if (d < bd) { bd = d; best = b; }
+    }
+    return best;
+  }
+
+  pickSlot(wx: number, wy: number): Geo | null {
+    const sk = this.ed.sk;
+    for (let i = sk.drawOrder.length - 1; i >= 0; i--) {
+      const g = slotGeometry(sk, sk.drawOrder[i]);
+      if (!g) continue;
+      const uv = uvAt(g, wx, wy);
+      if (!uv) continue;
+      const img = this.ed.images.get(g.image);
+      if (!img) return g;
+      const px = Math.floor(uv[0] * img.w), py = Math.floor(uv[1] * img.h);
+      const a = img.canvas.getContext('2d', { willReadFrequently: true })!.getImageData(Math.max(0, Math.min(img.w - 1, px)), Math.max(0, Math.min(img.h - 1, py)), 1, 1).data[3];
+      if (a > 12) return g;
+    }
+    return null;
+  }
+
+  // ---------- input ----------
+
+  private bindEvents() {
+    const ov = this.ov;
+    ov.addEventListener('contextmenu', (e) => e.preventDefault());
+    ov.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const [wx, wy] = this.toWorld(e.offsetX, e.offsetY);
+      const f = Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015));
+      this.cam.zoom = Math.max(0.02, Math.min(40, this.cam.zoom * f));
+      const [nx, ny] = this.toWorld(e.offsetX, e.offsetY);
+      this.cam.x += wx - nx; this.cam.y += wy - ny;
+    }, { passive: false });
+    window.addEventListener('keydown', (e) => { if (e.code === 'Space' && !isTyping()) { this.spaceDown = true; } });
+    window.addEventListener('keyup', (e) => { if (e.code === 'Space') this.spaceDown = false; });
+    ov.addEventListener('pointerdown', (e) => this.down(e));
+    ov.addEventListener('pointermove', (e) => this.move(e));
+    ov.addEventListener('pointerup', (e) => this.up(e));
+    ov.addEventListener('pointercancel', () => { if (this.drag) { this.ed.cancel(); this.drag = null; } });
+    ov.addEventListener('dblclick', () => this.fit());
+  }
+
+  private down(e: PointerEvent) {
+    this.ov.focus();
+    this.ov.setPointerCapture(e.pointerId);
+    const ed = this.ed, sx = e.offsetX, sy = e.offsetY, [wx, wy] = this.toWorld(sx, sy);
+    if (e.button === 1 || e.button === 2 || this.spaceDown) { this.drag = { kind: 'pan', sx, sy, wx, wy, data: { ...this.cam } }; return; }
+    if (e.button !== 0) return;
+    const tool = ed.tool;
+
+    if ((tool === 'mesh' || tool === 'weights') && this.selectedMeshGeo()) {
+      const g = this.selectedMeshGeo()!;
+      if (tool === 'weights') { this.drag = { kind: 'paint', sx, sy, wx, wy, data: { g } }; ed.begin(); this.paint(g, sx, sy, e.altKey); return; }
+      let hit = -1, hd = 8;
+      for (let i = 0; i < g.verts.length / 2; i++) { const [x, y] = this.toScreen(g.verts[i * 2], g.verts[i * 2 + 1]); const d = Math.hypot(x - sx, y - sy); if (d < hd) { hd = d; hit = i; } }
+      if (hit >= 0) {
+        if (e.shiftKey) { this.selVerts.has(hit) ? this.selVerts.delete(hit) : this.selVerts.add(hit); }
+        else if (!this.selVerts.has(hit)) { this.selVerts.clear(); this.selVerts.add(hit); }
+        this.drag = { kind: 'verts', sx, sy, wx, wy, data: { g, verts: Float32Array.from(g.verts), deform: g.slot.deform?.slice() ?? null } };
+        ed.begin();
+        return;
+      }
+      if (!e.shiftKey) this.selVerts.clear();
+      this.drag = { kind: 'box', sx, sy, wx, wy, data: { g } };
+      return;
+    }
+
+    if (tool === 'create') {
+      if (ed.mode !== 'setup') { this.hint = '뼈는 셋업 모드에서 만들어요.'; return; }
+      const parentName = ed.sel?.kind === 'bone' ? ed.sel.name : 'root';
+      this.drag = { kind: 'create', sx, sy, wx, wy, data: { parent: parentName, wx, wy } };
+      return;
+    }
+
+    // Pick: bone first (if bones are shown), then attachments.
+    const bone = ed.showBones ? this.pickBone(sx, sy) : null;
+    const curBone = ed.sel?.kind === 'bone' ? ed.sk.boneByName.get(ed.sel.name) : null;
+    const nearSelected = curBone && (bone === curBone || (tool === 'rotate' && Math.hypot(...sub(this.toScreen(curBone.worldX, curBone.worldY), [sx, sy])) < 46));
+    if (bone && !nearSelected) ed.select({ kind: 'bone', name: bone.data.name }, e.shiftKey);
+    else if (!bone && !nearSelected) {
+      const g = this.pickSlot(wx, wy);
+      if (g) {
+        if (ed.mode === 'animate') ed.select({ kind: 'bone', name: g.slot.bone.data.name });
+        else ed.select({ kind: 'attachment', slot: g.slot.data.name, name: g.key });
+      } else if (!e.shiftKey) { ed.select(null); }
+    }
+    if (e.shiftKey) return;
+    const s = ed.sel;
+    if (s?.kind === 'bone') {
+      const b = ed.sk.boneByName.get(s.name)!;
+      const ikTarget = (ed.doc.ik ?? []).some((c) => c.target === s.name);
+      this.drag = { kind: tool === 'pose' ? (ikTarget ? 'translate' : 'pose') : tool, sx, sy, wx, wy, data: { bone: s.name, x: b.x, y: b.y, rotation: b.rotation, scaleX: b.scaleX, scaleY: b.scaleY, ox: b.worldX, oy: b.worldY, parentDet: b.parent?.det ?? 1, tipLocal: b.worldToLocal(wx, wy) } };
+      ed.begin();
+    } else if (s?.kind === 'attachment' && ed.mode === 'setup') {
+      const slot = ed.sk.slotByName.get(s.slot)!;
+      const a = ed.sk.attachment(slot);
+      if (isRegion(a)) {
+        const [lx, ly] = slot.bone.worldToLocal(wx, wy);
+        const [cx, cy] = slot.bone.localToWorld(a.x ?? 0, a.y ?? 0);
+        this.drag = { kind: 'att-' + tool, sx, sy, wx, wy, data: { slot: s.slot, key: s.name, x: a.x ?? 0, y: a.y ?? 0, rotation: a.rotation ?? 0, scaleX: a.scaleX ?? 1, scaleY: a.scaleY ?? 1, lx, ly, cx, cy } };
+        ed.begin();
+      }
+    }
+  }
+
+  private move(e: PointerEvent) {
+    const sx = e.offsetX, sy = e.offsetY;
+    const [wx, wy] = this.toWorld(sx, sy);
+    this.mouse = { x: sx, y: sy, wx, wy };
+    const d = this.drag;
+    if (!d) return;
+    const ed = this.ed;
+    if (d.kind === 'pan') { this.cam.x = d.data.x - (sx - d.sx) / this.cam.zoom; this.cam.y = d.data.y + (sy - d.sy) / this.cam.zoom; return; }
+    if (d.kind === 'create' || d.kind === 'box') return;
+    if (d.kind === 'paint') { this.paint(d.data.g, sx, sy, e.altKey); return; }
+    if (d.kind === 'verts') { this.moveVerts(d, wx, wy); return; }
+    const fine = e.shiftKey ? 0.2 : 1;
+    if (d.kind.startsWith('att-')) { this.dragAttachment(d, wx, wy, fine); return; }
+    const b = ed.sk.boneByName.get(d.data.bone);
+    if (!b) return;
+    const v = d.data;
+    const setup = ed.mode === 'setup';
+    const bd = b.data;
+    if (d.kind === 'rotate' || d.kind === 'pose') {
+      const a0 = Math.atan2(d.wy - v.oy, d.wx - v.ox), a1 = Math.atan2(wy - v.oy, wx - v.ox);
+      let delta = (a1 - a0) / RAD;
+      if (d.kind === 'pose') {
+        // Point the bone's tip at the mouse.
+        const tipAng = Math.atan2(b.c, b.a);
+        delta = (Math.atan2(wy - v.oy, wx - v.ox) - tipAng) / RAD + (b.rotation - v.rotation);
+      }
+      delta = ((delta + 540) % 360) - 180;
+      const rot = round(v.rotation + delta * fine * (v.parentDet < 0 ? -1 : 1));
+      if (setup) bd.rotation = round(rot - 0) || undefined;
+      else { b.rotation = rot; ed.keyBone(bd.name, ['rotate']); }
+    } else if (d.kind === 'translate') {
+      const nwx = v.ox + (wx - d.wx) * fine, nwy = v.oy + (wy - d.wy) * fine;
+      const [lx, ly] = b.parent ? b.parent.worldToLocal(nwx, nwy) : [nwx - ed.sk.x, nwy - ed.sk.y];
+      if (setup) { bd.x = round(lx) || undefined; bd.y = round(ly) || undefined; }
+      else { b.x = lx; b.y = ly; ed.keyBone(bd.name, ['translate']); }
+    } else if (d.kind === 'scale') {
+      const [l0x, l0y] = v.tipLocal;
+      const [l1x, l1y] = b.worldToLocal(wx, wy);
+      // Bone-local axes are already scaled; compare to the start position in the start frame.
+      const r0 = Math.hypot(d.wx - v.ox, d.wy - v.oy) || 1, r1 = Math.hypot(wx - v.ox, wy - v.oy);
+      let fx = 1 + (r1 / r0 - 1) * fine, fy = fx;
+      if (e.altKey && Math.abs(l0x) > 1e-3 && Math.abs(l0y) > 1e-3) {
+        const [cx, cy] = [l1x * b.scaleX / v.scaleX, l1y * b.scaleY / v.scaleY];
+        fx = cx / l0x; fy = cy / l0y;
+        if (Math.abs(l0x) < Math.abs(l0y) * 0.3) fx = 1;
+        if (Math.abs(l0y) < Math.abs(l0x) * 0.3) fy = 1;
+      }
+      if (setup) { bd.scaleX = round(v.scaleX * fx); bd.scaleY = round(v.scaleY * fy); if (bd.scaleX === 1) delete bd.scaleX; if (bd.scaleY === 1) delete bd.scaleY; }
+      else { b.scaleX = v.scaleX * fx; b.scaleY = v.scaleY * fy; ed.keyBone(bd.name, ['scale']); }
+    }
+    if (setup) ed.rebuild(); else ed.pose();
+    ed.emit('pose');
+  }
+
+  private dragAttachment(d: NonNullable<Viewport['drag']>, wx: number, wy: number, fine: number) {
+    const ed = this.ed, v = d.data;
+    const slot = ed.sk.slotByName.get(v.slot)!;
+    const a = ed.sk.attachment(slot) as RegionAttachment;
+    const bone = slot.bone;
+    const tool = d.kind.slice(4);
+    if (tool === 'translate') {
+      const [lx, ly] = bone.worldToLocal(wx, wy);
+      a.x = round(v.x + (lx - v.lx) * fine); a.y = round(v.y + (ly - v.ly) * fine);
+    } else if (tool === 'rotate' || tool === 'pose') {
+      const a0 = Math.atan2(d.wy - v.cy, d.wx - v.cx), a1 = Math.atan2(wy - v.cy, wx - v.cx);
+      const delta = (((a1 - a0) / RAD + 540) % 360) - 180;
+      a.rotation = round(v.rotation + delta * fine * (bone.det < 0 ? -1 : 1));
+    } else if (tool === 'scale') {
+      const r0 = Math.hypot(d.wx - v.cx, d.wy - v.cy) || 1, r1 = Math.hypot(wx - v.cx, wy - v.cy);
+      const f = 1 + (r1 / r0 - 1) * fine;
+      a.scaleX = round(v.scaleX * f); a.scaleY = round(v.scaleY * f);
+    }
+    ed.rebuild(); ed.emit('pose');
+  }
+
+  private moveVerts(d: NonNullable<Viewport['drag']>, wx: number, wy: number) {
+    const ed = this.ed, g: Geo = d.data.g;
+    const slot = ed.sk.slotByName.get(g.slot.data.name)!;
+    const m = ed.sk.attachment(slot) as MeshAttachment;
+    const dx = wx - d.wx, dy = wy - d.wy;
+    const start: Float32Array = d.data.verts;
+    if (ed.mode === 'setup') {
+      if (!isWeighted(m)) {
+        for (const i of this.selVerts) {
+          const [lx, ly] = slot.bone.worldToLocal(start[i * 2] + dx, start[i * 2 + 1] + dy);
+          m.vertices[i * 2] = round(lx); m.vertices[i * 2 + 1] = round(ly);
+        }
+      } else {
+        const ws = readWeights(m);
+        d.data.ws0 ??= readWeights(m).map((l) => l.map((q) => ({ ...q })));
+        for (const i of this.selVerts) ws[i] = d.data.ws0[i].map((q: any) => {
+          const b = ed.sk.bones[q.bone];
+          const [bx, by] = b.localToWorld(q.x, q.y);
+          const [lx, ly] = b.worldToLocal(bx + dx, by + dy);
+          return { ...q, x: lx, y: ly };
+        });
+        m.vertices = writeWeights(ws);
+      }
+      ed.rebuild();
+    } else {
+      // Animate: deform offsets, keyed at the current time.
+      const len = deformLength(m);
+      const base: number[] = d.data.deform ?? new Array(len).fill(0);
+      const def = base.slice();
+      if (!isWeighted(m)) {
+        for (const i of this.selVerts) {
+          const bx = m.vertices[i * 2] + base[i * 2], by = m.vertices[i * 2 + 1] + base[i * 2 + 1];
+          const [wx0, wy0] = slot.bone.localToWorld(bx, by);
+          const [lx, ly] = slot.bone.worldToLocal(wx0 + dx, wy0 + dy);
+          def[i * 2] = round(lx - m.vertices[i * 2]); def[i * 2 + 1] = round(ly - m.vertices[i * 2 + 1]);
+        }
+      } else {
+        const ws = readWeights(m);
+        let f = 0;
+        ws.forEach((inf, i) => {
+          for (const q of inf) {
+            if (this.selVerts.has(i)) {
+              const b = ed.sk.bones[q.bone];
+              // Move each influence by the same world delta in its bone's frame.
+              const [ox, oy] = b.localToWorld(0, 0), [px, py] = b.worldToLocal(ox + dx, oy + dy);
+              def[f] = round(base[f] + px); def[f + 1] = round(base[f + 1] + py);
+            }
+            f += 2;
+          }
+        });
+      }
+      const anim = ed.current!;
+      const skin = ed.skin ?? 'default';
+      anim.attachments ??= {};
+      const tl = (((anim.attachments[skin] ??= {})[slot.data.name] ??= {})[g.key] ??= {});
+      const keys = (tl.deform ??= []);
+      let first = def.findIndex((v) => v !== 0), last = def.length - 1;
+      while (last >= 0 && def[last] === 0) last--;
+      if (first < 0) setKey(keys, 'deform', ed.time, { offset: undefined, vertices: undefined });
+      else setKey(keys, 'deform', ed.time, { offset: first || undefined, vertices: def.slice(first, last + 1) });
+      ed.pose();
+    }
+    ed.emit('pose');
+  }
+
+  private paint(g: Geo, sx: number, sy: number, subtract: boolean) {
+    const ed = this.ed;
+    const slot = ed.sk.slotByName.get(g.slot.data.name)!;
+    const m = ed.sk.attachment(slot) as MeshAttachment;
+    const bi = this.weightBoneIndex();
+    if (bi < 0 || !isWeighted(m) || ed.mode !== 'setup') { this.hint = '가중치를 칠할 뼈를 고르고(Shift+클릭), 메시에 가중치를 먼저 붙여 주세요.'; return; }
+    const ws = readWeights(m);
+    const verts = meshWorld(ed.sk, slot, m);
+    const bone = ed.sk.bones[bi];
+    let changed = false;
+    for (let i = 0; i < ws.length; i++) {
+      const [x, y] = this.toScreen(verts[i * 2], verts[i * 2 + 1]);
+      const dist = Math.hypot(x - sx, y - sy);
+      if (dist > this.brush.size) continue;
+      const amt = this.brush.strength * (1 - dist / this.brush.size) * (subtract || !this.brush.add ? -1 : 1);
+      const inf = ws[i];
+      let q = inf.find((p) => p.bone === bi);
+      if (!q) {
+        if (amt <= 0) continue;
+        const [lx, ly] = bone.worldToLocal(verts[i * 2], verts[i * 2 + 1]);
+        q = { bone: bi, x: lx, y: ly, w: 0 };
+        inf.push(q);
+      }
+      const others = inf.filter((p) => p !== q);
+      const nw = Math.max(0, Math.min(1, q.w + amt));
+      const rest = others.reduce((s, p) => s + p.w, 0);
+      if (others.length === 0 && nw < 1) continue; // nothing to give the remainder to
+      q.w = nw;
+      for (const p of others) p.w = rest > 1e-6 ? (p.w / rest) * (1 - nw) : (1 - nw) / others.length;
+      ws[i] = inf.filter((p) => p.w > 0.001);
+      const s = ws[i].reduce((t, p) => t + p.w, 0) || 1;
+      for (const p of ws[i]) p.w /= s;
+      changed = true;
+    }
+    if (changed) { m.vertices = writeWeights(ws); ed.rebuild(); ed.emit('pose'); }
+  }
+
+  private up(e: PointerEvent) {
+    const d = this.drag;
+    this.drag = null;
+    if (!d) return;
+    const ed = this.ed;
+    const [wx, wy] = this.toWorld(e.offsetX, e.offsetY);
+    if (d.kind === 'pan') return;
+    if (d.kind === 'box') {
+      const g: Geo = d.data.g;
+      const [x0, y0, x1, y1] = [Math.min(d.sx, e.offsetX), Math.min(d.sy, e.offsetY), Math.max(d.sx, e.offsetX), Math.max(d.sy, e.offsetY)];
+      for (let i = 0; i < g.verts.length / 2; i++) { const [x, y] = this.toScreen(g.verts[i * 2], g.verts[i * 2 + 1]); if (x >= x0 && x <= x1 && y >= y0 && y <= y1) this.selVerts.add(i); }
+      ed.emit('pose');
+      return;
+    }
+    if (d.kind === 'create') {
+      const parent = ed.sk.boneByName.get(d.data.parent)!;
+      const len = Math.hypot(wx - d.wx, wy - d.wy);
+      ed.edit('뼈 만들기', () => {
+        const name = uniqueName('bone', (n) => ed.doc.bones.some((b) => b.name === n));
+        const [lx, ly] = parent.worldToLocal(d.wx, d.wy);
+        const worldAng = len > 2 ? Math.atan2(wy - d.wy, wx - d.wx) / RAD : parent.worldRotationX;
+        const rot = worldAng - parent.worldRotationX;
+        const scale = parent.worldScaleX || 1;
+        const idx = ed.doc.bones.findIndex((b) => b.name === parent.data.name);
+        // Insert after the parent's subtree so parents stay before children.
+        let at = idx + 1;
+        const desc = new Set([parent.data.name]);
+        while (at < ed.doc.bones.length && desc.has(ed.doc.bones[at].parent ?? '')) { desc.add(ed.doc.bones[at].name); at++; }
+        const bd: any = { name, parent: parent.data.name, x: round(lx), y: round(ly), rotation: round(((rot + 540) % 360) - 180) };
+        if (len > 2) bd.length = round(len / scale);
+        for (const k of ['x', 'y', 'rotation']) if (!bd[k]) delete bd[k];
+        ed.doc.bones.splice(at, 0, bd);
+        ed.sel = { kind: 'bone', name }; ed.multi = [name];
+      });
+      return;
+    }
+    const labels: Record<string, string> = { rotate: '회전', translate: '이동', scale: '크기', pose: '포즈', verts: '정점 이동', paint: '가중치 칠하기' };
+    ed.commit(labels[d.kind] ?? labels[d.kind.slice(4)] ?? '편집');
+  }
+}
+
+const sub = (a: [number, number], b: [number, number]): [number, number] => [a[0] - b[0], a[1] - b[1]];
+export const isTyping = () => { const a = document.activeElement; return !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT' || (a as HTMLElement).isContentEditable); };
+
+function heat(w: number) {
+  const r = Math.round(255 * Math.min(1, w * 2)), b = Math.round(255 * Math.min(1, (1 - w) * 2));
+  return `rgba(${r},${Math.round(80 * (1 - Math.abs(w - 0.5) * 2))},${b},0.45)`;
+}
+
+export { imagePath, isMesh };

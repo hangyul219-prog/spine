@@ -1,0 +1,224 @@
+// Document operations that keep every reference consistent (names, bone indices in weighted meshes,
+// keys in animations, constraints and skins).
+
+import { defaultSkin, isMesh, isRegion, isWeighted, uniqueName, type BoneData, type MeshAttachment, type SpineDoc } from './doc';
+import { readWeights, writeWeights } from './mesh';
+import { offsetsFromDrawOrder, drawOrderFromOffsets, type Skeleton } from '../pose/skeleton';
+
+const constraintLists = (doc: SpineDoc) => [doc.ik ?? [], (doc.transform ?? []) as any[], (doc.path ?? []) as any[], doc.physics ?? []] as any[][];
+
+export function boneTaken(doc: SpineDoc, n: string) { return doc.bones.some((b) => b.name === n); }
+export function slotTaken(doc: SpineDoc, n: string) { return (doc.slots ?? []).some((b) => b.name === n); }
+export function constraintTaken(doc: SpineDoc, n: string) { return constraintLists(doc).some((l) => l.some((c) => c.name === n)); }
+
+export function renameBone(doc: SpineDoc, from: string, to: string) {
+  if (from === to || boneTaken(doc, to) || !to) return false;
+  for (const b of doc.bones) { if (b.name === from) b.name = to; if (b.parent === from) b.parent = to; }
+  for (const s of doc.slots ?? []) if (s.bone === from) s.bone = to;
+  for (const l of constraintLists(doc)) for (const c of l) {
+    if (Array.isArray(c.bones)) c.bones = c.bones.map((n: string) => (n === from ? to : n));
+    if (c.target === from) c.target = to;
+    if (c.bone === from) c.bone = to;
+  }
+  for (const s of doc.skins ?? []) if (Array.isArray(s.bones)) s.bones = (s.bones as string[]).map((n) => (n === from ? to : n));
+  for (const a of Object.values(doc.animations ?? {})) if (a.bones?.[from]) { a.bones[to] = a.bones[from]; delete a.bones[from]; }
+  return true;
+}
+
+export function renameSlot(doc: SpineDoc, from: string, to: string) {
+  if (from === to || slotTaken(doc, to) || !to) return false;
+  for (const s of doc.slots ?? []) if (s.name === from) s.name = to;
+  for (const c of (doc.path ?? []) as any[]) if (c.target === from) c.target = to;
+  for (const sk of doc.skins ?? []) if (sk.attachments?.[from]) { sk.attachments[to] = sk.attachments[from]; delete sk.attachments[from]; }
+  for (const a of Object.values(doc.animations ?? {})) {
+    if (a.slots?.[from]) { a.slots[to] = a.slots[from]; delete a.slots[from]; }
+    for (const sl of Object.values(a.attachments ?? {})) if (sl[from]) { sl[to] = sl[from]; delete sl[from]; }
+    for (const k of a.drawOrder ?? []) for (const o of k.offsets ?? []) if (o.slot === from) o.slot = to;
+  }
+  return true;
+}
+
+export function renameAttachment(doc: SpineDoc, slot: string, from: string, to: string) {
+  if (from === to || !to) return false;
+  for (const sk of doc.skins ?? []) {
+    const atts = sk.attachments?.[slot];
+    if (!atts?.[from] || atts[to]) continue;
+    const a = atts[from];
+    // Keep the image link when the key was also the image name.
+    if ((isRegion(a) || isMesh(a)) && !a.path && !a.name) a.path = from;
+    atts[to] = a; delete atts[from];
+  }
+  for (const s of doc.slots ?? []) if (s.name === slot && s.attachment === from) s.attachment = to;
+  for (const a of Object.values(doc.animations ?? {})) {
+    for (const k of a.slots?.[slot]?.attachment ?? []) if (k.name === from) k.name = to;
+    for (const sl of Object.values(a.attachments ?? {})) if (sl[slot]?.[from]) { sl[slot][to] = sl[slot][from]; delete sl[slot][from]; }
+  }
+  return true;
+}
+
+/** Bone indices in weighted meshes follow the bones array; call after reordering or removing bones. */
+function remapWeights(doc: SpineDoc, oldNames: string[]) {
+  const idx = new Map(doc.bones.map((b, i) => [b.name, i]));
+  for (const sk of doc.skins ?? []) for (const atts of Object.values(sk.attachments ?? {})) for (const a of Object.values(atts)) {
+    if (!isMesh(a) || !isWeighted(a)) continue;
+    const ws = readWeights(a).map((inf) => {
+      const kept = inf.map((q) => ({ ...q, bone: idx.get(oldNames[q.bone]) ?? -1 })).filter((q) => q.bone >= 0);
+      const s = kept.reduce((t, q) => t + q.w, 0) || 1;
+      return kept.map((q) => ({ ...q, w: q.w / s }));
+    });
+    (a as MeshAttachment).vertices = writeWeights(ws.map((inf) => (inf.length ? inf : [{ bone: 0, x: 0, y: 0, w: 1 }])));
+  }
+}
+
+/** Keeps parents before children (Spine requires it). */
+export function sortBones(doc: SpineDoc) {
+  const old = doc.bones.map((b) => b.name);
+  const byParent = new Map<string, BoneData[]>();
+  for (const b of doc.bones) if (b.parent) (byParent.get(b.parent) ?? byParent.set(b.parent, []).get(b.parent)!).push(b);
+  const out: BoneData[] = [];
+  const visit = (b: BoneData) => { out.push(b); for (const c of byParent.get(b.name) ?? []) visit(c); };
+  for (const b of doc.bones) if (!b.parent) visit(b);
+  if (out.map((b) => b.name).join('\u0000') === old.join('\u0000')) return;
+  doc.bones = out;
+  remapWeights(doc, old);
+}
+
+export function descendants(doc: SpineDoc, name: string): Set<string> {
+  const out = new Set([name]);
+  let grew = true;
+  while (grew) { grew = false; for (const b of doc.bones) if (b.parent && out.has(b.parent) && !out.has(b.name)) { out.add(b.name); grew = true; } }
+  return out;
+}
+
+export function deleteBone(doc: SpineDoc, name: string) {
+  if (doc.bones[0]?.name === name) return false;
+  const gone = descendants(doc, name);
+  const old = doc.bones.map((b) => b.name);
+  doc.bones = doc.bones.filter((b) => !gone.has(b.name));
+  for (const s of [...(doc.slots ?? [])]) if (gone.has(s.bone)) deleteSlot(doc, s.name);
+  for (const key of ['ik', 'transform', 'path'] as const) {
+    const list = (doc[key] ?? []) as any[];
+    for (const c of [...list]) if (c.bones?.some((n: string) => gone.has(n)) || gone.has(c.target)) deleteConstraint(doc, c.name);
+  }
+  for (const c of [...(doc.physics ?? [])]) if (gone.has(c.bone)) deleteConstraint(doc, c.name);
+  for (const s of doc.skins ?? []) if (Array.isArray(s.bones)) s.bones = (s.bones as string[]).filter((n) => !gone.has(n));
+  for (const a of Object.values(doc.animations ?? {})) for (const n of gone) delete a.bones?.[n];
+  remapWeights(doc, old);
+  return true;
+}
+
+export function deleteSlot(doc: SpineDoc, name: string) {
+  doc.slots = (doc.slots ?? []).filter((s) => s.name !== name);
+  for (const sk of doc.skins ?? []) delete sk.attachments?.[name];
+  for (const a of Object.values(doc.animations ?? {})) {
+    delete a.slots?.[name];
+    for (const sl of Object.values(a.attachments ?? {})) delete sl[name];
+    for (const k of a.drawOrder ?? []) if (k.offsets) k.offsets = k.offsets.filter((o) => o.slot !== name);
+  }
+  // Draw order keys hold offsets from setup order, which just changed; rebuild them from the names.
+  fixDrawOrderKeys(doc);
+}
+
+export function deleteConstraint(doc: SpineDoc, name: string) {
+  for (const key of ['ik', 'transform', 'path', 'physics'] as const) {
+    const list = doc[key] as any[] | undefined;
+    if (!list) continue;
+    const i = list.findIndex((c) => c.name === name);
+    if (i >= 0) list.splice(i, 1);
+    if (!list.length) delete doc[key];
+  }
+  for (const a of Object.values(doc.animations ?? {})) {
+    delete a.ik?.[name]; delete a.physics?.[name];
+    delete (a as any).transform?.[name]; delete (a as any).path?.[name];
+  }
+}
+
+export function deleteAttachment(doc: SpineDoc, skin: string, slot: string, key: string) {
+  const sk = doc.skins?.find((s) => s.name === skin);
+  if (sk?.attachments?.[slot]) { delete sk.attachments[slot][key]; if (!Object.keys(sk.attachments[slot]).length) delete sk.attachments[slot]; }
+  const stillThere = doc.skins?.some((s) => s.attachments?.[slot]?.[key]);
+  if (!stillThere) for (const s of doc.slots ?? []) if (s.name === slot && s.attachment === key) delete s.attachment;
+}
+
+/** Moves a bone under a new parent without moving it on screen. */
+export function reparentBone(doc: SpineDoc, sk: Skeleton, name: string, parent: string) {
+  if (descendants(doc, name).has(parent)) return false;
+  const b = sk.boneByName.get(name), p = sk.boneByName.get(parent);
+  const bd = doc.bones.find((x) => x.name === name);
+  if (!b || !p || !bd || bd.parent === undefined) return false;
+  const [lx, ly] = p.worldToLocal(b.worldX, b.worldY);
+  const worldRot = b.worldRotationX, pRot = p.worldRotationX;
+  const sx = b.worldScaleX / (p.worldScaleX || 1);
+  const sy = Math.hypot(b.b, b.d) / (Math.hypot(p.b, p.d) || 1);
+  bd.parent = parent;
+  bd.x = r2(lx); bd.y = r2(ly);
+  bd.rotation = r2(((worldRot - pRot + 540) % 360) - 180);
+  if (Math.abs(sx - 1) > 1e-3) bd.scaleX = r3(sx); else delete bd.scaleX;
+  if (Math.abs(sy - 1) > 1e-3) bd.scaleY = r3(sy); else delete bd.scaleY;
+  sortBones(doc);
+  return true;
+}
+
+/** Changes a slot's setup draw order position, keeping animated draw orders the same. */
+export function moveSlot(doc: SpineDoc, name: string, to: number) {
+  const slots = doc.slots ?? [];
+  const i = slots.findIndex((s) => s.name === name);
+  if (i < 0) return;
+  const before = slots.map((s) => s.name);
+  const finals = keyedOrders(doc, before);
+  const [s] = slots.splice(i, 1);
+  slots.splice(Math.max(0, Math.min(slots.length, to)), 0, s);
+  restoreOrders(doc, finals);
+}
+
+function keyedOrders(doc: SpineDoc, setup: string[]) {
+  const fake = setup.map((n, i) => ({ data: { name: n }, index: i }) as any);
+  const out: { keys: any; order: string[] }[] = [];
+  for (const a of Object.values(doc.animations ?? {})) for (const k of a.drawOrder ?? []) out.push({ keys: k, order: drawOrderFromOffsets(fake, k.offsets).map((s: any) => s.data.name) });
+  return out;
+}
+function restoreOrders(doc: SpineDoc, finals: { keys: any; order: string[] }[]) {
+  const setup = (doc.slots ?? []).map((s) => s.name);
+  for (const f of finals) {
+    const order = f.order.filter((n) => setup.includes(n));
+    for (const n of setup) if (!order.includes(n)) order.push(n);
+    const offs = offsetsFromDrawOrder(setup, order);
+    if (offs.length) f.keys.offsets = offs; else delete f.keys.offsets;
+  }
+}
+function fixDrawOrderKeys(doc: SpineDoc) {
+  const setup = (doc.slots ?? []).map((s) => s.name);
+  for (const a of Object.values(doc.animations ?? {})) for (const k of a.drawOrder ?? []) {
+    const fake = setup.map((n, i) => ({ data: { name: n }, index: i }) as any);
+    const order = drawOrderFromOffsets(fake, (k.offsets ?? []).filter((o) => setup.includes(o.slot))).map((s: any) => s.data.name);
+    const offs = offsetsFromDrawOrder(setup, order);
+    if (offs.length) k.offsets = offs; else delete k.offsets;
+  }
+}
+
+/** Adds a slot with a region showing an image, placed at a world point (default: on the bone). */
+export function addImageSlot(doc: SpineDoc, sk: Skeleton, bone: string, image: string, w: number, h: number, world?: [number, number]): string {
+  const b = sk.boneByName.get(bone) ?? sk.bones[0];
+  const base = image.split('/').pop()!;
+  const name = uniqueName(base, (n) => slotTaken(doc, n));
+  doc.slots ??= [];
+  doc.slots.push({ name, bone: b.data.name, attachment: base });
+  const skin = defaultSkin(doc);
+  const region: any = { width: w, height: h };
+  if (base !== image) region.path = image;
+  if (world) { const [lx, ly] = b.worldToLocal(...world); region.x = r2(lx); region.y = r2(ly); }
+  // Undo the bone's world rotation so the image shows upright.
+  const rot = -b.worldRotationX;
+  if (Math.abs(rot) > 0.01) region.rotation = r2(rot);
+  const sx = b.worldScaleX, sy = Math.hypot(b.b, b.d);
+  if (Math.abs(sx - 1) > 1e-3) region.scaleX = r3(1 / sx);
+  if (Math.abs(sy - 1) > 1e-3) region.scaleY = r3(1 / sy);
+  (skin.attachments![name] ??= {})[base] = region;
+  return name;
+}
+
+export function uniqueBone(doc: SpineDoc, base: string) { return uniqueName(base, (n) => boneTaken(doc, n)); }
+export function uniqueConstraint(doc: SpineDoc, base: string) { return uniqueName(base, (n) => constraintTaken(doc, n)); }
+
+const r2 = (v: number) => Math.round(v * 100) / 100;
+const r3 = (v: number) => Math.round(v * 1000) / 1000;

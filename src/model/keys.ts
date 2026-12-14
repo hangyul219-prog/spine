@@ -1,0 +1,170 @@
+// Keyframe editing on 4.x timelines. Curves in 4.x are absolute (time, value) handles, so every edit
+// first turns them into 0..1 handles, changes keys, then turns them back. That keeps easing shapes intact
+// when keys move or values change.
+
+import { parseColor, type AnimationData, type Key } from './doc';
+
+export type Getter = (k: Key) => number;
+const num = (f: string, d: number): Getter => (k) => (typeof k[f] === 'number' ? (k[f] as number) : d);
+const col = (field: string, i: number): Getter => (k) => parseColor(k[field] as string)[i];
+
+/** Channel readers for a timeline by name. `percent` means one 0..1 curve (deform-style). */
+export function channels(name: string): { get: Getter[]; percent?: boolean; curve: boolean } {
+  switch (name) {
+    case 'rotate': case 'translatex': case 'translatey': case 'shearx': case 'sheary': case 'alpha':
+      return { get: [num('value', 0)], curve: true };
+    case 'scalex': case 'scaley': return { get: [num('value', 1)], curve: true };
+    case 'translate': case 'shear': return { get: [num('x', 0), num('y', 0)], curve: true };
+    case 'scale': return { get: [num('x', 1), num('y', 1)], curve: true };
+    case 'rgba': return { get: [0, 1, 2, 3].map((i) => col('color', i)), curve: true };
+    case 'rgb': return { get: [0, 1, 2].map((i) => col('color', i)), curve: true };
+    case 'rgba2': return { get: [0, 1, 2, 3].map((i) => col('light', i)).concat([0, 1, 2].map((i) => col('dark', i))), curve: true };
+    case 'ik': return { get: [num('mix', 1), num('softness', 0)], curve: true };
+    case 'deform': return { get: [], percent: true, curve: true };
+    case 'inertia': case 'strength': case 'damping': case 'mass': case 'wind': case 'gravity': case 'mix':
+      return { get: [num('value', 0)], curve: true };
+    default: return { get: [], curve: false };
+  }
+}
+
+/** One normalized bezier [cx1, cy1, cx2, cy2] per key (first channel's shape), 'stepped' or null for linear. */
+export type Norm = [number, number, number, number] | 'stepped' | null;
+
+export function normalize(keys: Key[], name: string): Norm[] {
+  const ch = channels(name);
+  return keys.map((k, i) => {
+    const n = keys[i + 1];
+    if (k.curve === 'stepped') return 'stepped';
+    if (!Array.isArray(k.curve) || !n || k.curve.length < 4) return null;
+    const t0 = k.time ?? 0, t1 = n.time ?? 0, dt = t1 - t0 || 1;
+    // Use the channel that moves the most so the shape is well defined.
+    let best = 0, bestD = -1;
+    const gets = ch.percent ? [] : ch.get;
+    gets.forEach((g, j) => { const d = Math.abs(g(n) - g(k)); if (d > bestD && k.curve!.length >= j * 4 + 4) { bestD = d; best = j; } });
+    const c = k.curve as number[], o = best * 4;
+    const v0 = ch.percent ? 0 : gets[best]?.(k) ?? 0, v1 = ch.percent ? 1 : gets[best]?.(n) ?? 1, dv = v1 - v0;
+    const nx1 = (c[o] - t0) / dt, nx2 = (c[o + 2] - t0) / dt;
+    const ny1 = Math.abs(dv) > 1e-9 ? (c[o + 1] - v0) / dv : nx1, ny2 = Math.abs(dv) > 1e-9 ? (c[o + 3] - v0) / dv : nx2;
+    return [nx1, ny1, nx2, ny2];
+  });
+}
+
+export function denormalize(keys: Key[], name: string, norm: Norm[]) {
+  const ch = channels(name);
+  keys.forEach((k, i) => {
+    const c = norm[i], n = keys[i + 1];
+    if (c === 'stepped') { k.curve = 'stepped'; return; }
+    if (!c || !n || !ch.curve) { delete k.curve; return; }
+    const t0 = k.time ?? 0, t1 = n.time ?? 0, out: number[] = [];
+    const nx1 = clamp01(c[0]), nx2 = clamp01(c[2]);
+    if (ch.percent) out.push(t0 + (t1 - t0) * nx1, c[1], t0 + (t1 - t0) * nx2, c[3]);
+    else for (const g of ch.get) { const v0 = g(k), v1 = g(n); out.push(t0 + (t1 - t0) * nx1, v0 + (v1 - v0) * c[1], t0 + (t1 - t0) * nx2, v0 + (v1 - v0) * c[3]); }
+    k.curve = out;
+  });
+}
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+
+/** Runs an edit on a key list with curves held in normalized form. */
+export function editKeys(keys: Key[], name: string, fn: (keys: Key[], norm: Norm[]) => void) {
+  const norm = normalize(keys, name);
+  fn(keys, norm);
+  // Keep norm aligned with keys if fn reordered: callers splice both together.
+  const order = keys.map((k, i) => ({ k, n: norm[i] })).sort((a, b) => (a.k.time ?? 0) - (b.k.time ?? 0));
+  keys.length = 0; norm.length = 0;
+  for (const o of order) { keys.push(o.k); norm.push(o.n); }
+  denormalize(keys, name, norm);
+}
+
+export const EPS = 1e-4;
+
+/** Sets (or inserts) a key at time t with the given fields. Returns the key. */
+export function setKey(keys: Key[], name: string, t: number, fields: Record<string, unknown>): Key {
+  let out!: Key;
+  editKeys(keys, name, (ks, norm) => {
+    const i = ks.findIndex((k) => Math.abs((k.time ?? 0) - t) < EPS);
+    if (i >= 0) { Object.assign(ks[i], fields); out = ks[i]; return; }
+    out = { time: round(t), ...fields };
+    // A new key inside an eased span keeps that span's ease on the left part.
+    const prev = [...ks].reverse().findIndex((k) => (k.time ?? 0) < t);
+    const pi = prev < 0 ? -1 : ks.length - 1 - prev;
+    ks.push(out);
+    norm.push(pi >= 0 ? norm[pi] : null);
+  });
+  if (out.time === 0) delete out.time;
+  return out;
+}
+
+export function deleteKeys(keys: Key[], name: string, times: number[]) {
+  editKeys(keys, name, (ks, norm) => {
+    for (let i = ks.length - 1; i >= 0; i--) if (times.some((t) => Math.abs((ks[i].time ?? 0) - t) < EPS)) { ks.splice(i, 1); norm.splice(i, 1); }
+  });
+}
+
+/** Moves keys at `from` times by dt (keys landing on an existing key replace it). */
+export function moveKeys(keys: Key[], name: string, from: number[], dt: number) {
+  editKeys(keys, name, (ks, norm) => {
+    const moving = new Set(ks.filter((k) => from.some((t) => Math.abs((k.time ?? 0) - t) < EPS)));
+    for (const k of moving) k.time = Math.max(0, round((k.time ?? 0) + dt));
+    for (let i = ks.length - 1; i >= 0; i--) {
+      if (moving.has(ks[i])) continue;
+      if ([...moving].some((m) => Math.abs((m.time ?? 0) - (ks[i].time ?? 0)) < EPS)) { ks.splice(i, 1); norm.splice(i, 1); }
+    }
+  });
+  for (const k of keys) if (k.time === 0) delete k.time;
+}
+
+/** Sets the curve going out of the key at time t. */
+export function setCurve(keys: Key[], name: string, t: number, c: Norm) {
+  editKeys(keys, name, (ks, norm) => {
+    const i = ks.findIndex((k) => Math.abs((k.time ?? 0) - t) < EPS);
+    if (i >= 0) norm[i] = c;
+  });
+}
+
+export function curveAt(keys: Key[], name: string, t: number): Norm {
+  const i = keys.findIndex((k) => Math.abs((k.time ?? 0) - t) < EPS);
+  return i < 0 ? null : normalize(keys, name)[i];
+}
+
+export const PRESETS: Record<string, Norm> = {
+  '선형': null,
+  '계단': 'stepped',
+  '부드럽게': [0.25, 0, 0.75, 1],
+  '천천히 시작': [0.42, 0, 1, 1],
+  '천천히 끝': [0, 0, 0.58, 1],
+  '빠르게 튕김': [0.34, 1.56, 0.64, 1],
+  '묵직하게': [0.7, 0, 0.84, 0],
+  '스냅': [0.1, 0.9, 0.2, 1],
+};
+
+const round = (v: number) => Math.round(v * 1e6) / 1e6;
+
+/** Every timeline in an animation, with a path to reach it. */
+export interface TimelineRef { group: 'bones' | 'slots' | 'ik' | 'physics' | 'deform' | 'drawOrder' | 'events'; owner: string; name: string; keys: Key[]; skin?: string; att?: string }
+
+export function timelines(anim: AnimationData): TimelineRef[] {
+  const out: TimelineRef[] = [];
+  for (const [owner, tls] of Object.entries(anim.bones ?? {})) for (const [name, keys] of Object.entries(tls)) if (keys?.length) out.push({ group: 'bones', owner, name, keys });
+  for (const [owner, tls] of Object.entries(anim.slots ?? {})) for (const [name, keys] of Object.entries(tls)) if (keys?.length) out.push({ group: 'slots', owner, name, keys });
+  for (const [owner, keys] of Object.entries(anim.ik ?? {})) if (keys.length) out.push({ group: 'ik', owner, name: 'ik', keys });
+  for (const [owner, tls] of Object.entries(anim.physics ?? {})) for (const [name, keys] of Object.entries(tls)) if (keys?.length) out.push({ group: 'physics', owner, name, keys });
+  for (const [skin, slots] of Object.entries(anim.attachments ?? {})) for (const [owner, atts] of Object.entries(slots)) for (const [att, tls] of Object.entries(atts)) if (tls.deform?.length) out.push({ group: 'deform', owner, name: 'deform', keys: tls.deform, skin, att });
+  if (anim.drawOrder?.length) out.push({ group: 'drawOrder', owner: '', name: 'drawOrder', keys: anim.drawOrder as Key[] });
+  if (anim.events?.length) out.push({ group: 'events', owner: '', name: 'events', keys: anim.events as unknown as Key[] });
+  return out;
+}
+
+/** Removes empty timelines and groups so saved files stay clean. */
+export function prune(anim: AnimationData) {
+  const clean = (o: Record<string, any> | undefined) => {
+    if (!o) return;
+    for (const k of Object.keys(o)) {
+      const v = o[k];
+      if (Array.isArray(v)) { if (!v.length) delete o[k]; }
+      else if (v && typeof v === 'object') { clean(v); if (!Object.keys(v).length) delete o[k]; }
+    }
+  };
+  for (const g of ['bones', 'slots', 'ik', 'physics', 'attachments'] as const) { clean(anim[g] as any); if (anim[g] && !Object.keys(anim[g]!).length) delete anim[g]; }
+  if (anim.drawOrder && !anim.drawOrder.length) delete anim.drawOrder;
+  if (anim.events && !anim.events.length) delete anim.events;
+}

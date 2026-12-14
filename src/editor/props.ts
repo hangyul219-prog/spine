@@ -1,0 +1,402 @@
+// Properties panel: edits whatever is selected. In animate mode, pose values write keys at the current time.
+
+import { colorHex, defaultSkin, findSkin, imagePath, isMesh, isRegion, isWeighted, uniqueName, type Inherit, type MeshAttachment, type RegionAttachment, type SpineDoc } from '../model/doc';
+import { autoWeights, gridMesh, outlineMesh, unweight, type BoneLike } from '../model/mesh';
+import { setKey } from '../model/keys';
+import { addImageSlot, renameAttachment, renameBone, renameSlot, slotTaken } from '../model/ops';
+import { meshWorld } from '../pose/skeleton';
+import { alphaReader } from './images';
+import { round, type Editor } from './state';
+import { button, checkField, clear, colorField, dialog, h, numField, selectField, textField, toast } from './ui';
+import type { Viewport } from './viewport';
+import { moveSlotToBone } from './tree';
+
+const INHERITS: [Inherit, string][] = [['normal', '전부 물려받기'], ['onlyTranslation', '위치만'], ['noRotationOrReflection', '회전·반전 빼고'], ['noScale', '크기 빼고'], ['noScaleOrReflection', '크기·반전 빼고']];
+const BLENDS: [string, string][] = [['normal', '보통'], ['additive', '더하기(빛)'], ['multiply', '곱하기(그림자)'], ['screen', '스크린']];
+
+export class PropsPanel {
+  el = h('div', { class: 'panel props' });
+  private body = h('div', { class: 'props-body' });
+  private lastKey = '';
+
+  constructor(private ed: Editor, private vp: Viewport) {
+    this.el.append(h('div', { class: 'panel-head' }, '속성'), this.body);
+    ed.on((why) => {
+      // While playing, only refresh pose numbers a few times a second.
+      if (why === 'time' && ed.playing) return;
+      if (ed.dragging && why === 'pose') return;
+      this.render();
+    });
+    this.render();
+  }
+
+  render() {
+    const ed = this.ed;
+    // Keep focus while typing: skip rebuilds that would wipe the field being edited.
+    const active = document.activeElement;
+    if (active && this.body.contains(active) && (active as HTMLElement).tagName === 'INPUT' && (active as HTMLInputElement).type !== 'checkbox') return;
+    clear(this.body);
+    const s = ed.sel;
+    if (!s) { this.body.append(this.hintBox()); return; }
+    if (s.kind === 'skeleton') this.skeleton();
+    else if (s.kind === 'bone') this.bone(s.name);
+    else if (s.kind === 'slot') this.slot(s.name);
+    else if (s.kind === 'attachment') this.attachment(s.slot, s.name);
+    else if (s.kind === 'ik') this.ik(s.name);
+    else if (s.kind === 'physics') this.physics(s.name);
+    this.lastKey = JSON.stringify(s);
+  }
+
+  private hintBox() {
+    return h('div', { class: 'hint' },
+      h('p', {}, '왼쪽 목록이나 화면에서 뼈·슬롯·이미지를 고르면 여기서 바꿀 수 있어요.'),
+      h('p', {}, '시작하기: 파일 > 가져오기로 PSD·PNG·스파인 파일(모든 버전)·다키스트 던전 .skel을 넣거나, 이미지 패널의 이미지를 화면으로 끌어다 놓으세요.'),
+      h('p', {}, '단축키: R 회전, T 이동, S 크기, B 뼈 만들기, P 포즈(IK 끌기), M 메시, W 가중치, F 화면 맞춤, Tab 셋업/애니메이션, Space 재생, K 키 넣기, Ctrl+Z 되돌리기.'));
+  }
+
+  private section(title: string, ...kids: (Node | null | false | undefined)[]) {
+    return h('div', { class: 'sect' }, h('div', { class: 'sect-title' }, title), ...kids);
+  }
+
+  // ---------- skeleton ----------
+  private skeleton() {
+    const ed = this.ed, doc = ed.doc;
+    this.body.append(this.section('캐릭터',
+      textField('이름', ed.projectName, (v) => { ed.projectName = v || '새 캐릭터'; ed.emit('rename'); }),
+      numField('초당 프레임', ed.fps, (v) => ed.edit('fps', () => { doc.skeleton.fps = Math.max(1, Math.round(v)); }), { min: 1, max: 240, digits: 0 }),
+      textField('이미지 폴더', (doc.skeleton.images as string) ?? './images/', (v) => ed.edit('images', () => { doc.skeleton.images = v; })),
+      h('div', { class: 'info' }, `뼈 ${doc.bones.length} · 슬롯 ${doc.slots?.length ?? 0} · 애니메이션 ${Object.keys(doc.animations ?? {}).length} · 이미지 ${ed.images.size}`)));
+    this.body.append(this.skinsSection(), this.eventsSection());
+  }
+
+  private skinsSection() {
+    const ed = this.ed, doc = ed.doc;
+    const list = h('div', { class: 'list' });
+    for (const sk of doc.skins ?? []) {
+      const active = (ed.skin ?? 'default') === sk.name;
+      list.append(h('div', { class: 'list-row' + (active ? ' sel' : '') },
+        h('span', { class: 'grow', onclick: () => { ed.skin = sk.name === 'default' ? null : sk.name; ed.rebuild(); ed.emit('skin'); } }, (active ? '● ' : '○ ') + sk.name),
+        sk.name === 'default' ? null : button('이름', async () => {
+          const n = await ask('스킨 이름 바꾸기', sk.name); if (!n || n === sk.name || findSkin(doc, n)) return;
+          ed.edit('스킨 이름', () => { renameSkin(doc, sk.name, n); }); if (ed.skin === sk.name) ed.skin = n; ed.rebuild(); ed.emit('skin');
+        }),
+        sk.name === 'default' ? null : button('삭제', () => { ed.edit('스킨 삭제', () => { doc.skins = doc.skins!.filter((x) => x !== sk); for (const a of Object.values(doc.animations ?? {})) delete a.attachments?.[sk.name]; }); if (ed.skin === sk.name) ed.skin = null; ed.rebuild(); ed.emit('skin'); })));
+    }
+    return this.section('스킨',
+      h('div', { class: 'info' }, '스킨은 같은 뼈대에 다른 옷·무기 이미지를 바꿔 끼우는 세트예요. 고른 스킨에 이미지를 넣으면 그 스킨에만 들어가요.'),
+      list,
+      h('div', { class: 'row' }, button('새 스킨', async () => {
+        const n = await ask('새 스킨 이름', uniqueName('skin', (x) => !!findSkin(doc, x)));
+        if (!n || findSkin(doc, n)) return;
+        ed.edit('스킨 추가', () => { (doc.skins ??= []).push({ name: n, attachments: {} }); });
+        ed.skin = n; ed.rebuild(); ed.emit('skin');
+      })));
+  }
+
+  private eventsSection() {
+    const ed = this.ed, doc = ed.doc;
+    const list = h('div', { class: 'list' });
+    for (const [n, e] of Object.entries(doc.events ?? {})) {
+      list.append(h('div', { class: 'list-row' },
+        h('span', { class: 'grow' }, n + (e.audio ? ` (소리 ${e.audio})` : '')),
+        ed.mode === 'animate' ? button('여기에 넣기', () => ed.edit('이벤트 키', () => {
+          const a = ed.current!; a.events ??= [];
+          a.events = a.events.filter((k) => !(Math.abs((k.time ?? 0) - ed.time) < 1e-4 && k.name === n));
+          a.events.push({ time: ed.time || undefined, name: n } as any); a.events.sort((p, q) => (p.time ?? 0) - (q.time ?? 0));
+        }), { title: '지금 시간에 이 이벤트를 넣어요' }) : null,
+        button('삭제', () => ed.edit('이벤트 삭제', () => { delete doc.events![n]; for (const a of Object.values(doc.animations ?? {})) if (a.events) a.events = a.events.filter((k) => k.name !== n); }))));
+    }
+    return this.section('이벤트', h('div', { class: 'info' }, '발소리·타격 같은 신호를 애니메이션 특정 시점에 넣어 게임 코드가 받게 해요.'), list,
+      h('div', { class: 'row' }, button('새 이벤트', async () => {
+        const n = await ask('이벤트 이름', 'hit'); if (!n || doc.events?.[n]) return;
+        ed.edit('이벤트 추가', () => { (doc.events ??= {})[n] = {}; });
+      })));
+  }
+
+  // ---------- bone ----------
+  private bone(name: string) {
+    const ed = this.ed, doc = ed.doc;
+    const d = doc.bones.find((b) => b.name === name);
+    const b = ed.sk.boneByName.get(name);
+    if (!d || !b) return;
+    const anim = ed.mode === 'animate';
+    this.body.append(this.section('뼈',
+      textField('이름', name, (v) => { let ok = false; ed.edit('뼈 이름', () => { ok = renameBone(doc, name, v); }); if (ok) ed.select({ kind: 'bone', name: v }); else toast('같은 이름이 있어요.'); }),
+      d.parent ? h('div', { class: 'info' }, `부모: ${d.parent} (목록에서 끌어다 놓아 바꿔요)`) : h('div', { class: 'info' }, '루트 뼈예요.'),
+      anim ? null : numField('길이', d.length ?? 0, (v) => ed.edit('길이', () => { d.length = Math.max(0, v); })),
+      anim ? null : colorField('색', d.color ?? '989898ff', (v) => ed.edit('뼈 색', () => { d.color = v; })),
+));
+
+    const set = (label: string, which: 'rotate' | 'translate' | 'scale' | 'shear', apply: (t: any, v: number) => void) => (v: number) => {
+      if (anim) ed.edit(label, () => { apply(b, v); ed.keyBone(name, [which]); });
+      else ed.edit(label, () => {
+        apply(d, v);
+        for (const [f, def] of [['x', 0], ['y', 0], ['rotation', 0], ['scaleX', 1], ['scaleY', 1], ['shearX', 0], ['shearY', 0]] as const) {
+          const val = d[f] as number | undefined;
+          if (val === undefined) continue;
+          if (Math.abs(val - def) < 1e-9) delete d[f]; else d[f] = round(val);
+        }
+      });
+    };
+    const src = anim ? b : { x: d.x ?? 0, y: d.y ?? 0, rotation: d.rotation ?? 0, scaleX: d.scaleX ?? 1, scaleY: d.scaleY ?? 1, shearX: d.shearX ?? 0, shearY: d.shearY ?? 0 };
+    this.body.append(this.section(anim ? `포즈 (${fmtTime(ed)}에 키가 들어가요)` : '셋업 위치',
+      h('div', { class: 'pair' },
+        numField('X', src.x, set('이동', 'translate', (t, v) => { t.x = v; })),
+        numField('Y', src.y, set('이동', 'translate', (t, v) => { t.y = v; }))),
+      numField('회전', src.rotation, set('회전', 'rotate', (t, v) => { t.rotation = v; })),
+      h('div', { class: 'pair' },
+        numField('크기 X', src.scaleX, set('크기', 'scale', (t, v) => { t.scaleX = v; }), { step: 0.01, digits: 3 }),
+        numField('크기 Y', src.scaleY, set('크기', 'scale', (t, v) => { t.scaleY = v; }), { step: 0.01, digits: 3 })),
+      h('div', { class: 'pair' },
+        numField('기울기 X', src.shearX, set('기울기', 'shear', (t, v) => { t.shearX = v; })),
+        numField('기울기 Y', src.shearY, set('기울기', 'shear', (t, v) => { t.shearY = v; }))),
+      anim ? h('div', { class: 'row' },
+        button('키 넣기 (K)', () => ed.edit('키', () => ed.keyBone(name, ['rotate', 'translate', 'scale'])), { class: 'primary' }),
+        button('회전만', () => ed.edit('키', () => ed.keyBone(name, ['rotate']))),
+        button('이동만', () => ed.edit('키', () => ed.keyBone(name, ['translate'])))) : null,
+      anim ? null : selectField('물려받기', d.inherit ?? 'normal', INHERITS, (v) => ed.edit('물려받기', () => { if (v === 'normal') delete d.inherit; else d.inherit = v as Inherit; }))));
+    if (!anim) this.body.append(this.section('이 뼈에 이미지 넣기', this.imagePicker((img) => {
+      const e = ed.images.get(img)!;
+      let slot = '';
+      ed.edit('이미지 넣기', () => { slot = addImageSlot(doc, ed.sk, name, img, e.w, e.h, [b.worldX, b.worldY]); });
+      ed.select({ kind: 'slot', name: slot });
+    })));
+  }
+
+  // ---------- slot ----------
+  private slot(name: string) {
+    const ed = this.ed, doc = ed.doc;
+    const d = doc.slots?.find((s) => s.name === name);
+    const s = ed.sk.slotByName.get(name);
+    if (!d || !s) return;
+    const anim = ed.mode === 'animate';
+    const atts = new Set<string>();
+    for (const sk of doc.skins ?? []) for (const k of Object.keys(sk.attachments?.[name] ?? {})) atts.add(k);
+    const attOpts: [string, string][] = [['', '(없음)'], ...[...atts].map((k) => [k, k] as [string, string])];
+    const cur = anim ? s.attachmentName ?? '' : d.attachment ?? '';
+    this.body.append(this.section('슬롯',
+      textField('이름', name, (v) => { let ok = false; ed.edit('슬롯 이름', () => { ok = renameSlot(doc, name, v); }); if (ok) ed.select({ kind: 'slot', name: v }); else toast('같은 이름이 있어요.'); }),
+      selectField('뼈', d.bone, doc.bones.map((b) => [b.name, b.name]), (v) => ed.edit('슬롯 뼈', () => moveSlotToBone(ed, name, v))),
+      selectField(anim ? '보이는 이미지 (키)' : '보이는 이미지', cur, attOpts, (v) => {
+        if (anim) ed.edit('이미지 키', () => { const k = (ed.slotKeys(name).attachment ??= []); setKey(k, 'attachment', ed.time, { name: v || null }); });
+        else ed.edit('보이는 이미지', () => { if (v) d.attachment = v; else delete d.attachment; });
+      }),
+      colorField(anim ? '색 (키)' : '색', anim ? colorHex(s.color) : d.color, (v) => {
+        if (anim) ed.edit('색 키', () => { const k = (ed.slotKeys(name).rgba ??= []); setKey(k, 'rgba', ed.time, { color: v }); });
+        else ed.edit('슬롯 색', () => { if (v === 'ffffffff') delete d.color; else d.color = v; });
+      }),
+      anim ? null : selectField('섞기', d.blend ?? 'normal', BLENDS, (v) => ed.edit('섞기', () => { if (v === 'normal') delete d.blend; else d.blend = v as any; })),
+      anim ? null : checkField('어두운 색(틴트 블랙) 쓰기', !!d.dark, (v) => ed.edit('어두운 색', () => { if (v) d.dark = '000000'; else delete d.dark; })),
+      !anim && d.dark ? colorField('어두운 색', d.dark + 'ff', (v) => ed.edit('어두운 색', () => { d.dark = v.slice(0, 6); })) : null,
+      h('div', { class: 'info' }, '그리는 순서는 아래 "그리는 순서" 패널에서 바꿔요.')));
+    if (!anim) this.body.append(this.section('이 슬롯에 이미지 추가', this.imagePicker((img) => {
+      const e = ed.images.get(img)!;
+      const key = uniqueName(img.split('/').pop()!, (k) => atts.has(k));
+      const skin = ed.skin ? findSkin(doc, ed.skin)! : defaultSkin(doc);
+      ed.edit('이미지 추가', () => {
+        const r: RegionAttachment = { width: e.w, height: e.h };
+        if (key !== img) r.path = img;
+        // Same place and size as what the slot shows now, so swaps line up.
+        const shown = d.attachment && ed.sk.attachment(s);
+        if (shown && isRegion(shown)) { for (const f of ['x', 'y', 'rotation', 'scaleX', 'scaleY'] as const) if (shown[f] !== undefined) r[f] = shown[f]; }
+        ((skin.attachments ??= {})[name] ??= {})[key] = r;
+        if (!d.attachment) d.attachment = key;
+      });
+      ed.select({ kind: 'attachment', slot: name, name: key });
+    })));
+  }
+
+  // ---------- attachment ----------
+  private attachment(slot: string, key: string) {
+    const ed = this.ed, doc = ed.doc;
+    const skin = (doc.skins ?? []).find((k) => k.attachments?.[slot]?.[key] && (k.name === (ed.skin ?? 'default'))) ?? (doc.skins ?? []).find((k) => k.attachments?.[slot]?.[key]);
+    const a = skin?.attachments?.[slot]?.[key];
+    if (!a || !skin) return;
+    const anim = ed.mode === 'animate';
+    const imgOpts: [string, string][] = [...ed.images.keys()].map((n) => [n, n]);
+    const img = imagePath(a, key);
+    if (!ed.images.has(img)) imgOpts.unshift([img, img + ' (없음)']);
+    this.body.append(this.section(isMesh(a) ? '메시' : isRegion(a) ? '이미지' : a.type,
+      textField('이름', key, (v) => { let ok = false; ed.edit('이름', () => { ok = renameAttachment(doc, slot, key, v); }); if (ok) ed.select({ kind: 'attachment', slot, name: v }); }),
+      h('div', { class: 'info' }, `슬롯 ${slot} · 스킨 ${skin.name}`),
+      (isRegion(a) || isMesh(a)) && !anim ? selectField('그림', img, imgOpts, (v) => ed.edit('그림', () => {
+        if (v === key) { delete a.path; delete a.name; } else a.path = v;
+        const e = ed.images.get(v); if (e && isRegion(a)) { a.width = e.w; a.height = e.h; } else if (e && isMesh(a)) { a.width = e.w; a.height = e.h; }
+      })) : null));
+    if (anim) {
+      this.body.append(this.section('애니메이션', h('div', { class: 'info' }, isMesh(a) ? 'M 도구로 점을 끌면 이 시간에 변형(deform) 키가 들어가요.' : '이미지는 셋업에서 배치하고, 애니메이션에서는 뼈를 움직이세요.')));
+      return;
+    }
+    if (isRegion(a)) {
+      const r = a as RegionAttachment;
+      const setR = (f: keyof RegionAttachment, def: number) => (v: number) => ed.edit('이미지', () => { if (v === def) delete r[f]; else (r as any)[f] = v; });
+      this.body.append(this.section('배치',
+        h('div', { class: 'pair' }, numField('X', r.x ?? 0, setR('x', 0)), numField('Y', r.y ?? 0, setR('y', 0))),
+        numField('회전', r.rotation ?? 0, setR('rotation', 0)),
+        h('div', { class: 'pair' }, numField('크기 X', r.scaleX ?? 1, setR('scaleX', 1), { step: 0.01, digits: 3 }), numField('크기 Y', r.scaleY ?? 1, setR('scaleY', 1), { step: 0.01, digits: 3 })),
+        h('div', { class: 'pair' }, numField('폭', r.width, (v) => ed.edit('폭', () => { r.width = v; })), numField('높이', r.height, (v) => ed.edit('높이', () => { r.height = v; }))),
+        colorField('색', r.color, (v) => ed.edit('색', () => { if (v === 'ffffffff') delete r.color; else r.color = v; }))));
+      const cols = { c: 4, r: 4, detail: 10, inner: 3 };
+      this.body.append(this.section('메시로 바꾸기',
+        h('div', { class: 'info' }, '메시로 바꾸면 그림을 휘고 늘릴 수 있고, 여러 뼈에 가중치를 줄 수 있어요(옷자락, 머리카락, 얼굴).'),
+        h('div', { class: 'pair' }, numField('가로 칸', cols.c, (v) => { cols.c = v; }, { min: 1, max: 30, digits: 0 }), numField('세로 칸', cols.r, (v) => { cols.r = v; }, { min: 1, max: 30, digits: 0 })),
+        h('div', { class: 'row' },
+          button('격자 메시', () => this.toMesh(skin.name, slot, key, () => gridMesh(r, Math.round(cols.c), Math.round(cols.r)))),
+          button('외곽선 메시', () => {
+            const e = ed.images.get(img); if (!e) { toast('그림이 없어서 외곽선을 못 따요.'); return; }
+            this.toMesh(skin.name, slot, key, () => outlineMesh(r, e.w, e.h, alphaReader(e), cols.detail, cols.inner));
+          }, { class: 'primary', title: '그림의 불투명한 부분을 따라 메시를 만들어요' }))));
+      return;
+    }
+    if (isMesh(a)) {
+      const m = a as MeshAttachment;
+      const weighted = isWeighted(m);
+      const n = m.uvs.length / 2;
+      this.body.append(this.section('메시',
+        h('div', { class: 'info' }, `점 ${n}개 · 삼각형 ${m.triangles.length / 3}개 · 외곽 ${m.hull}개 · ${weighted ? '가중치 있음' : '가중치 없음'}`),
+        colorField('색', m.color, (v) => ed.edit('색', () => { if (v === 'ffffffff') delete m.color; else m.color = v; })),
+        h('div', { class: 'info' }, 'M 도구: 점을 끌어 모양을 고쳐요(드래그로 여러 개 선택). W 도구: 가중치 붓(Alt는 빼기).'),
+        h('div', { class: 'row' },
+          button('자동 가중치', () => this.bindWeights(skin.name, slot, key), { class: 'primary', title: 'Shift로 고른 뼈들(없으면 슬롯 뼈와 그 자식들)에 거리로 가중치를 줘요' }),
+          weighted ? button('가중치 없애기', () => this.unbind(skin.name, slot, key)) : null),
+        h('div', { class: 'pair' },
+          numField('붓 크기', this.vp.brush.size, (v) => { this.vp.brush.size = v; }, { min: 2, max: 400, digits: 0 }),
+          numField('붓 세기', this.vp.brush.strength, (v) => { this.vp.brush.strength = v; }, { step: 0.01, min: 0.01, max: 1, digits: 2 })),
+        h('div', { class: 'info' }, weighted ? `칠할 뼈: ${ed.sk.bones[this.vp.weightBoneIndex()]?.data.name ?? '-'} (뼈를 Shift+클릭해서 바꿔요)` : '')));
+      return;
+    }
+    if (a.type === 'point') {
+      const p = a as any;
+      const setP = (f: string) => (v: number) => ed.edit('점', () => { p[f] = v; });
+      this.body.append(this.section('점', h('div', { class: 'pair' }, numField('X', p.x ?? 0, setP('x')), numField('Y', p.y ?? 0, setP('y'))), numField('회전', p.rotation ?? 0, setP('rotation'))));
+    }
+  }
+
+  private toMesh(skin: string, slot: string, key: string, make: () => MeshAttachment) {
+    const ed = this.ed;
+    ed.edit('메시로 바꾸기', () => {
+      const sk = findSkin(ed.doc, skin)!;
+      const r = sk.attachments![slot][key] as RegionAttachment;
+      const m = make();
+      if (r.path) m.path = r.path;
+      if (r.color) m.color = r.color;
+      m.width = r.width; m.height = r.height;
+      sk.attachments![slot][key] = m;
+      // Region deform keys don't exist; nothing in animations to fix.
+    });
+    this.vp.selVerts.clear();
+    ed.tool = 'mesh'; ed.emit('tool');
+    toast('메시로 바꿨어요. 이제 "자동 가중치"로 뼈에 붙이거나 M 도구로 점을 다듬으세요.');
+  }
+
+  private setupWorld<T>(fn: () => T): T {
+    const ed = this.ed, sk = ed.sk;
+    sk.setToSetup(); sk.updateWorld();
+    try { return fn(); } finally { ed.pose(); }
+  }
+
+  private bindWeights(skin: string, slot: string, key: string) {
+    const ed = this.ed;
+    const sd = ed.doc.slots!.find((s) => s.name === slot)!;
+    let chosen = ed.multi.filter((n) => ed.doc.bones.some((b) => b.name === n));
+    if (chosen.length < 1) {
+      // Slot bone and its direct children.
+      chosen = [sd.bone, ...ed.doc.bones.filter((b) => b.parent === sd.bone).map((b) => b.name)];
+    }
+    ed.edit('자동 가중치', () => this.setupWorld(() => {
+      const sk = ed.sk, slotObj = sk.slotByName.get(slot)!;
+      const m = findSkin(ed.doc, skin)!.attachments![slot][key] as MeshAttachment;
+      const world = meshWorld(sk, slotObj, m, null);
+      const bones: BoneLike[] = chosen.map((n) => { const b = sk.boneByName.get(n)!; return { index: b.index, a: b.a, b: b.b, c: b.c, d: b.d, worldX: b.worldX, worldY: b.worldY, length: b.data.length ?? 0 }; });
+      m.vertices = autoWeights(m, (i) => [world[i * 2], world[i * 2 + 1]], bones, 2);
+      dropDeforms(ed.doc, skin, slot, key);
+    }));
+    toast(`뼈 ${chosen.length}개(${chosen.join(', ')})에 가중치를 줬어요. 변형 키가 있었다면 지웠어요.`);
+  }
+
+  private unbind(skin: string, slot: string, key: string) {
+    const ed = this.ed;
+    ed.edit('가중치 없애기', () => this.setupWorld(() => {
+      const sk = ed.sk, slotObj = sk.slotByName.get(slot)!;
+      const m = findSkin(ed.doc, skin)!.attachments![slot][key] as MeshAttachment;
+      const world = meshWorld(sk, slotObj, m, null);
+      const b = slotObj.bone;
+      m.vertices = unweight(m, (i) => [world[i * 2], world[i * 2 + 1]], { index: b.index, a: b.a, b: b.b, c: b.c, d: b.d, worldX: b.worldX, worldY: b.worldY, length: 0 });
+      dropDeforms(ed.doc, skin, slot, key);
+    }));
+  }
+
+  // ---------- constraints ----------
+  private ik(name: string) {
+    const ed = this.ed, doc = ed.doc;
+    const c = doc.ik?.find((x) => x.name === name);
+    if (!c) return;
+    const anim = ed.mode === 'animate';
+    const ik = ed.sk.ik.find((x) => x.data === c);
+    const bones: [string, string][] = doc.bones.map((b) => [b.name, b.name]);
+    const keyIk = (fields: Record<string, unknown>) => ed.edit('IK 키', () => {
+      const a = ed.current!; a.ik ??= {}; const k = (a.ik[name] ??= []);
+      setKey(k, 'ik', ed.time, { mix: ik?.mix ?? 1, bendPositive: (ik?.bendDir ?? 1) > 0, softness: ik?.softness || undefined, ...fields });
+    });
+    this.body.append(this.section('IK (역운동학)',
+      h('div', { class: 'info' }, `움직일 뼈: ${c.bones.join(' → ')}`),
+      anim ? null : selectField('목표 뼈', c.target, bones, (v) => ed.edit('IK 목표', () => { c.target = v; })),
+      numField(anim ? '섞기 (키)' : '섞기', anim ? ik?.mix ?? 1 : c.mix ?? 1, (v) => anim ? keyIk({ mix: v }) : ed.edit('IK', () => { c.mix = v; }), { step: 0.01, min: 0, max: 1, digits: 2 }),
+      numField('부드러움', anim ? ik?.softness ?? 0 : c.softness ?? 0, (v) => anim ? keyIk({ softness: v }) : ed.edit('IK', () => { if (v) c.softness = v; else delete c.softness; }), { min: 0 }),
+      checkField(anim ? '굽힘 방향 + (키)' : '굽힘 방향 +', anim ? (ik?.bendDir ?? 1) > 0 : c.bendPositive !== false, (v) => anim ? keyIk({ bendPositive: v }) : ed.edit('IK', () => { c.bendPositive = v; })),
+      anim ? null : checkField('늘어나기', !!c.stretch, (v) => ed.edit('IK', () => { c.stretch = v || undefined; })),
+      anim ? null : checkField('줄어들기', !!c.compress, (v) => ed.edit('IK', () => { c.compress = v || undefined; })),
+      h('div', { class: 'info' }, 'P 도구로 목표 뼈를 끌면 팔다리가 따라와요.')));
+  }
+
+  private physics(name: string) {
+    const ed = this.ed, doc = ed.doc;
+    const c = doc.physics?.find((x) => x.name === name);
+    if (!c) return;
+    const f = (label: string, k: keyof typeof c, def: number, opts: any = {}) => numField(label, (c[k] as number) ?? def, (v) => ed.edit('물리', () => { (c as any)[k] = v; }), { step: 0.01, digits: 2, ...opts });
+    this.body.append(this.section('물리 (흔들림)',
+      selectField('뼈', c.bone, doc.bones.map((b) => [b.name, b.name]), (v) => ed.edit('물리 뼈', () => { c.bone = v; })),
+      h('div', { class: 'pair' }, f('X 따라가기', 'x', 0), f('Y 따라가기', 'y', 0)),
+      h('div', { class: 'pair' }, f('회전 따라가기', 'rotate', 0), f('늘어남', 'scaleX', 0)),
+      h('div', { class: 'pair' }, f('관성', 'inertia', 1), f('세기', 'strength', 100, { step: 1, digits: 0 })),
+      h('div', { class: 'pair' }, f('감쇠', 'damping', 1), f('질량', 'mass', 1)),
+      h('div', { class: 'pair' }, f('바람', 'wind', 0, { step: 1 }), f('중력', 'gravity', 0, { step: 1 })),
+      f('섞기', 'mix', 1, { min: 0, max: 1 }),
+      h('div', { class: 'info' }, '편집기 미리보기는 간단한 용수철이라 실제 스파인 4.2 런타임과 조금 달라 보일 수 있어요.')));
+  }
+
+  /** A strip of image thumbnails; click one to use it. */
+  imagePicker(onPick: (name: string) => void) {
+    const ed = this.ed;
+    if (!ed.images.size) return h('div', { class: 'info' }, '이미지가 없어요. 이미지 패널에서 PNG나 PSD를 넣으세요.');
+    const strip = h('div', { class: 'thumbs' });
+    for (const [n, e] of ed.images) {
+      const c = h('canvas', { width: 48, height: 48, title: n }) as HTMLCanvasElement;
+      const s = Math.min(48 / e.w, 48 / e.h, 1);
+      c.getContext('2d')!.drawImage(e.canvas, (48 - e.w * s) / 2, (48 - e.h * s) / 2, e.w * s, e.h * s);
+      strip.append(h('div', { class: 'thumb', onclick: () => onPick(n) }, c, h('span', {}, n.split('/').pop()!)));
+    }
+    return strip;
+  }
+}
+
+const fmtTime = (ed: Editor) => `${Math.round(ed.time * ed.fps)}프레임`;
+
+function renameSkin(doc: SpineDoc, from: string, to: string) {
+  const s = findSkin(doc, from); if (!s) return;
+  s.name = to;
+  for (const a of Object.values(doc.animations ?? {})) if (a.attachments?.[from]) { a.attachments[to] = a.attachments[from]; delete a.attachments[from]; }
+}
+
+function dropDeforms(doc: SpineDoc, skin: string, slot: string, key: string) {
+  for (const a of Object.values(doc.animations ?? {})) delete a.attachments?.[skin]?.[slot]?.[key];
+}
+
+async function ask(title: string, value: string): Promise<string | null> {
+  const inp = h('input', { type: 'text', value }) as HTMLInputElement;
+  inp.addEventListener('keydown', (e) => e.stopPropagation());
+  let out: string | null = null;
+  await dialog(title, h('div', {}, inp), [['확인', () => { out = inp.value.trim() || null; }], ['취소', () => {}]]);
+  return out;
+}
+export { ask, slotTaken };

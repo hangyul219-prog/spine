@@ -1,0 +1,458 @@
+// Timeline: animation list, playback, dopesheet (select / move / delete keys) and the curve editor.
+
+import { uniqueName, type Key } from '../model/doc';
+import { curveAt, deleteKeys, EPS, moveKeys, PRESETS, setCurve, timelines, type Norm, type TimelineRef } from '../model/keys';
+import type { Editor } from './state';
+import { button, clear, dialog, h, toast } from './ui';
+import { ask } from './props';
+
+const NAMES: Record<string, string> = {
+  rotate: '회전', translate: '이동', translatex: '이동 X', translatey: '이동 Y', scale: '크기', scalex: '크기 X', scaley: '크기 Y', shear: '기울기', shearx: '기울기 X', sheary: '기울기 Y',
+  attachment: '이미지', rgba: '색', rgb: '색', alpha: '투명도', rgba2: '색(두 색)', rgb2: '색(두 색)', ik: 'IK', deform: '변형', drawOrder: '그리는 순서', events: '이벤트', inherit: '물려받기', sequence: '시퀀스',
+};
+const ROW = 20, LABEL = 190, RULER = 22;
+
+export const pathOf = (t: TimelineRef) => [t.group, t.owner, t.name, t.skin ?? '', t.att ?? ''].join('|');
+
+export class TimelinePanel {
+  el = h('div', { class: 'timeline' });
+  private bar = h('div', { class: 'tl-bar' });
+  private wrap = h('div', { class: 'tl-wrap' });
+  private labels = h('div', { class: 'tl-labels' });
+  private canvas = h('canvas', { class: 'tl-canvas' }) as HTMLCanvasElement;
+  private curveBox = h('div', { class: 'tl-curve' });
+  private rows: { label: string; path?: string; owner?: string; ref?: TimelineRef; head?: boolean }[] = [];
+  private zoom = 8; // pixels per frame
+  private scroll = 0; // frames
+  private drag: null | { kind: 'scrub' | 'move' | 'box'; x0: number; y0: number; frames0: number; moved: boolean; x1?: number; y1?: number } = null;
+  private collapsed = new Set<string>();
+
+  constructor(private ed: Editor) {
+    const area = h('div', { class: 'tl-area' }, this.labels, h('div', { class: 'tl-canvas-wrap' }, this.canvas));
+    this.wrap.append(area, this.curveBox);
+    this.el.append(this.bar, this.wrap);
+    ed.on((why) => {
+      if (why === 'time' || why === 'pose') { this.draw(); return; }
+      this.renderBar(); this.buildRows(); this.draw(); this.renderCurve();
+    });
+    new ResizeObserver(() => this.draw()).observe(this.canvas.parentElement!);
+    this.bindCanvas();
+    this.labels.addEventListener('scroll', () => { this.canvas.parentElement!.scrollTop = this.labels.scrollTop; this.draw(); });
+    this.renderBar(); this.buildRows(); this.renderCurve();
+  }
+
+  // ---------- top bar ----------
+  private renderBar() {
+    const ed = this.ed, doc = ed.doc;
+    clear(this.bar);
+    const anims = Object.keys(doc.animations ?? {});
+    const sel = h('select', { title: '애니메이션' }, anims.map((n) => h('option', { value: n, selected: n === ed.anim }, n))) as HTMLSelectElement;
+    sel.addEventListener('change', () => { ed.anim = sel.value; ed.time = 0; ed.selKeys.clear(); ed.sk.resetPhysics(); ed.pose(); ed.emit('anim'); });
+    const frame = Math.round(ed.time * ed.fps), total = Math.round(ed.duration * ed.fps);
+    this.bar.append(
+      h('span', { class: 'tl-title' }, '애니메이션'),
+      anims.length ? sel : h('span', { class: 'muted' }, '(없음)'),
+      button('+', () => this.newAnim(), { title: '새 애니메이션' }),
+      button('복제', () => this.dupAnim(), { disabled: !ed.anim }),
+      button('이름', () => this.renameAnim(), { disabled: !ed.anim }),
+      button('삭제', () => this.deleteAnim(), { disabled: !ed.anim }),
+      h('span', { class: 'sep' }),
+      button('⏮', () => ed.setTime(0), { title: '처음으로 (Home)' }),
+      button('◀', () => ed.setTime(Math.max(0, ed.time - 1 / ed.fps)), { title: '이전 프레임 (,)' }),
+      button(ed.playing ? '⏸' : '▶', () => this.togglePlay(), { title: '재생 (Space)', class: 'play' }),
+      button('▶|', () => ed.setTime(ed.time + 1 / ed.fps), { title: '다음 프레임 (.)' }),
+      h('span', { class: 'tl-frame' }, `${frame} / ${total}`),
+      button(ed.loop ? '반복 켬' : '반복 끔', () => { ed.loop = !ed.loop; ed.emit('ui'); }),
+      selectSpeed(ed),
+      button(ed.onion ? '잔상 켬' : '잔상 끔', () => { ed.onion = !ed.onion; ed.emit('ui'); }, { title: '앞뒤 프레임을 흐리게 겹쳐 보여요' }),
+      h('span', { class: 'sep' }),
+      button('키 삭제', () => this.deleteSelected(), { disabled: !ed.selKeys.size, title: 'Delete' }),
+      button('키 복사', () => this.copyKeys(), { disabled: !ed.selKeys.size, title: 'Ctrl+C' }),
+      button('붙여넣기', () => this.pasteKeys(), { disabled: !clipboard.length, title: 'Ctrl+V (지금 시간에)' }),
+      h('span', { class: 'grow' }),
+      button('－', () => { this.zoom = Math.max(1, this.zoom / 1.5); this.draw(); }, { title: '타임라인 줄이기' }),
+      button('＋', () => { this.zoom = Math.min(60, this.zoom * 1.5); this.draw(); }, { title: '타임라인 늘리기' }));
+  }
+
+  togglePlay() {
+    const ed = this.ed;
+    if (ed.mode !== 'animate') ed.setMode('animate');
+    if (!ed.current) return;
+    if (!ed.playing && ed.duration > 0 && ed.time >= ed.duration - 1e-6) ed.time = 0;
+    ed.playing = !ed.playing;
+    if (!ed.playing) ed.setTime(ed.time);
+    ed.sk.resetPhysics();
+    ed.emit('ui');
+  }
+
+  private async newAnim() {
+    const ed = this.ed;
+    const n = await ask('새 애니메이션 이름', uniqueName('animation', (x) => !!ed.doc.animations?.[x]));
+    if (!n) return;
+    if (ed.doc.animations?.[n]) { toast('같은 이름이 있어요.'); return; }
+    ed.edit('애니메이션 추가', () => { (ed.doc.animations ??= {})[n] = {}; });
+    ed.anim = n; ed.time = 0; ed.setMode('animate'); ed.emit('anim');
+  }
+  private async dupAnim() {
+    const ed = this.ed, a = ed.anim!;
+    const n = uniqueName(a + '-복사', (x) => !!ed.doc.animations?.[x]);
+    ed.edit('애니메이션 복제', () => { ed.doc.animations![n] = structuredClone(ed.doc.animations![a]); });
+    ed.anim = n; ed.emit('anim');
+  }
+  private async renameAnim() {
+    const ed = this.ed, a = ed.anim!;
+    const n = await ask('애니메이션 이름 바꾸기', a);
+    if (!n || n === a || ed.doc.animations?.[n]) return;
+    ed.edit('애니메이션 이름', () => {
+      const out: any = {};
+      for (const [k, v] of Object.entries(ed.doc.animations!)) out[k === a ? n : k] = v;
+      ed.doc.animations = out;
+    });
+    ed.anim = n; ed.emit('anim');
+  }
+  private async deleteAnim() {
+    const ed = this.ed, a = ed.anim!;
+    await dialog('애니메이션 삭제', h('div', {}, `"${a}"을(를) 지울까요? Ctrl+Z로 되돌릴 수 있어요.`), [['삭제', () => {
+      ed.edit('애니메이션 삭제', () => { delete ed.doc.animations![a]; });
+      ed.anim = Object.keys(ed.doc.animations ?? {})[0] ?? null; ed.emit('anim');
+    }], ['취소', () => {}]]);
+  }
+
+  // ---------- rows ----------
+  private buildRows() {
+    const ed = this.ed, anim = ed.current;
+    this.rows = [];
+    clear(this.labels);
+    if (!anim) { this.labels.append(h('div', { class: 'muted pad' }, '애니메이션 모드(Tab)에서 키를 넣으면 여기 보여요.')); return; }
+    this.rows.push({ label: '전체', head: true });
+    const tls = timelines(anim);
+    const byOwner = new Map<string, TimelineRef[]>();
+    for (const t of tls) {
+      const o = t.group === 'deform' ? `${t.owner} › ${t.att}` : t.group === 'drawOrder' || t.group === 'events' ? '' : t.owner;
+      const key = t.group + ':' + o;
+      (byOwner.get(key) ?? byOwner.set(key, []).get(key)!).push(t);
+    }
+    const icon: Record<string, string> = { bones: '🦴', slots: '▭', ik: '⤳', physics: '〰', deform: '◈', drawOrder: '☰', events: '⚑' };
+    // Selected thing first.
+    const sl = ed.sel as any;
+    const selOwner: string = !sl ? '' : sl.kind === 'attachment' ? sl.slot : sl.name ?? '';
+    const keys = [...byOwner.keys()].sort((a, b) => (b.endsWith(':' + selOwner) ? 1 : 0) - (a.endsWith(':' + selOwner) ? 1 : 0));
+    for (const key of keys) {
+      const list = byOwner.get(key)!;
+      const [group, owner] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
+      if (owner) this.rows.push({ label: `${icon[group]} ${owner}`, head: true, owner: key });
+      if (owner && this.collapsed.has(key)) continue;
+      for (const t of list) this.rows.push({ label: (owner ? '   ' : `${icon[group]} `) + (NAMES[t.name] ?? t.name), path: pathOf(t), ref: t });
+    }
+    for (const r of this.rows) {
+      const el = h('div', { class: 'tl-label' + (r.head ? ' head' : '') }, r.label);
+      if (r.owner) el.addEventListener('click', () => {
+        this.collapsed.has(r.owner!) ? this.collapsed.delete(r.owner!) : this.collapsed.add(r.owner!);
+        this.buildRows(); this.draw();
+      });
+      this.labels.append(el);
+    }
+  }
+
+  private refByPath(path: string) { const a = this.ed.current; return a ? timelines(a).find((t) => pathOf(t) === path) : undefined; }
+
+  // ---------- drawing ----------
+  draw() {
+    const c = this.canvas, wrap = c.parentElement!;
+    const w = wrap.clientWidth, hgt = Math.max(wrap.clientHeight, RULER + this.rows.length * ROW + 4);
+    const dpr = window.devicePixelRatio || 1;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(hgt * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(hgt * dpr); c.style.width = w + 'px'; c.style.height = hgt + 'px'; }
+    const g = c.getContext('2d')!;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, hgt);
+    const ed = this.ed, fps = ed.fps, z = this.zoom;
+    const fx = (frame: number) => (frame - this.scroll) * z + 8;
+    const dur = Math.round(ed.duration * fps);
+    // Ruler.
+    g.fillStyle = '#20232b'; g.fillRect(0, 0, w, RULER);
+    const step = z >= 12 ? 1 : z >= 6 ? 2 : z >= 3 ? 5 : z >= 1.5 ? 10 : 30;
+    g.font = '10px sans-serif'; g.textBaseline = 'middle';
+    for (let f = Math.max(0, Math.floor(this.scroll / step) * step); fx(f) < w; f += step) {
+      const x = fx(f);
+      const major = f % (step * 5) === 0;
+      g.fillStyle = major ? '#8a90a0' : '#4a4f5c';
+      g.fillRect(Math.round(x), major ? 6 : 14, 1, RULER - (major ? 6 : 14));
+      if (major) { g.fillStyle = '#b8bdc9'; g.fillText(String(f), x + 3, 9); }
+      g.fillStyle = 'rgba(255,255,255,0.03)'; g.fillRect(Math.round(x), RULER, 1, hgt);
+    }
+    // End of animation.
+    if (dur > 0) { g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(fx(dur), RULER, w, hgt); }
+    // Rows.
+    this.rows.forEach((r, i) => {
+      const y = RULER + i * ROW;
+      g.fillStyle = r.head ? '#272a33' : i % 2 ? '#1d1f26' : '#1a1c22';
+      g.fillRect(0, y, w, ROW - 1);
+      const keyTimes = r.ref ? r.ref.keys.map((k) => ({ t: k.time ?? 0, k })) : this.headTimes(r);
+      for (const { t, k } of keyTimes) {
+        const x = fx(t * fps), cy = y + ROW / 2;
+        if (x < -6 || x > w + 6) continue;
+        const sel = r.path ? ed.selKeys.has(r.path + '@' + round4(t)) : false;
+        g.fillStyle = sel ? '#ffd24a' : r.head ? '#8d93a3' : colorFor(r.ref!.name, k);
+        g.beginPath(); g.moveTo(x, cy - 5); g.lineTo(x + 5, cy); g.lineTo(x, cy + 5); g.lineTo(x - 5, cy); g.closePath(); g.fill();
+        if (sel) { g.strokeStyle = '#fff'; g.lineWidth = 1; g.stroke(); }
+        // Curve hint: a short line to the next key for eased spans.
+        if (k && k.curve === 'stepped') { g.fillStyle = '#888'; g.fillRect(x + 6, cy - 1, 6, 2); }
+      }
+    });
+    // Box select.
+    if (this.drag?.kind === 'box' && this.drag.x1 !== undefined) {
+      const d = this.drag;
+      g.strokeStyle = '#ffd24a'; g.setLineDash([4, 3]); g.strokeRect(Math.min(d.x0, d.x1!), Math.min(d.y0, d.y1!), Math.abs(d.x1! - d.x0), Math.abs(d.y1! - d.y0)); g.setLineDash([]);
+    }
+    // Playhead.
+    const px = fx(ed.time * fps);
+    g.fillStyle = '#ff5a5a'; g.fillRect(Math.round(px), 0, 1.5, hgt);
+    g.beginPath(); g.moveTo(px - 5, 0); g.lineTo(px + 5, 0); g.lineTo(px, 7); g.fill();
+    // Frame label in the bar.
+    const fl = this.bar.querySelector('.tl-frame');
+    if (fl) fl.textContent = `${Math.round(ed.time * fps)} / ${dur}`;
+    const pb = this.bar.querySelector('.play');
+    if (pb) pb.textContent = ed.playing ? '⏸' : '▶';
+  }
+
+  private headTimes(r: { owner?: string }) {
+    const a = this.ed.current;
+    if (!a) return [];
+    const set = new Set<number>();
+    for (const t of timelines(a)) {
+      if (r.owner) {
+        const o = t.group === 'deform' ? `${t.owner} › ${t.att}` : t.owner;
+        if (t.group + ':' + o !== r.owner) continue;
+      }
+      for (const k of t.keys) set.add(round4(k.time ?? 0));
+    }
+    return [...set].map((t) => ({ t, k: undefined as Key | undefined }));
+  }
+
+  // ---------- mouse ----------
+  private frameAt(x: number) { return (x - 8) / this.zoom + this.scroll; }
+  private hit(x: number, y: number): { row: number; time?: number } {
+    const row = Math.floor((y - RULER) / ROW);
+    const r = this.rows[row];
+    if (!r) return { row: -1 };
+    const fps = this.ed.fps;
+    const times = r.ref ? r.ref.keys.map((k) => k.time ?? 0) : this.headTimes(r).map((q) => q.t);
+    let best: number | undefined, bd = 7;
+    for (const t of times) { const d = Math.abs((t * fps - this.scroll) * this.zoom + 8 - x); if (d < bd) { bd = d; best = t; } }
+    return { row, time: best };
+  }
+
+  private keysOfRow(row: number, time: number): string[] {
+    const r = this.rows[row];
+    if (r.path) return [r.path + '@' + round4(time)];
+    const a = this.ed.current!;
+    return timelines(a).filter((t) => {
+      if (!r.owner) return true;
+      const o = t.group === 'deform' ? `${t.owner} › ${t.att}` : t.owner;
+      return t.group + ':' + o === r.owner;
+    }).filter((t) => t.keys.some((k) => Math.abs((k.time ?? 0) - time) < EPS)).map((t) => pathOf(t) + '@' + round4(time));
+  }
+
+  private bindCanvas() {
+    const c = this.canvas, ed = this.ed;
+    c.addEventListener('wheel', (e) => {
+      if (e.ctrlKey || e.metaKey) { e.preventDefault(); const f = this.frameAt(e.offsetX); this.zoom = Math.max(1, Math.min(60, this.zoom * (e.deltaY < 0 ? 1.2 : 1 / 1.2))); this.scroll = Math.max(0, f - (e.offsetX - 8) / this.zoom); this.draw(); }
+      else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) { e.preventDefault(); this.scroll = Math.max(0, this.scroll + (e.deltaX || e.deltaY) / this.zoom); this.draw(); }
+    }, { passive: false });
+    c.addEventListener('pointerdown', (e) => {
+      if (!ed.current) return;
+      c.setPointerCapture(e.pointerId);
+      const x = e.offsetX, y = e.offsetY;
+      if (y < RULER) { this.drag = { kind: 'scrub', x0: x, y0: y, frames0: 0, moved: false }; ed.playing = false; ed.setTime(Math.max(0, Math.round(this.frameAt(x))) / ed.fps); return; }
+      const hit = this.hit(x, y);
+      if (hit.row >= 0 && hit.time !== undefined) {
+        const ids = this.keysOfRow(hit.row, hit.time);
+        const already = ids.every((id) => ed.selKeys.has(id));
+        if (e.shiftKey || e.ctrlKey || e.metaKey) { for (const id of ids) already ? ed.selKeys.delete(id) : ed.selKeys.add(id); }
+        else if (!already) { ed.selKeys.clear(); ids.forEach((id) => ed.selKeys.add(id)); }
+        this.drag = { kind: 'move', x0: x, y0: y, frames0: 0, moved: false };
+        ed.setTime(hit.time);
+        ed.emit('keys');
+        return;
+      }
+      if (!e.shiftKey) ed.selKeys.clear();
+      this.drag = { kind: 'box', x0: x, y0: y, frames0: 0, moved: false };
+      ed.setTime(Math.max(0, Math.round(this.frameAt(x))) / ed.fps);
+      ed.emit('keys');
+    });
+    c.addEventListener('pointermove', (e) => {
+      const d = this.drag; if (!d) return;
+      const x = e.offsetX, y = e.offsetY;
+      if (d.kind === 'scrub') { ed.setTime(Math.max(0, Math.round(this.frameAt(x))) / ed.fps); return; }
+      if (d.kind === 'box') { d.x1 = x; d.y1 = y; d.moved = true; this.draw(); return; }
+      const df = Math.round((x - d.x0) / this.zoom);
+      if (df !== d.frames0) { d.frames0 = df; d.moved = true; this.drawGhost(df); }
+    });
+    c.addEventListener('pointerup', () => {
+      const d = this.drag; this.drag = null;
+      if (!d) return;
+      if (d.kind === 'box' && d.moved && d.x1 !== undefined) {
+        const f0 = this.frameAt(Math.min(d.x0, d.x1)), f1 = this.frameAt(Math.max(d.x0, d.x1));
+        const r0 = Math.floor((Math.min(d.y0, d.y1!) - RULER) / ROW), r1 = Math.floor((Math.max(d.y0, d.y1!) - RULER) / ROW);
+        for (let r = Math.max(0, r0); r <= Math.min(this.rows.length - 1, r1); r++) {
+          const row = this.rows[r];
+          const times = row.ref ? row.ref.keys.map((k) => k.time ?? 0) : this.headTimes(row).map((q) => q.t);
+          for (const t of times) if (t * ed.fps >= f0 - 0.5 && t * ed.fps <= f1 + 0.5) this.keysOfRow(r, t).forEach((id) => ed.selKeys.add(id));
+        }
+        ed.emit('keys');
+      }
+      if (d.kind === 'move' && d.moved && d.frames0) this.moveSelected(d.frames0 / ed.fps);
+      this.draw();
+    });
+  }
+
+  private drawGhost(df: number) {
+    this.draw();
+    const g = this.canvas.getContext('2d')!;
+    g.fillStyle = 'rgba(255,210,74,0.5)';
+    const fps = this.ed.fps;
+    for (const id of this.ed.selKeys) {
+      const [path, t] = splitId(id);
+      const row = this.rows.findIndex((r) => r.path === path);
+      if (row < 0) continue;
+      const x = (t * fps + df - this.scroll) * this.zoom + 8, cy = RULER + row * ROW + ROW / 2;
+      g.beginPath(); g.moveTo(x, cy - 5); g.lineTo(x + 5, cy); g.lineTo(x, cy + 5); g.lineTo(x - 5, cy); g.fill();
+    }
+  }
+
+  private grouped(): Map<string, number[]> {
+    const m = new Map<string, number[]>();
+    for (const id of this.ed.selKeys) { const [p, t] = splitId(id); (m.get(p) ?? m.set(p, []).get(p)!).push(t); }
+    return m;
+  }
+
+  moveSelected(dt: number) {
+    const ed = this.ed;
+    const groups = this.grouped();
+    ed.edit('키 옮기기', () => {
+      for (const [p, times] of groups) {
+        const ref = this.refByPath(p); if (!ref) continue;
+        const real = times.filter((t) => t + dt >= -EPS);
+        if (real.length !== times.length) continue;
+        moveKeys(ref.keys, ref.name, times, dt);
+      }
+    });
+    const next = new Set<string>();
+    for (const [p, times] of groups) for (const t of times) next.add(p + '@' + round4(Math.max(0, t + dt)));
+    ed.selKeys = next;
+    ed.setTime(Math.max(0, ed.time + dt));
+    ed.emit('keys');
+  }
+
+  deleteSelected() {
+    const ed = this.ed;
+    if (!ed.selKeys.size) return;
+    const groups = this.grouped();
+    ed.edit('키 삭제', () => { for (const [p, times] of groups) { const ref = this.refByPath(p); if (ref) deleteKeys(ref.keys, ref.name, times); } });
+    ed.selKeys.clear(); ed.emit('keys');
+  }
+
+  copyKeys() {
+    const groups = this.grouped();
+    let t0 = Infinity;
+    for (const ts of groups.values()) for (const t of ts) t0 = Math.min(t0, t);
+    clipboard = [];
+    for (const [p, times] of groups) {
+      const ref = this.refByPath(p); if (!ref) continue;
+      for (const t of times) { const k = ref.keys.find((q) => Math.abs((q.time ?? 0) - t) < EPS); if (k) clipboard.push({ path: p, dt: t - t0, key: structuredClone(k) }); }
+    }
+    toast(`키 ${clipboard.length}개를 복사했어요. 다른 시간이나 애니메이션에서 Ctrl+V로 붙여요.`);
+    this.renderBar();
+  }
+
+  pasteKeys() {
+    const ed = this.ed;
+    if (!clipboard.length) return;
+    if (ed.mode !== 'animate') ed.setMode('animate');
+    const a = ed.current!;
+    ed.edit('키 붙여넣기', () => {
+      for (const c of clipboard) {
+        const [group, owner, name, skin, att] = c.path.split('|');
+        const t = round4(ed.time + c.dt);
+        const key = { ...c.key, time: t || undefined };
+        delete key.curve;
+        let list: Key[];
+        if (group === 'bones') list = (((a.bones ??= {})[owner] ??= {}) as any)[name] ??= [];
+        else if (group === 'slots') list = (((a.slots ??= {})[owner] ??= {}) as any)[name] ??= [];
+        else if (group === 'ik') list = (a.ik ??= {})[owner] ??= [];
+        else if (group === 'physics') list = ((a.physics ??= {})[owner] ??= {})[name] ??= [];
+        else if (group === 'deform') list = ((((a.attachments ??= {})[skin] ??= {})[owner] ??= {})[att] ??= {}).deform ??= [];
+        else if (group === 'drawOrder') list = (a.drawOrder ??= []) as Key[];
+        else list = (a.events ??= []) as unknown as Key[];
+        const i = list.findIndex((k) => Math.abs((k.time ?? 0) - t) < EPS);
+        if (i >= 0) list[i] = key; else { list.push(key); list.sort((p, q) => (p.time ?? 0) - (q.time ?? 0)); }
+      }
+    });
+  }
+
+  // ---------- curve editor ----------
+  private renderCurve() {
+    const ed = this.ed;
+    clear(this.curveBox);
+    this.curveBox.append(h('div', { class: 'tl-curve-title' }, '곡선 (부드러움)'));
+    const groups = this.grouped();
+    const targets: { ref: TimelineRef; t: number }[] = [];
+    for (const [p, ts] of groups) { const ref = this.refByPath(p); if (ref) for (const t of ts) if (ref.keys.some((k, i) => Math.abs((k.time ?? 0) - t) < EPS && i < ref.keys.length - 1)) targets.push({ ref, t }); }
+    if (!targets.length) { this.curveBox.append(h('div', { class: 'muted pad' }, '키를 고르면 다음 키까지 움직이는 방식을 고를 수 있어요.')); return; }
+    const first = targets[0];
+    const norm = curveAt(first.ref.keys, first.ref.name, first.t);
+    const apply = (c: Norm) => ed.edit('곡선', () => { for (const { ref, t } of targets) setCurve(ref.keys, ref.name, t, c); });
+    const presets = h('div', { class: 'presets' }, Object.entries(PRESETS).map(([n, c]) => button(n, () => apply(c), { class: sameCurve(norm, c) ? 'on' : '' })));
+    const S = 150, P = 14;
+    const cv = h('canvas', { width: S + P * 2, height: S + P * 2 + 40, class: 'curve-canvas' }) as HTMLCanvasElement;
+    const cur: [number, number, number, number] = norm === 'stepped' ? [0, 0, 1, 0] : norm ?? [1 / 3, 1 / 3, 2 / 3, 2 / 3];
+    const tx = (u: number) => P + u * S, ty = (v: number) => P + 20 + (1 - v) * S;
+    const paint = () => {
+      const g = cv.getContext('2d')!;
+      g.clearRect(0, 0, cv.width, cv.height);
+      g.strokeStyle = '#3a3e49'; g.strokeRect(tx(0), ty(1), S, S);
+      g.strokeStyle = '#555'; g.beginPath(); g.moveTo(tx(0), ty(0)); g.lineTo(tx(cur[0]), ty(cur[1])); g.moveTo(tx(1), ty(1)); g.lineTo(tx(cur[2]), ty(cur[3])); g.stroke();
+      g.strokeStyle = '#6cb6ff'; g.lineWidth = 2; g.beginPath();
+      if (norm === 'stepped') { g.moveTo(tx(0), ty(0)); g.lineTo(tx(1), ty(0)); g.lineTo(tx(1), ty(1)); }
+      else { g.moveTo(tx(0), ty(0)); g.bezierCurveTo(tx(cur[0]), ty(cur[1]), tx(cur[2]), ty(cur[3]), tx(1), ty(1)); }
+      g.stroke(); g.lineWidth = 1;
+      if (norm !== 'stepped') for (const [u, v] of [[cur[0], cur[1]], [cur[2], cur[3]]]) { g.fillStyle = '#ffd24a'; g.beginPath(); g.arc(tx(u), ty(v), 5, 0, Math.PI * 2); g.fill(); }
+    };
+    paint();
+    let dragging = -1;
+    cv.addEventListener('pointerdown', (e) => {
+      if (norm === 'stepped') return;
+      const d0 = Math.hypot(e.offsetX - tx(cur[0]), e.offsetY - ty(cur[1])), d1 = Math.hypot(e.offsetX - tx(cur[2]), e.offsetY - ty(cur[3]));
+      dragging = d0 < d1 ? 0 : 2; cv.setPointerCapture(e.pointerId);
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (dragging < 0) return;
+      cur[dragging] = Math.max(0, Math.min(1, (e.offsetX - P) / S));
+      cur[dragging + 1] = Math.max(-1, Math.min(2, 1 - (e.offsetY - P - 20) / S));
+      paint();
+    });
+    cv.addEventListener('pointerup', () => { if (dragging >= 0) { dragging = -1; apply([round4(cur[0]), round4(cur[1]), round4(cur[2]), round4(cur[3])]); } });
+    this.curveBox.append(presets, cv, h('div', { class: 'muted' }, targets.length > 1 ? `고른 키 ${targets.length}개에 같이 적용돼요.` : '노란 점을 끌어 모양을 바꿔요.'));
+  }
+}
+
+let clipboard: { path: string; dt: number; key: Key }[] = [];
+
+function selectSpeed(ed: Editor) {
+  const s = h('select', { title: '재생 속도' }, [0.1, 0.25, 0.5, 1, 1.5, 2].map((v) => h('option', { value: String(v), selected: v === ed.speed }, `×${v}`))) as HTMLSelectElement;
+  s.addEventListener('change', () => { ed.speed = +s.value; });
+  return s;
+}
+
+const round4 = (v: number) => Math.round(v * 1e4) / 1e4;
+const splitId = (id: string): [string, number] => { const i = id.lastIndexOf('@'); return [id.slice(0, i), parseFloat(id.slice(i + 1))]; };
+const sameCurve = (a: Norm, b: Norm) => JSON.stringify(a) === JSON.stringify(b);
+function colorFor(name: string, _k?: Key) {
+  if (name.startsWith('rotate')) return '#6fcf6f';
+  if (name.startsWith('translate')) return '#6cb6ff';
+  if (name.startsWith('scale')) return '#ff9b5a';
+  if (name.startsWith('shear')) return '#c78bff';
+  if (name === 'deform') return '#ff6fae';
+  if (name === 'attachment') return '#e0e0e0';
+  return '#d6c36a';
+}
