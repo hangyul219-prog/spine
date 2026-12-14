@@ -8,7 +8,7 @@ import { refreshPathLengths, vertexCountOf } from '../model/shapes';
 import { distToSegment, shapeGeometry, slotGeometry, uvAt, type Geo } from './geometry';
 import { GLRenderer, type View } from './gl';
 import { compensator } from './compensate';
-import { addVertexAt, featherAt, sculptPoints } from './meshtools';
+import { addVertexAt, featherAt, lockedBones, sculptPoints } from './meshtools';
 import { neighbours } from '../model/weights';
 import { round, type Editor } from './state';
 import { moveSlotToBone } from './tree';
@@ -726,6 +726,8 @@ export class Viewport {
     const m = ed.sk.attachment(slot) as MeshAttachment;
     const bi = this.weightBoneIndex();
     if (bi < 0 || !isWeighted(m) || ed.mode !== 'setup') { this.hint = '가중치를 칠할 뼈를 고르고(Shift+클릭), 메시에 가중치를 먼저 붙여 주세요.'; return; }
+    const locked = lockedBones(ed);
+    if (locked.has(bi)) { this.hint = `${ed.sk.bones[bi].data.name} 뼈는 가중치가 잠겨 있어요. 속성의 가중치 표에서 풀어 주세요.`; return; }
     const ws = readWeights(m);
     const verts = meshWorld(ed.sk, slot, m);
     const bone = ed.sk.bones[bi];
@@ -752,12 +754,14 @@ export class Viewport {
         q = { bone: bi, x: lx, y: ly, w: 0 };
         inf.push(q);
       }
-      const others = inf.filter((p) => p !== q);
-      const nw = Math.max(0, Math.min(1, q.w + amt));
+      // Locked bones keep their weight; the painted bone and the unlocked others share what is left.
+      const others = inf.filter((p) => p !== q && !locked.has(p.bone));
+      const room = Math.max(0, 1 - inf.filter((p) => p !== q && locked.has(p.bone)).reduce((s, p) => s + p.w, 0));
+      const nw = Math.max(0, Math.min(room, q.w + amt));
       const rest = others.reduce((s, p) => s + p.w, 0);
-      if (others.length === 0 && nw < 1) continue; // nothing to give the remainder to
+      if (others.length === 0 && nw < room) continue; // nothing to give the remainder to
       q.w = nw;
-      for (const p of others) p.w = rest > 1e-6 ? (p.w / rest) * (1 - nw) : (1 - nw) / others.length;
+      for (const p of others) p.w = rest > 1e-6 ? (p.w / rest) * (room - nw) : (room - nw) / others.length;
       ws[i] = inf.filter((p) => p.w > 0.001);
       const s = ws[i].reduce((t, p) => t + p.w, 0) || 1;
       for (const p of ws[i]) p.w /= s;

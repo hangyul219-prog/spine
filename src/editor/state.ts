@@ -36,6 +36,8 @@ export class Editor {
   sel: Sel = null;
   /** Extra selected bones (shift-click), used for IK creation and weights. */
   multi: string[] = [];
+  /** Bones whose mesh weights the weight tools leave alone (Spine's lock column). */
+  weightLocks = new Set<string>();
   /** Soft vertex dragging: points within this many screen pixels of the dragged ones follow with a smooth falloff (0 = off). */
   softRadius = 0;
   /** Mesh sculpt brush: drag over a mesh to push its points along, puff them out from the brush (Alt pulls in) or even them out. */

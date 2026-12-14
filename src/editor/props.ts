@@ -2,7 +2,8 @@
 
 import { josa } from '../model/korean';
 import { colorHex, defaultSkin, findSkin, imagePath, isMesh, isRegion, isWeighted, uniqueName, type Inherit, type MeshAttachment, type RegionAttachment, type SpineDoc } from '../model/doc';
-import { autoWeights, gridMesh, outlineMesh, unweight, type BoneLike } from '../model/mesh';
+import { autoWeights, gridMesh, outlineMesh, readWeights, unweight, type BoneLike } from '../model/mesh';
+import { weightTable } from '../model/weights';
 import { setKey } from '../model/keys';
 import { findFrames, seqPath, seqFrame, SEQ_MODES, type SequenceData } from '../model/sequence';
 import { addImageSlot, renameAttachment, renameBone, renameSlot, setSkinBone, setSkinConstraint, slotTaken, splitBone } from '../model/ops';
@@ -494,6 +495,7 @@ export class PropsPanel {
         button('안쪽 채우기', () => { const n = fillVertices(ed, opt.spacing); toast(n ? `안쪽에 점 ${n}개를 더했어요.` : '더할 자리가 없어요. 간격을 줄여 보세요.'); }, { title: '외곽선 안을 고른 간격으로 점으로 채워요 (Spine의 Generate)' }),
         button('삼각형 다시', need(() => retriangulateSelected(ed), '메시를 먼저 고르세요.'), { title: '지금 점 위치로 삼각형을 다시 나눠요' }))));
     if (!weighted) return;
+    this.body.append(this.weightTableSection(m, sel));
     this.body.append(this.section('가중치 도구',
       h('div', { class: 'info' }, sel.size ? `고른 점 ${sel.size}개에 적용해요.` : '점을 고르지 않으면 메시 전체에 적용해요 (직접 넣기·복사는 고른 점만).'),
       h('div', { class: 'pair' },
@@ -513,6 +515,36 @@ export class PropsPanel {
         button('뼈 바꾸기', () => { const n = weightTools.swap(ed, sel, +sw.from, +sw.to); toast(`점 ${n}개의 가중치를 옮겼어요.`); }),
         button('복사', need(() => weightTools.copy(ed, sel), '복사할 점을 고르세요.')),
         button('붙이기', need(() => weightTools.paste(ed, sel), '먼저 복사하고 붙일 점을 고르세요.')))));
+  }
+
+  /**
+   * Spine's Weights table: every bone that weighs the mesh (or the picked points), with its share. Clicking a name
+   * picks it for the weight brush, the lock keeps a bone's weights out of every brush and tool, and the minus takes
+   * the bone off the mesh, giving its share to the other bones.
+   */
+  private weightTableSection(m: MeshAttachment, sel: Set<number>) {
+    const ed = this.ed, vp = this.vp;
+    const rows = weightTable(readWeights(m), sel.size ? sel : null);
+    const paint = vp.weightBoneIndex();
+    const list = rows.map((r) => {
+      const name = ed.sk.bones[r.bone]?.data.name ?? `#${r.bone}`, locked = ed.weightLocks.has(name);
+      const lock = h('input', { type: 'checkbox', checked: locked, title: '잠그면 붓과 가중치 도구가 이 뼈의 값을 바꾸지 않아요' }) as HTMLInputElement;
+      lock.addEventListener('change', () => { if (lock.checked) ed.weightLocks.add(name); else ed.weightLocks.delete(name); ed.emit('pose'); });
+      const pct = Math.round(r.avg * 100);
+      return h('div', { class: 'wrow' + (r.bone === paint ? ' on' : '') + (locked ? ' locked' : '') },
+        lock,
+        h('button', { class: 'wname', title: '이 뼈로 가중치를 칠해요', onclick: () => { ed.multi = [name]; ed.tool = 'weights'; ed.emit('tool'); } }, name),
+        h('span', { class: 'wbar', title: `평균 ${pct}% · 가장 큰 값 ${Math.round(r.max * 100)}%` }, h('span', { style: `width:${Math.max(2, pct)}%` })),
+        h('span', { class: 'wnum' }, `${pct}%`),
+        h('span', { class: 'wcount', title: '영향을 받는 점 수' }, String(r.count)),
+        h('button', { class: 'wdel', title: `${name} 뼈를 이 메시${sel.size ? '의 고른 점' : ''}에서 빼요. 그 몫은 다른 뼈가 나눠 가져요.`, disabled: rows.length < 2 && !sel.size,
+          onclick: () => { const n = weightTools.remove(ed, sel, r.bone); toast(n ? `점 ${n}개에서 ${name} 뼈를 뺐어요.` : '뺄 점이 없어요.'); } }, '−'));
+    });
+    const add = vp.weightBoneIndex() >= 0 && !rows.some((r) => r.bone === vp.weightBoneIndex()) ? ed.sk.bones[vp.weightBoneIndex()].data.name : null;
+    return this.section('가중치 표',
+      h('div', { class: 'info' }, sel.size ? `고른 점 ${sel.size}개의 가중치예요. 이름을 누르면 그 뼈로 칠하고, 앞의 칸을 켜면 그 뼈는 잠겨요.` : `메시 전체의 평균 가중치예요. 점을 고르면 그 점들만 보여요. 이름을 누르면 그 뼈로 칠하고, 앞의 칸을 켜면 그 뼈는 잠겨요.`),
+      h('div', { class: 'wtable' }, h('div', { class: 'whead' }, h('span', { title: '잠금' }, ''), h('span', {}, '뼈'), h('span', {}, '몫'), h('span', {}, ''), h('span', {}, '점'), h('span', {}, '')), ...list),
+      add ? h('div', { class: 'info' }, `칠할 뼈 ${add}는 아직 이 메시에 없어요. W 붓으로 칠하면 더해져요.`) : null);
   }
 
   /** Angle of the long axis of an image, in the image's own space (y up), or null with a message. */

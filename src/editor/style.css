@@ -175,3 +175,13 @@ button.on.preview { background: #1f5a3c; border-color: #3fbf7f; }
 
 .tool-select { display: inline-flex; align-items: center; gap: 4px; margin-right: 6px; }
 .tool-select select { height: 24px; }
+.wtable { display: grid; grid-template-columns: 16px minmax(70px, 1fr) 44px 32px 24px 20px; gap: 2px 4px; align-items: center; font-size: 12px; margin: 4px 0; }
+.wtable .whead, .wtable .wrow { display: contents; }
+.wtable .whead span { color: var(--muted); font-size: 11px; }
+.wtable .wname { text-align: left; padding: 1px 4px; background: none; border: 1px solid transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wtable .wrow.on .wname { border-color: var(--accent, #5fb3ff); color: var(--accent, #5fb3ff); }
+.wtable .wrow.locked .wname, .wtable .wrow.locked .wnum { opacity: 0.55; }
+.wtable .wbar { height: 8px; background: rgba(255,255,255,0.08); border-radius: 4px; overflow: hidden; }
+.wtable .wbar span { display: block; height: 100%; background: #5fb3ff; }
+.wtable .wnum, .wtable .wcount { text-align: right; font-variant-numeric: tabular-nums; }
+.wtable .wdel { padding: 0 4px; }

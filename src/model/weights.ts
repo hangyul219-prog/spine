@@ -122,3 +122,57 @@ export function featherVertex(ws: Inf[][], nb: Set<number>[], i: number, amount:
   for (const b of new Set([...avg.keys(), ...mine.keys()])) blend.set(b, (mine.get(b) ?? 0) * (1 - amount) + (avg.get(b) ?? 0) * amount);
   ws[i] = assign(ws[i], blend, local, i);
 }
+
+/** One row of Spine's Weights table: a bone bound to the mesh, its average and largest weight and how many vertices it touches. */
+export interface WeightRow { bone: number; avg: number; max: number; count: number }
+
+/** The bones that weigh the chosen vertices (all of them when `verts` is null or empty), heaviest first. */
+export function weightTable(ws: Inf[][], verts: Iterable<number> | null = null): WeightRow[] {
+  const pick = verts ? [...verts] : [];
+  const idx = pick.length ? pick : ws.map((_, i) => i);
+  const rows = new Map<number, WeightRow>();
+  for (const i of idx) for (const q of ws[i] ?? []) {
+    if (q.w <= 0) continue;
+    const r = rows.get(q.bone) ?? { bone: q.bone, avg: 0, max: 0, count: 0 };
+    r.avg += q.w; r.max = Math.max(r.max, q.w); r.count++;
+    rows.set(q.bone, r);
+  }
+  for (const r of rows.values()) r.avg /= idx.length || 1;
+  return [...rows.values()].sort((a, b) => b.avg - a.avg || a.bone - b.bone);
+}
+
+/**
+ * Takes a bone off the mesh: its weight goes to the other bones of each vertex in proportion. A vertex held by that
+ * bone alone goes to `fallback` whole. Returns how many vertices changed.
+ */
+export function removeBone(ws: Inf[][], bone: number, fallback: number, local: Local, verts: Iterable<number> | null = null): number {
+  let n = 0;
+  for (const i of verts ? [...verts] : ws.map((_, k) => k)) {
+    if (!ws[i].some((q) => q.bone === bone)) continue;
+    const rest = ws[i].filter((q) => q.bone !== bone);
+    if (rest.length) ws[i] = normalize(rest.map((q) => ({ ...q })), 0);
+    else { const [x, y] = local(fallback, i); ws[i] = [{ bone: fallback, x, y, w: 1 }]; }
+    n++;
+  }
+  return n;
+}
+
+/**
+ * Spine's weight locks: after a tool changed `next` from `old`, puts back each locked bone's old weight exactly and
+ * scales the unlocked bones to fill what is left. A vertex whose unlocked bones were all taken away keeps its old weights.
+ */
+export function keepLocked(old: Inf[][], next: Inf[][], locked: Set<number>): Inf[][] {
+  if (!locked.size) return next;
+  return next.map((list, i) => {
+    const before = old[i] ?? [];
+    const lockedOld = before.filter((q) => locked.has(q.bone));
+    // A locked bone stays at its old weight, which is 0 where it did not weigh the vertex before.
+    if (!lockedOld.length && !list.some((q) => locked.has(q.bone))) return list;
+    const free = list.filter((q) => !locked.has(q.bone)), freeSum = free.reduce((s, q) => s + q.w, 0);
+    const room = Math.max(0, 1 - lockedOld.reduce((s, q) => s + q.w, 0));
+    if (room > 1e-6 && freeSum <= 1e-6) return before.map((q) => ({ ...q }));
+    const out = lockedOld.map((q) => ({ ...q }));
+    for (const q of free) if (freeSum > 1e-6 && q.w > 0) out.push({ ...q, w: (q.w / freeSum) * room });
+    return out.filter((q) => q.w > 0.0005);
+  });
+}
