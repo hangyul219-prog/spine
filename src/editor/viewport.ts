@@ -3,8 +3,9 @@
 import { imagePath, isMesh, isRegion, isWeighted, uniqueName, type MeshAttachment, type RegionAttachment } from '../model/doc';
 import { readWeights, writeWeights } from '../model/mesh';
 import { setKey } from '../model/keys';
-import { Skeleton, applyAnimation, deformLength, meshWorld, type Bone } from '../pose/skeleton';
-import { distToSegment, slotGeometry, uvAt, type Geo } from './geometry';
+import { Skeleton, applyAnimation, deformLength, meshWorld, shapeDeformLength, type Bone } from '../pose/skeleton';
+import { refreshPathLengths, vertexCountOf } from '../model/shapes';
+import { distToSegment, shapeGeometry, slotGeometry, uvAt, type Geo } from './geometry';
 import { GLRenderer, type View } from './gl';
 import { round, type Editor } from './state';
 
@@ -136,6 +137,8 @@ export class Viewport {
       const g = slotGeometry(sk, s);
       if (g && !ed.images.has(g.image)) { c.setLineDash([4, 3]); this.outline(g, '#8a93a6'); c.setLineDash([]); }
     }
+    // Hit boxes, clips, paths and points, the way Spine shows them in its viewport.
+    if (ed.showBones || ed.mode === 'setup') this.drawShapes(selSlot);
     // Mesh wireframe.
     const g = this.selectedMeshGeo();
     if (g && (ed.showMesh || ed.tool === 'mesh' || ed.tool === 'weights')) this.drawMesh(g);
@@ -181,12 +184,75 @@ export class Viewport {
     if (!slotName) return null;
     const slot = this.ed.sk.slotByName.get(slotName);
     if (!slot) return null;
-    const g = slotGeometry(this.ed.sk, slot);
+    const g = slotGeometry(this.ed.sk, slot) ?? shapeGeometry(this.ed.sk, slot);
     return g?.mesh ? g : null;
+  }
+
+  private shapePath(g: Geo) {
+    const c = this.ctx, v = g.verts, n = v.length / 2;
+    const p = (i: number) => this.toScreen(v[((i + n) % n) * 2], v[((i + n) % n) * 2 + 1]);
+    c.beginPath();
+    if (g.shape === 'path') {
+      const closed = !!(this.ed.sk.attachment(g.slot) as any)?.closed, curves = closed ? n / 3 : n / 3 - 1;
+      for (let i = 0; i < curves; i++) {
+        const [x1, y1] = p(3 * i + 1), [c1x, c1y] = p(3 * i + 2), [c2x, c2y] = p(3 * i + 3), [x2, y2] = p(3 * i + 4);
+        if (!i) c.moveTo(x1, y1);
+        c.bezierCurveTo(c1x, c1y, c2x, c2y, x2, y2);
+      }
+    } else {
+      for (let i = 0; i < n; i++) { const [x, y] = p(i); i ? c.lineTo(x, y) : c.moveTo(x, y); }
+      c.closePath();
+    }
+  }
+
+  private drawShapes(selSlot: string | null) {
+    const ed = this.ed, sk = ed.sk, c = this.ctx;
+    const css = (col: number[], a: number) => `rgba(${Math.round(col[0] * 255)},${Math.round(col[1] * 255)},${Math.round(col[2] * 255)},${a})`;
+    for (const slot of sk.drawOrder) {
+      const sel = slot.data.name === selSlot;
+      const g = shapeGeometry(sk, slot);
+      if (g) {
+        c.lineWidth = sel ? 2 : 1.2;
+        this.shapePath(g);
+        if (g.shape === 'boundingbox') { c.fillStyle = css(g.color, sel ? 0.18 : 0.08); c.fill(); }
+        if (g.shape === 'clipping') c.setLineDash([6, 4]);
+        c.strokeStyle = css(g.color, sel ? 1 : 0.6); c.stroke(); c.setLineDash([]); c.lineWidth = 1;
+        continue;
+      }
+      const a = sk.attachment(slot) as any;
+      if (a?.type === 'point' && slot.attachmentName) {
+        const b = slot.bone, [wx, wy] = b.localToWorld(a.x ?? 0, a.y ?? 0);
+        const r = ((a.rotation ?? 0) * Math.PI) / 180, dx = Math.cos(r), dy = Math.sin(r);
+        const ex = b.a * dx + b.b * dy, ey = b.c * dx + b.d * dy, l = Math.hypot(ex, ey) || 1;
+        const [x, y] = this.toScreen(wx, wy), col = css(parseColorSafe(a.color, [0.95, 0.95, 0]), sel ? 1 : 0.75);
+        c.strokeStyle = col; c.fillStyle = col;
+        c.beginPath(); c.arc(x, y, sel ? 6 : 4.5, 0, 7); c.stroke();
+        c.beginPath(); c.moveTo(x, y); c.lineTo(x + (ex / l) * 18, y - (ey / l) * 18); c.stroke();
+        c.beginPath(); c.arc(x, y, 1.6, 0, 7); c.fill();
+      }
+    }
   }
 
   private drawMesh(g: Geo) {
     const c = this.ctx, v = g.verts, t = g.tris;
+    if (g.shape) {
+      // Shapes: handles for every vertex; a path also shows its tangent handles.
+      if (g.shape === 'path') {
+        c.strokeStyle = 'rgba(255,170,90,0.6)'; c.beginPath();
+        for (let i = 0; i + 2 < v.length / 2; i += 3) {
+          const [ax, ay] = this.toScreen(v[i * 2], v[i * 2 + 1]), [px, py] = this.toScreen(v[i * 2 + 2], v[i * 2 + 3]), [bx, by] = this.toScreen(v[i * 2 + 4], v[i * 2 + 5]);
+          c.moveTo(ax, ay); c.lineTo(px, py); c.lineTo(bx, by);
+        }
+        c.stroke();
+      }
+      for (let i = 0; i < v.length / 2; i++) {
+        const [x, y] = this.toScreen(v[i * 2], v[i * 2 + 1]);
+        const handle = g.shape === 'path' && i % 3 !== 1;
+        c.fillStyle = this.selVerts.has(i) ? '#ffe14d' : handle ? '#ffb070' : '#ffffff';
+        if (handle) { c.beginPath(); c.arc(x, y, 3, 0, 7); c.fill(); } else c.fillRect(x - 3.5, y - 3.5, 7, 7);
+      }
+      return;
+    }
     const m = this.ed.sk.attachment(g.slot) as MeshAttachment;
     const weightBone = this.ed.tool === 'weights' && this.ed.sel?.kind === 'attachment' ? this.weightBoneIndex() : -1;
     if (weightBone >= 0 && isWeighted(m)) {
@@ -262,6 +328,29 @@ export class Viewport {
     return best;
   }
 
+  /** A point, or the edge of a hit box, clip or path, under the cursor (screen pixels). */
+  pickShape(sx: number, sy: number): Geo | null {
+    const sk = this.ed.sk;
+    for (let i = sk.drawOrder.length - 1; i >= 0; i--) {
+      const slot = sk.drawOrder[i], a = sk.attachment(slot) as any;
+      if (!a || !slot.attachmentName) continue;
+      if (a.type === 'point') {
+        const [x, y] = this.toScreen(...slot.bone.localToWorld(a.x ?? 0, a.y ?? 0));
+        if (Math.hypot(x - sx, y - sy) < 8) return { slot, key: slot.attachmentName } as Geo;
+        continue;
+      }
+      const g = shapeGeometry(sk, slot);
+      if (!g) continue;
+      const v = g.verts, n = v.length / 2;
+      for (let j = 0; j < n; j++) {
+        if (g.shape === 'path' && j === n - 1 && !a.closed) break;
+        const [x0, y0] = this.toScreen(v[j * 2], v[j * 2 + 1]), k = (j + 1) % n, [x1, y1] = this.toScreen(v[k * 2], v[k * 2 + 1]);
+        if (distToSegment(sx, sy, x0, y0, x1, y1) < 5) return g;
+      }
+    }
+    return null;
+  }
+
   pickSlot(wx: number, wy: number): Geo | null {
     const sk = this.ed.sk;
     for (let i = sk.drawOrder.length - 1; i >= 0; i--) {
@@ -308,7 +397,7 @@ export class Viewport {
     if (e.button !== 0) return;
     const tool = ed.tool;
 
-    if ((tool === 'mesh' || tool === 'weights') && this.selectedMeshGeo()) {
+    if ((tool === 'mesh' || tool === 'weights') && this.selectedMeshGeo() && !(tool === 'weights' && this.selectedMeshGeo()!.shape)) {
       const g = this.selectedMeshGeo()!;
       if (tool === 'weights') { this.drag = { kind: 'paint', sx, sy, wx, wy, data: { g } }; ed.begin(); this.paint(g, sx, sy, e.altKey); return; }
       let hit = -1, hd = 8;
@@ -338,7 +427,7 @@ export class Viewport {
     const nearSelected = curBone && (bone === curBone || (tool === 'rotate' && Math.hypot(...sub(this.toScreen(curBone.worldX, curBone.worldY), [sx, sy])) < 46));
     if (bone && !nearSelected) ed.select({ kind: 'bone', name: bone.data.name }, e.shiftKey);
     else if (!bone && !nearSelected) {
-      const g = this.pickSlot(wx, wy);
+      const g = this.pickShape(sx, sy) ?? this.pickSlot(wx, wy);
       if (g) {
         if (ed.mode === 'animate') ed.select({ kind: 'bone', name: g.slot.bone.data.name });
         else ed.select({ kind: 'attachment', slot: g.slot.data.name, name: g.key });
@@ -354,7 +443,11 @@ export class Viewport {
     } else if (s?.kind === 'attachment' && ed.mode === 'setup') {
       const slot = ed.sk.slotByName.get(s.slot)!;
       const a = ed.sk.attachment(slot);
-      if (isRegion(a)) {
+      if ((a as any)?.type === 'point') {
+        const p = a as any, [ox, oy] = slot.bone.localToWorld(p.x ?? 0, p.y ?? 0);
+        this.drag = { kind: tool === 'rotate' ? 'point-rotate' : 'point-move', sx, sy, wx, wy, data: { slot: s.slot, ox, oy } };
+        ed.begin();
+      } else if (isRegion(a)) {
         const [lx, ly] = slot.bone.worldToLocal(wx, wy);
         const [cx, cy] = slot.bone.localToWorld(a.x ?? 0, a.y ?? 0);
         this.drag = { kind: 'att-' + tool, sx, sy, wx, wy, data: { slot: s.slot, key: s.name, x: a.x ?? 0, y: a.y ?? 0, rotation: a.rotation ?? 0, scaleX: a.scaleX ?? 1, scaleY: a.scaleY ?? 1, lx, ly, cx, cy } };
@@ -374,6 +467,17 @@ export class Viewport {
     if (d.kind === 'create' || d.kind === 'box') return;
     if (d.kind === 'paint') { this.paint(d.data.g, sx, sy, e.altKey); return; }
     if (d.kind === 'verts') { this.moveVerts(d, wx, wy); return; }
+    if (d.kind === 'point-move' || d.kind === 'point-rotate') {
+      const slot = ed.sk.slotByName.get(d.data.slot), p = slot && (ed.sk.attachment(slot) as any);
+      if (!p) return;
+      if (d.kind === 'point-move') { const [lx, ly] = slot!.bone.worldToLocal(d.data.ox + wx - d.wx, d.data.oy + wy - d.wy); p.x = round(lx); p.y = round(ly); }
+      else {
+        const [lx, ly] = slot!.bone.worldToLocal(wx, wy);
+        p.rotation = round((Math.atan2(ly - (p.y ?? 0), lx - (p.x ?? 0)) * 180) / Math.PI);
+      }
+      ed.rebuild(); ed.emit('pose');
+      return;
+    }
     const fine = e.shiftKey ? 0.2 : 1;
     if (d.kind.startsWith('att-')) { this.dragAttachment(d, wx, wy, fine); return; }
     const b = ed.sk.boneByName.get(d.data.bone);
@@ -442,17 +546,18 @@ export class Viewport {
     const ed = this.ed, g: Geo = d.data.g;
     const slot = ed.sk.slotByName.get(g.slot.data.name)!;
     const m = ed.sk.attachment(slot) as MeshAttachment;
+    const nv = vertexCountOf(m), weighted = isWeighted(m, nv);
     const dx = wx - d.wx, dy = wy - d.wy;
     const start: Float32Array = d.data.verts;
     if (ed.mode === 'setup') {
-      if (!isWeighted(m)) {
+      if (!weighted) {
         for (const i of this.selVerts) {
           const [lx, ly] = slot.bone.worldToLocal(start[i * 2] + dx, start[i * 2 + 1] + dy);
           m.vertices[i * 2] = round(lx); m.vertices[i * 2 + 1] = round(ly);
         }
       } else {
-        const ws = readWeights(m);
-        d.data.ws0 ??= readWeights(m).map((l) => l.map((q) => ({ ...q })));
+        const ws = readWeights(m, nv);
+        d.data.ws0 ??= readWeights(m, nv).map((l) => l.map((q) => ({ ...q })));
         for (const i of this.selVerts) ws[i] = d.data.ws0[i].map((q: any) => {
           const b = ed.sk.bones[q.bone];
           const [bx, by] = b.localToWorld(q.x, q.y);
@@ -461,13 +566,14 @@ export class Viewport {
         });
         m.vertices = writeWeights(ws);
       }
+      refreshPathLengths(m);
       ed.rebuild();
     } else {
       // Animate: deform offsets, keyed at the current time.
-      const len = deformLength(m);
-      const base: number[] = d.data.deform ?? new Array(len).fill(0);
+      const len = g.shape ? shapeDeformLength(m) : deformLength(m);
+      const base: number[] = d.data.deform?.length === len ? d.data.deform : new Array(len).fill(0);
       const def = base.slice();
-      if (!isWeighted(m)) {
+      if (!weighted) {
         for (const i of this.selVerts) {
           const bx = m.vertices[i * 2] + base[i * 2], by = m.vertices[i * 2 + 1] + base[i * 2 + 1];
           const [wx0, wy0] = slot.bone.localToWorld(bx, by);
@@ -475,7 +581,7 @@ export class Viewport {
           def[i * 2] = round(lx - m.vertices[i * 2]); def[i * 2 + 1] = round(ly - m.vertices[i * 2 + 1]);
         }
       } else {
-        const ws = readWeights(m);
+        const ws = readWeights(m, nv);
         let f = 0;
         ws.forEach((inf, i) => {
           for (const q of inf) {
@@ -590,3 +696,8 @@ function heat(w: number) {
 }
 
 export { imagePath, isMesh };
+
+function parseColorSafe(hex: string | undefined, def: number[]): number[] {
+  if (!hex || hex.length < 6) return def;
+  return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+}

@@ -13,6 +13,8 @@ export type Sel =
   | { kind: 'slot'; name: string }
   | { kind: 'attachment'; slot: string; name: string }
   | { kind: 'ik'; name: string }
+  | { kind: 'transform'; name: string }
+  | { kind: 'path'; name: string }
   | { kind: 'physics'; name: string }
   | { kind: 'skeleton' }
   | null;
@@ -226,6 +228,8 @@ export class Editor {
     if (s?.kind === 'slot' && !this.doc.slots?.some((b) => b.name === s.name)) this.sel = null;
     if (s?.kind === 'ik' && !this.doc.ik?.some((b) => b.name === s.name)) this.sel = null;
     if (s?.kind === 'physics' && !this.doc.physics?.some((b) => b.name === s.name)) this.sel = null;
+    if (s?.kind === 'transform' && !this.doc.transform?.some((b) => b.name === s.name)) this.sel = null;
+    if (s?.kind === 'path' && !this.doc.path?.some((b) => b.name === s.name)) this.sel = null;
     if (this.anim && !this.doc.animations?.[this.anim]) this.anim = Object.keys(this.doc.animations ?? {})[0] ?? null;
     if (this.skin && !this.doc.skins?.some((k) => k.name === this.skin)) this.skin = null;
     this.multi = this.multi.filter((n) => this.doc.bones.some((b) => b.name === n));
@@ -235,7 +239,8 @@ export class Editor {
     if (add && s?.kind === 'bone') {
       if (this.multi.includes(s.name)) this.multi = this.multi.filter((n) => n !== s.name);
       else this.multi.push(s.name);
-    } else {
+    } else if (!add) {
+      // Shift on anything else keeps the bones already picked, so a path slot can end a pick.
       this.multi = s?.kind === 'bone' ? [s.name] : [];
     }
     this.sel = s;

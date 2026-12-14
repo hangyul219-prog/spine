@@ -8,7 +8,7 @@ import { ask } from './props';
 
 const NAMES: Record<string, string> = {
   rotate: '회전', translate: '이동', translatex: '이동 X', translatey: '이동 Y', scale: '크기', scalex: '크기 X', scaley: '크기 Y', shear: '기울기', shearx: '기울기 X', sheary: '기울기 Y',
-  attachment: '이미지', rgba: '색', rgb: '색', alpha: '투명도', rgba2: '색(두 색)', rgb2: '색(두 색)', ik: 'IK', deform: '변형', drawOrder: '그리는 순서', events: '이벤트', inherit: '물려받기', sequence: '시퀀스',
+  attachment: '이미지', rgba: '색', rgb: '색', alpha: '투명도', rgba2: '색(두 색)', rgb2: '색(두 색)', ik: 'IK', transform: '변환 섞기', position: '위치', spacing: '간격', pathmix: '섞기', deform: '변형', drawOrder: '그리는 순서', events: '이벤트', inherit: '물려받기', sequence: '시퀀스',
 };
 const ROW = 20, LABEL = 190, RULER = 22;
 
@@ -132,7 +132,7 @@ export class TimelinePanel {
       const key = t.group + ':' + o;
       (byOwner.get(key) ?? byOwner.set(key, []).get(key)!).push(t);
     }
-    const icon: Record<string, string> = { bones: '🦴', slots: '▭', ik: '⤳', physics: '〰', deform: '◈', drawOrder: '☰', events: '⚑' };
+    const icon: Record<string, string> = { bones: '🦴', slots: '▭', ik: '⤳', transform: '⇄', path: '∿', physics: '〰', deform: '◈', drawOrder: '☰', events: '⚑' };
     // Selected thing first.
     const sl = ed.sel as any;
     const selOwner: string = !sl ? '' : sl.kind === 'attachment' ? sl.slot : sl.name ?? '';
@@ -380,6 +380,8 @@ export class TimelinePanel {
         if (group === 'bones') list = (((a.bones ??= {})[owner] ??= {}) as any)[name] ??= [];
         else if (group === 'slots') list = (((a.slots ??= {})[owner] ??= {}) as any)[name] ??= [];
         else if (group === 'ik') list = (a.ik ??= {})[owner] ??= [];
+        else if (group === 'transform') list = (a.transform ??= {})[owner] ??= [];
+        else if (group === 'path') list = ((a.path ??= {})[owner] ??= {})[name === 'pathmix' ? 'mix' : name] ??= [];
         else if (group === 'physics') list = ((a.physics ??= {})[owner] ??= {})[name] ??= [];
         else if (group === 'deform') list = ((((a.attachments ??= {})[skin] ??= {})[owner] ??= {})[att] ??= {}).deform ??= [];
         else if (group === 'drawOrder') list = (a.drawOrder ??= []) as Key[];

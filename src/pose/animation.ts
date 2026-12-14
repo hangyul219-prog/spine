@@ -6,7 +6,7 @@
 // where the runtime keeps absolute vertices for unweighted meshes. Every blend below is written for offsets.
 
 import { parseColor, isMesh, type AnimationData, type Inherit, type Key } from '../model/doc';
-import { deformLength, pathDeformLength, type Bone, type Skeleton, type Slot } from './skeleton';
+import { deformLength, pathDeformLength, shapeDeformLength, type Bone, type Skeleton, type Slot } from './skeleton';
 
 export const MixBlend = { setup: 0, first: 1, replace: 2, add: 3 } as const;
 export type MixBlend = (typeof MixBlend)[keyof typeof MixBlend];
@@ -406,7 +406,7 @@ export function deformOwner(sk: Skeleton, slot: Slot): string | null {
     if (raw.timelines === false) return own + '/' + name;
     return ((raw.skin as string | undefined) ?? 'default') + '/' + raw.parent;
   }
-  if (!isMesh(raw) && raw.type !== 'path') return null;
+  if (!isMesh(raw) && raw.type !== 'path' && raw.type !== 'boundingbox' && raw.type !== 'clipping') return null;
   return own + '/' + name;
 }
 
@@ -790,7 +790,7 @@ export function buildAnimation(sk: Skeleton, name: string, map: AnimationData): 
         const keys = tmap.deform;
         const att: any = skin.attachments?.[slotName]?.[attName];
         if (!keys?.length || !att) continue;
-        const count = isMesh(att) ? deformLength(att) : att.type === 'path' ? pathDeformLength(sk.pathOf(att)) : 0;
+        const count = isMesh(att) ? deformLength(att) : att.type === 'path' ? pathDeformLength(sk.pathOf(att)) : att.type === 'boundingbox' || att.type === 'clipping' ? shapeDeformLength(att) : 0;
         if (!count) continue;
         const tl = new DeformTimeline(keys.length, keys.length, slot.index, skinName + '/' + attName, count);
         let key = keys[0], time = get(key, 'time', 0), bezier = 0;

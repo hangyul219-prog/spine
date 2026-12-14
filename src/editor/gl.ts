@@ -1,6 +1,6 @@
 // WebGL drawing of attachments: batched, premultiplied alpha, Spine's four blend modes.
 
-import type { Skeleton } from '../pose/skeleton';
+import { shapeWorld, type Skeleton } from '../pose/skeleton';
 import { slotGeometry } from './geometry';
 import type { ImageEntry } from './state';
 
@@ -29,7 +29,7 @@ export class GLRenderer {
   private uView: WebGLUniformLocation;
 
   constructor(public canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: true });
+    const gl = canvas.getContext('webgl', { premultipliedAlpha: true, alpha: true, antialias: true, stencil: true });
     if (!gl) throw new Error('이 브라우저는 WebGL을 못 써요.');
     this.gl = gl;
     const sh = (type: number, src: string) => {
@@ -93,6 +93,7 @@ export class GLRenderer {
     gl.viewport(0, 0, w, h);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.disable(gl.STENCIL_TEST);
     gl.useProgram(this.prog);
     gl.uniform4f(this.uView, view.x, view.y, (2 * view.zoom) / view.w, (2 * view.zoom) / view.h);
     this.tex = null; this.blend = '';
@@ -141,14 +142,48 @@ export class GLRenderer {
     this.nv += n;
   }
 
+  /** Starts masking to a polygon: the stencil's INVERT trick fills any simple polygon, convex or not. */
+  private clipStart(poly: ArrayLike<number>) {
+    const gl = this.gl, n = poly.length / 2;
+    this.flush();
+    gl.enable(gl.STENCIL_TEST);
+    gl.clearStencil(0); gl.clear(gl.STENCIL_BUFFER_BIT);
+    gl.colorMask(false, false, false, false);
+    gl.stencilFunc(gl.ALWAYS, 0, 1);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.INVERT);
+    const tris: number[] = [];
+    for (let i = 1; i < n - 1; i++) tris.push(0, i, i + 1);
+    this.draw(poly, new Float32Array(n * 2), tris, [1, 1, 1, 1], undefined, 'normal');
+    this.flush();
+    gl.colorMask(true, true, true, true);
+    gl.stencilFunc(gl.EQUAL, 1, 1);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
+  }
+
+  private clipEnd() { this.flush(); this.gl.disable(this.gl.STENCIL_TEST); }
+
   drawSkeleton(sk: Skeleton, images: Map<string, ImageEntry>, tint = [1, 1, 1, 1]) {
+    // Clipping works like the runtimes: one clip at a time, from its slot through its end slot (inclusive).
+    let clipEnd: string | null | undefined;
     for (const slot of sk.drawOrder) {
+      const a = sk.attachment(slot) as any;
+      if (a?.type === 'clipping' && slot.attachmentName) {
+        if (clipEnd === undefined) {
+          const poly = shapeWorld(sk, slot, a);
+          if (poly.length >= 6) { this.clipStart(poly); clipEnd = a.end ?? null; }
+        }
+        if (clipEnd !== undefined && clipEnd === slot.data.name) { this.clipEnd(); clipEnd = undefined; }
+        continue;
+      }
       const g = slotGeometry(sk, slot);
-      if (!g) continue;
-      const img = images.get(g.image);
-      const color = img ? g.color.map((c, i) => c * tint[i]) : [0.55, 0.6, 0.7, 0.35 * g.color[3] * tint[3]];
-      this.draw(g.verts, g.uvs, g.tris, color, img, g.blend);
+      if (g) {
+        const img = images.get(g.image);
+        const color = img ? g.color.map((c, i) => c * tint[i]) : [0.55, 0.6, 0.7, 0.35 * g.color[3] * tint[3]];
+        this.draw(g.verts, g.uvs, g.tris, color, img, g.blend);
+      }
+      if (clipEnd !== undefined && clipEnd === slot.data.name) { this.clipEnd(); clipEnd = undefined; }
     }
+    if (clipEnd !== undefined) this.clipEnd();
   }
 
   end() { this.flush(); }

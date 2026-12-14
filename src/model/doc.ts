@@ -56,6 +56,9 @@ export interface AnimationData {
   bones?: Record<string, Partial<Record<'rotate' | 'translate' | 'scale' | 'shear', Key[]>> & Record<string, Key[] | undefined>>;
   slots?: Record<string, Partial<Record<'attachment' | 'rgba', Key[]>> & Record<string, Key[] | undefined>>;
   ik?: Record<string, Key[]>;
+  transform?: Record<string, Key[]>;
+  /** constraint → position / spacing / mix keys */
+  path?: Record<string, Record<string, Key[]>>;
   physics?: Record<string, Record<string, Key[]>>;
   /** skin → slot → attachment → { deform: keys with offset/vertices } */
   attachments?: Record<string, Record<string, Record<string, { deform?: Key[]; [k: string]: unknown }>>>;

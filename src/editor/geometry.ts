@@ -1,7 +1,7 @@
 // World-space geometry of what a slot shows, shared by drawing and picking.
 
 import { imagePath, isMesh, isRegion, parseColor } from '../model/doc';
-import { REGION_TRIS, REGION_UVS, Skeleton, meshWorld, regionWorld, type Slot } from '../pose/skeleton';
+import { REGION_TRIS, REGION_UVS, Skeleton, meshWorld, regionWorld, shapeWorld, type Slot } from '../pose/skeleton';
 
 export interface Geo {
   slot: Slot;
@@ -15,6 +15,17 @@ export interface Geo {
   mesh: boolean;
   hull: number;
   edges?: number[];
+  /** Set for bounding boxes, clipping and paths: outlines with vertices and no picture. */
+  shape?: 'boundingbox' | 'clipping' | 'path';
+}
+
+/** World outline of a bounding box, clipping or path the slot shows. */
+export function shapeGeometry(sk: Skeleton, slot: Slot): Geo | null {
+  const a = sk.attachment(slot) as any;
+  if (!a || !slot.attachmentName || (a.type !== 'boundingbox' && a.type !== 'clipping' && a.type !== 'path')) return null;
+  const n = Number(a.vertexCount ?? 0);
+  const def = a.type === 'clipping' ? [0.81, 0.23, 0.23, 1] : a.type === 'path' ? [1, 0.5, 0, 1] : [0.38, 0.94, 0, 1];
+  return { slot, key: slot.attachmentName, image: '', verts: shapeWorld(sk, slot, a), uvs: [], tris: [], color: parseColor(a.color as string | undefined, def), blend: 'normal', mesh: true, hull: n, shape: a.type };
 }
 
 export function slotGeometry(sk: Skeleton, slot: Slot): Geo | null {

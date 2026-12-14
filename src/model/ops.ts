@@ -1,7 +1,7 @@
 // Document operations that keep every reference consistent (names, bone indices in weighted meshes,
 // keys in animations, constraints and skins).
 
-import { defaultSkin, isMesh, isRegion, isWeighted, uniqueName, type BoneData, type MeshAttachment, type SpineDoc } from './doc';
+import { defaultSkin, isMesh, isRegion, isWeighted, uniqueName, type BoneData, type MeshAttachment, type SlotData, type SpineDoc } from './doc';
 import { readWeights, writeWeights } from './mesh';
 import { offsetsFromDrawOrder, drawOrderFromOffsets, type Skeleton } from '../pose/skeleton';
 
@@ -29,6 +29,7 @@ export function renameSlot(doc: SpineDoc, from: string, to: string) {
   if (from === to || slotTaken(doc, to) || !to) return false;
   for (const s of doc.slots ?? []) if (s.name === from) s.name = to;
   for (const c of (doc.path ?? []) as any[]) if (c.target === from) c.target = to;
+  for (const sk of doc.skins ?? []) for (const atts of Object.values(sk.attachments ?? {})) for (const a of Object.values(atts) as any[]) if (a?.type === 'clipping' && a.end === from) a.end = to;
   for (const sk of doc.skins ?? []) if (sk.attachments?.[from]) { sk.attachments[to] = sk.attachments[from]; delete sk.attachments[from]; }
   for (const a of Object.values(doc.animations ?? {})) {
     if (a.slots?.[from]) { a.slots[to] = a.slots[from]; delete a.slots[from]; }
@@ -110,6 +111,9 @@ export function deleteBone(doc: SpineDoc, name: string) {
 export function deleteSlot(doc: SpineDoc, name: string) {
   doc.slots = (doc.slots ?? []).filter((s) => s.name !== name);
   for (const sk of doc.skins ?? []) delete sk.attachments?.[name];
+  for (const c of [...((doc.path ?? []) as any[])]) if (c.target === name) deleteConstraint(doc, c.name);
+  // A clip that ended here now runs to the end of the draw order, as the runtime does with no end slot.
+  for (const sk of doc.skins ?? []) for (const atts of Object.values(sk.attachments ?? {})) for (const a of Object.values(atts) as any[]) if (a?.type === 'clipping' && a.end === name) delete a.end;
   for (const a of Object.values(doc.animations ?? {})) {
     delete a.slots?.[name];
     for (const sl of Object.values(a.attachments ?? {})) delete sl[name];
@@ -186,6 +190,21 @@ function restoreOrders(doc: SpineDoc, finals: { keys: any; order: string[] }[]) 
     if (offs.length) f.keys.offsets = offs; else delete f.keys.offsets;
   }
 }
+/** Inserts a slot into the setup order at `index`; draw order keys keep their look, with the new slot beside `anchor`. */
+export function insertSlot(doc: SpineDoc, index: number, slot: SlotData, anchor: string, after: boolean) {
+  const old = (doc.slots ?? []).map((s) => s.name);
+  const fake = old.map((n, i) => ({ data: { name: n }, index: i }) as any);
+  const orders = Object.values(doc.animations ?? {}).flatMap((a) => (a.drawOrder ?? []).map((k) => ({ k, order: drawOrderFromOffsets(fake, (k.offsets ?? []).filter((o) => old.includes(o.slot))).map((s: any) => s.data.name as string) })));
+  (doc.slots ??= []).splice(index, 0, slot);
+  const setup = doc.slots.map((s) => s.name);
+  for (const { k, order } of orders) {
+    const at = order.indexOf(anchor);
+    order.splice(at < 0 ? order.length : at + (after ? 1 : 0), 0, slot.name);
+    const offs = offsetsFromDrawOrder(setup, order);
+    if (offs.length) k.offsets = offs; else delete k.offsets;
+  }
+}
+
 function fixDrawOrderKeys(doc: SpineDoc) {
   const setup = (doc.slots ?? []).map((s) => s.name);
   for (const a of Object.values(doc.animations ?? {})) for (const k of a.drawOrder ?? []) {

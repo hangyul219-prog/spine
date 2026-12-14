@@ -535,6 +535,35 @@ export function meshWorld(sk: Skeleton, slot: Slot, m: MeshAttachment, deform: n
   return out;
 }
 
+/** World positions of a bounding box, clipping or path attachment (weighted or not), with deform deltas. */
+export function shapeWorld(sk: Skeleton, slot: Slot, a: { vertices: number[]; vertexCount?: number }, deform: number[] | null = slot.deform): Float32Array {
+  const n = Number(a.vertexCount ?? 0), out = new Float32Array(n * 2), v = a.vertices;
+  const d = deform?.length ? deform : null;
+  if (v.length === n * 2) {
+    const bone = slot.bone;
+    for (let i = 0; i < n; i++) {
+      const x = v[i * 2] + (d?.[i * 2] ?? 0), y = v[i * 2 + 1] + (d?.[i * 2 + 1] ?? 0);
+      out[i * 2] = bone.a * x + bone.b * y + bone.worldX;
+      out[i * 2 + 1] = bone.c * x + bone.d * y + bone.worldY;
+    }
+    return out;
+  }
+  let p = 0, f = 0;
+  for (let i = 0; i < n; i++) {
+    const count = v[p++];
+    let wx = 0, wy = 0;
+    for (let j = 0; j < count; j++, p += 4, f += 2) {
+      const bone = sk.bones[v[p]];
+      if (!bone) continue;
+      const bx = v[p + 1] + (d?.[f] ?? 0), by = v[p + 2] + (d?.[f + 1] ?? 0), w = v[p + 3];
+      wx += (bone.a * bx + bone.b * by + bone.worldX) * w;
+      wy += (bone.c * bx + bone.d * by + bone.worldY) * w;
+    }
+    out[i * 2] = wx; out[i * 2 + 1] = wy;
+  }
+  return out;
+}
+
 export function pathDeformLength(p: RtPath): number {
   if (!p.bones) return p.worldVerticesLength;
   let n = 0;
@@ -543,6 +572,15 @@ export function pathDeformLength(p: RtPath): number {
 }
 
 /** Number of deform values a mesh takes: 2 per vertex, or 2 per bone influence when weighted. */
+/** Deform values a bounding box or clipping takes: 2 per vertex, or 2 per bone influence when weighted. */
+export function shapeDeformLength(a: { vertices: number[]; vertexCount?: number }): number {
+  const n = Number(a.vertexCount ?? 0), v = a.vertices;
+  if (v.length === n * 2) return v.length;
+  let p = 0, out = 0;
+  while (p < v.length) { const c = v[p]; out += c * 2; p += 1 + c * 4; }
+  return out;
+}
+
 export function deformLength(m: MeshAttachment): number {
   if (!isWeighted(m)) return m.vertices.length;
   let p = 0, n = 0;
@@ -671,12 +709,13 @@ export function applyAnimation(sk: Skeleton, anim: AnimationData | undefined, t:
       const s = sk.slotByName.get(slotName);
       if (!s || !s.attachmentName) continue;
       const m = sk.attachment(s);
-      if (!isMesh(m) && (m as any)?.type !== 'path') continue;
+      const mt = (m as any)?.type;
+      if (!isMesh(m) && mt !== 'path' && mt !== 'boundingbox' && mt !== 'clipping') continue;
       // A linked mesh that inherits timelines takes its parent's deform keys.
       const keys = atts[(m as { timelineKey?: string }).timelineKey ?? s.attachmentName]?.deform;
       if (!keys?.length) continue;
       if (t < Math.fround(keys[0].time ?? 0)) continue;
-      s.deform = sampleDeform(keys, t, isMesh(m) ? deformLength(m) : pathDeformLength(sk.pathOf(m as object)));
+      s.deform = sampleDeform(keys, t, isMesh(m) ? deformLength(m) : mt === 'path' ? pathDeformLength(sk.pathOf(m as object)) : shapeDeformLength(m as any));
     }
   }
   if (anim.drawOrder?.length) {

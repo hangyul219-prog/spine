@@ -237,9 +237,9 @@ export function autoWeights(m: MeshAttachment, world: (i: number) => [number, nu
 }
 
 /** Weighted vertex data → per-vertex list of influences. */
-export function readWeights(m: MeshAttachment): { bone: number; x: number; y: number; w: number }[][] {
-  const n = m.uvs.length / 2, v = m.vertices, out: { bone: number; x: number; y: number; w: number }[][] = [];
-  if (!isWeighted(m)) return out;
+export function readWeights(m: { vertices: number[]; uvs?: number[] }, n = (m.uvs?.length ?? 0) / 2): { bone: number; x: number; y: number; w: number }[][] {
+  const v = m.vertices, out: { bone: number; x: number; y: number; w: number }[][] = [];
+  if (!isWeighted(m, n)) return out;
   let p = 0;
   for (let i = 0; i < n; i++) {
     const c = v[p++], list = [];

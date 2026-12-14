@@ -1,11 +1,12 @@
 // Hierarchy panel: bones with their slots and attachments, constraints, skins.
 
 import { isMesh, isRegion, isWeighted, type MeshAttachment, type RegionAttachment } from '../model/doc';
+import { addPathConstraint, addTransform, pathSlots } from '../model/shapes';
 import { deleteAttachment, deleteBone, deleteConstraint, deleteSlot, reparentBone, uniqueBone, uniqueConstraint } from '../model/ops';
 import type { Editor, Sel } from './state';
 import { button, clear, h, toast } from './ui';
 
-const ICON: Record<string, string> = { skeleton: '◆', bone: '🦴', slot: '▭', region: '🖼', mesh: '◈', point: '•', boundingbox: '⬚', ik: '⤳', physics: '〰', clipping: '✂', path: '∿' };
+const ICON: Record<string, string> = { transform: '⇄', skeleton: '◆', bone: '🦴', slot: '▭', region: '🖼', mesh: '◈', point: '•', boundingbox: '⬚', ik: '⤳', physics: '〰', clipping: '✂', path: '∿' };
 
 export class TreePanel {
   el = h('div', { class: 'panel tree' });
@@ -22,6 +23,8 @@ export class TreePanel {
         h('span', { class: 'grow' }),
         button('+뼈', () => this.addBone(), { title: '선택한 뼈 아래에 새 뼈 (B 도구로 끌어서 만들 수도 있어요)' }),
         button('+IK', () => this.addIk(), { title: '뼈 1~2개를 Shift로 고른 다음, 마지막에 목표 뼈를 고르세요' }),
+        button('+변환', () => this.addTransform(), { title: '따라갈 뼈들을 Shift로 고른 다음, 마지막에 기준 뼈를 고르세요 (회전·위치·크기를 따라가요)' }),
+        button('+경로', () => this.addPath(), { title: '경로를 따라갈 뼈들을 Shift로 고르고, 경로가 있는 슬롯을 마지막에 고르세요' }),
         button('+물리', () => this.addPhysics(), { title: '선택한 뼈에 흔들림(물리) 추가' }),
         button('삭제', () => this.deleteSel(), { title: 'Delete' })),
       search, this.body);
@@ -104,7 +107,8 @@ export class TreePanel {
     };
     if (doc.bones[0]) visit(doc.bones[0].name, 0);
 
-    const cons = [...(doc.ik ?? []).map((c) => ['ik', c.name] as const), ...(doc.physics ?? []).map((c) => ['physics', c.name] as const)];
+    const cons = [...(doc.ik ?? []).map((c) => ['ik', c.name] as const), ...(doc.transform ?? []).map((c) => ['transform', c.name as string] as const),
+      ...(doc.path ?? []).map((c) => ['path', c.name as string] as const), ...(doc.physics ?? []).map((c) => ['physics', c.name] as const)];
     if (cons.length) {
       this.body.append(h('div', { class: 'tree-sep' }, '제약'));
       for (const [k, n] of cons) if (match(n)) this.body.append(this.row(0, ICON[k], n, { kind: k, name: n } as Sel));
@@ -145,6 +149,35 @@ export class TreePanel {
     const name = uniqueConstraint(ed.doc, bones[bones.length - 1] + '-ik');
     ed.edit('IK 추가', () => { (ed.doc.ik ??= []).push({ name, order: ed.doc.ik?.length ?? 0, bones, target, bendPositive: true }); });
     ed.select({ kind: 'ik', name });
+  }
+
+  addTransform() {
+    const ed = this.ed, m = ed.multi;
+    if (m.length < 2) { toast('변환 제약은 Shift로 뼈를 고르세요: 따라갈 뼈들, 마지막에 기준이 될 뼈.'); return; }
+    const target = m[m.length - 1], bones = m.slice(0, -1);
+    const tb = ed.sk.boneByName.get(target)!, first = ed.sk.boneByName.get(bones[0])!;
+    // Keep the first bone where it is now: the offset is its world pose relative to the target.
+    const [lx, ly] = tb.worldToLocal(first.worldX, first.worldY);
+    const rot = ((first.worldRotationX - tb.worldRotationX + 540) % 360) - 180;
+    let name = '';
+    ed.edit('변환 제약 추가', () => { name = addTransform(ed.doc, bones, target, { rotation: rot, x: lx, y: ly }); });
+    ed.select({ kind: 'transform', name });
+    toast('지금 자리 그대로 기준 뼈를 따라가요. 오른쪽에서 회전·위치·크기를 얼마나 따라갈지 정하세요.');
+  }
+
+  addPath() {
+    const ed = this.ed;
+    const slot = ed.sel?.kind === 'slot' ? ed.sel.name : ed.sel?.kind === 'attachment' ? ed.sel.slot : null;
+    const bones = ed.multi.filter((n) => ed.doc.bones.some((b) => b.name === n));
+    const paths = pathSlots(ed.doc);
+    if (!slot || !paths.includes(slot)) {
+      toast(paths.length ? 'Shift로 뼈들을 고른 다음, 경로가 있는 슬롯도 Shift로 누르고 +경로를 누르세요.' : '먼저 슬롯을 고르고 오른쪽 "모양 추가"에서 경로를 만드세요.');
+      return;
+    }
+    if (!bones.length) { toast('경로를 따라갈 뼈를 Shift로 먼저 고르세요.'); return; }
+    let name = '';
+    ed.edit('경로 제약 추가', () => { name = addPathConstraint(ed.doc, bones, slot); });
+    ed.select({ kind: 'path', name });
   }
 
   addPhysics() {

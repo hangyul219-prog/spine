@@ -10,6 +10,8 @@ import { round, type Editor } from './state';
 import { button, checkField, clear, colorField, dialog, h, numField, selectField, textField, toast } from './ui';
 import type { Viewport } from './viewport';
 import { moveSlotToBone } from './tree';
+import { slotGeometry } from './geometry';
+import { addShape, pathSlots, refreshPathLengths, vertexCountOf, type ShapeKind } from '../model/shapes';
 
 const INHERITS: [Inherit, string][] = [['normal', '전부 물려받기'], ['onlyTranslation', '위치만'], ['noRotationOrReflection', '회전·반전 빼고'], ['noScale', '크기 빼고'], ['noScaleOrReflection', '크기·반전 빼고']];
 const BLENDS: [string, string][] = [['normal', '보통'], ['additive', '더하기(빛)'], ['multiply', '곱하기(그림자)'], ['screen', '스크린']];
@@ -44,6 +46,8 @@ export class PropsPanel {
     else if (s.kind === 'attachment') this.attachment(s.slot, s.name);
     else if (s.kind === 'ik') this.ik(s.name);
     else if (s.kind === 'physics') this.physics(s.name);
+    else if (s.kind === 'transform') this.transformC(s.name);
+    else if (s.kind === 'path') this.pathC(s.name);
     this.lastKey = JSON.stringify(s);
   }
 
@@ -189,6 +193,29 @@ export class PropsPanel {
       anim ? null : checkField('어두운 색(틴트 블랙) 쓰기', !!d.dark, (v) => ed.edit('어두운 색', () => { if (v) d.dark = '000000'; else delete d.dark; })),
       !anim && d.dark ? colorField('어두운 색', d.dark + 'ff', (v) => ed.edit('어두운 색', () => { d.dark = v.slice(0, 6); })) : null,
       h('div', { class: 'info' }, '그리는 순서는 아래 "그리는 순서" 패널에서 바꿔요.')));
+    if (!anim) {
+      const add = (kind: ShapeKind, label: string) => () => {
+        let made = { slot: '', key: '' };
+        // The art's outline in the slot bone's space, measured in the setup pose (works for weighted meshes too).
+        const outline = this.setupWorld(() => {
+          const sl = ed.sk.slotByName.get(name), g = sl && slotGeometry(ed.sk, sl);
+          if (!sl || !g) return null;
+          const out: number[] = [];
+          for (let i = 0; i < (g.mesh ? g.hull : 4); i++) out.push(...sl.bone.worldToLocal(g.verts[i * 2], g.verts[i * 2 + 1]).map(round));
+          return out;
+        });
+        ed.edit(label + ' 추가', () => { made = addShape(doc, name, kind, ed.skin, outline); });
+        ed.select({ kind: 'attachment', slot: made.slot, name: made.key });
+        if (kind !== 'point') { ed.tool = 'mesh'; ed.emit('tool'); }
+      };
+      this.body.append(this.section('모양 추가',
+        h('div', { class: 'info' }, '같은 뼈에 새 슬롯으로 만들어요. 지금 보이는 그림의 외곽에 맞춰지고, M 도구로 점을 옮길 수 있어요.'),
+        h('div', { class: 'row wrap' },
+          button('충돌 상자', add('boundingbox', '충돌 상자'), { title: '맞았는지 판정하는 영역 (게임 코드에서 읽어요)' }),
+          button('클리핑', add('clipping', '클리핑'), { title: '이 슬롯을 모양 밖으로 안 보이게 잘라요 (창문, 주머니, 마법진)' }),
+          button('점', add('point', '점'), { title: '총구, 손에 든 무기 끝처럼 게임이 위치를 읽는 점' }),
+          button('경로', add('path', '경로'), { title: '뼈들이 따라갈 곡선 (+경로 제약과 함께 써요)' }))));
+    }
     if (!anim) this.body.append(this.section('이 슬롯에 이미지 추가', this.imagePicker((img) => {
       const e = ed.images.get(img)!;
       const key = uniqueName(img.split('/').pop()!, (k) => atts.has(k));
@@ -263,6 +290,31 @@ export class PropsPanel {
           numField('붓 크기', this.vp.brush.size, (v) => { this.vp.brush.size = v; }, { min: 2, max: 400, digits: 0 }),
           numField('붓 세기', this.vp.brush.strength, (v) => { this.vp.brush.strength = v; }, { step: 0.01, min: 0.01, max: 1, digits: 2 })),
         h('div', { class: 'info' }, weighted ? `칠할 뼈: ${ed.sk.bones[this.vp.weightBoneIndex()]?.data.name ?? '-'} (뼈를 Shift+클릭해서 바꿔요)` : '')));
+      return;
+    }
+    if (a.type === 'boundingbox' || a.type === 'clipping' || a.type === 'path') {
+      const v = a as any, n = vertexCountOf(v), weighted = isWeighted(v, n);
+      const kids: (Node | null)[] = [h('div', { class: 'info' }, `점 ${n}개 · ${weighted ? '가중치 있음' : '가중치 없음'} · M 도구로 점을 끌어 모양을 고쳐요${anim ? ' (애니메이션에서는 변형 키)' : ''}`)];
+      if (a.type === 'clipping') {
+        const order = ed.sk.drawOrder.map((x) => x.data.name), from = order.indexOf(slot);
+        const opts: [string, string][] = [['', '(끝까지)'], ...order.slice(from).map((x) => [x, x] as [string, string])];
+        kids.push(selectField('어디까지 자를까', v.end ?? '', opts, (val) => ed.edit('클리핑 끝', () => { if (val) v.end = val; else delete v.end; })),
+          h('div', { class: 'info' }, '그리는 순서에서 이 슬롯부터 고른 슬롯까지 모양 안쪽만 보여요. 클리핑은 무거우니 꼭 필요한 곳에만 쓰세요.'));
+      }
+      if (a.type === 'path' && !anim) {
+        kids.push(checkField('닫힌 곡선', !!v.closed, (val) => ed.edit('경로', () => { v.closed = val || undefined; if (!val) delete v.closed; refreshPathLengths(v); })),
+          checkField('일정한 속도', v.constantSpeed !== false, (val) => ed.edit('경로', () => { if (val) delete v.constantSpeed; else v.constantSpeed = false; })),
+          weighted ? null : h('div', { class: 'row' }, button('점 하나 더', () => ed.edit('경로 점', () => {
+            const vs: number[] = v.vertices, k = vs.length;
+            // Continue past the last point by the same step as the last segment.
+            const px = vs[k - 4], py = vs[k - 3], qx = vs[k - 10] ?? px - 50, qy = vs[k - 9] ?? py, dx = px - qx, dy = py - qy;
+            for (let i = 0; i < 3; i++) vs.push(round(vs[k - 6 + i * 2] + dx), round(vs[k - 5 + i * 2] + dy));
+            v.vertexCount = vs.length / 2;
+            refreshPathLengths(v);
+          }))));
+      }
+      if (!anim) kids.push(colorField('표시 색', v.color, (val) => ed.edit('색', () => { v.color = val; })));
+      this.body.append(this.section({ boundingbox: '충돌 상자', clipping: '클리핑', path: '경로' }[a.type as string]!, ...kids));
       return;
     }
     if (a.type === 'point') {
@@ -363,6 +415,80 @@ export class PropsPanel {
       h('div', { class: 'pair' }, f('바람', 'wind', 0, { step: 1 }), f('중력', 'gravity', 0, { step: 1 })),
       f('섞기', 'mix', 1, { min: 0, max: 1 }),
       h('div', { class: 'info' }, '편집기 미리보기는 간단한 용수철이라 실제 스파인 4.2 런타임과 조금 달라 보일 수 있어요.')));
+  }
+
+  private transformC(name: string) {
+    const ed = this.ed, doc = ed.doc;
+    const c = doc.transform?.find((x) => x.name === name) as any;
+    if (!c) return;
+    const anim = ed.mode === 'animate';
+    const rt = ed.sk.transform.find((x) => x.data.name === name);
+    const MIX = ['mixRotate', 'mixX', 'mixY', 'mixScaleX', 'mixScaleY', 'mixShearY'] as const;
+    const key = (f: string, v: number) => ed.edit('변환 키', () => {
+      const a = ed.current!; const k = ((a.transform ??= {})[name] ??= []);
+      const cur: Record<string, unknown> = {};
+      for (const m of MIX) cur[m] = rt ? (rt as any)[m] : (c[m] ?? 1);
+      cur[f] = v;
+      for (const m of MIX) if (cur[m] === 1) delete cur[m];
+      setKey(k, 'transform', ed.time, cur);
+    });
+    const mix = (label: string, f: string, def: number) => numField(anim ? label + ' (키)' : label, anim ? (rt as any)?.[f] ?? def : c[f] ?? def,
+      (v) => anim ? key(f, v) : ed.edit('변환', () => { c[f] = v; }), { step: 0.01, min: -2, max: 2, digits: 2 });
+    const off = (label: string, f: string, def = 0) => numField(label, c[f] ?? def, (v) => ed.edit('변환', () => { if (v === def) delete c[f]; else c[f] = v; }));
+    const bones: [string, string][] = doc.bones.map((b) => [b.name, b.name]);
+    this.body.append(this.section('변환 제약',
+      h('div', { class: 'info' }, `따라가는 뼈: ${c.bones.join(', ')}`),
+      anim ? null : selectField('기준 뼈', c.target, bones, (v) => ed.edit('변환 기준', () => { c.target = v; })),
+      h('div', { class: 'info' }, '1이면 기준 뼈를 그대로 따라가고, 0이면 안 따라가요.'),
+      h('div', { class: 'pair' }, mix('회전', 'mixRotate', 1), mix('크기 X', 'mixScaleX', 1)),
+      h('div', { class: 'pair' }, mix('위치 X', 'mixX', 1), mix('크기 Y', 'mixScaleY', 1)),
+      h('div', { class: 'pair' }, mix('위치 Y', 'mixY', 1), mix('기울기', 'mixShearY', 1))));
+    if (anim) return;
+    this.body.append(this.section('차이 (기준에서 얼마나 떨어져서)',
+      h('div', { class: 'pair' }, off('X', 'x'), off('Y', 'y')),
+      h('div', { class: 'pair' }, off('회전', 'rotation'), off('기울기 Y', 'shearY')),
+      h('div', { class: 'pair' }, off('크기 X', 'scaleX'), off('크기 Y', 'scaleY')),
+      checkField('부모 기준으로 (로컬)', !!c.local, (v) => ed.edit('변환', () => { c.local = v || undefined; if (!v) delete c.local; })),
+      checkField('더하기 (상대)', !!c.relative, (v) => ed.edit('변환', () => { c.relative = v || undefined; if (!v) delete c.relative; })),
+      h('div', { class: 'info' }, '눈동자가 머리를 따라가거나, 망토 뼈가 몸통 회전을 절반만 따라가게 할 때 써요.')));
+  }
+
+  private pathC(name: string) {
+    const ed = this.ed, doc = ed.doc;
+    const c = doc.path?.find((x) => x.name === name) as any;
+    if (!c) return;
+    const anim = ed.mode === 'animate';
+    const rt = ed.sk.path.find((x) => x.data.name === name);
+    const keyMix = (f: string, v: number) => ed.edit('경로 키', () => {
+      const a = ed.current!; const k = (((a.path ??= {})[name] ??= {}).mix ??= []);
+      const cur: Record<string, unknown> = { mixRotate: rt?.mixRotate ?? 1, mixX: rt?.mixX ?? 1, mixY: rt?.mixY ?? 1, [f]: v };
+      for (const m of ['mixRotate', 'mixX', 'mixY']) if (cur[m] === 1) delete cur[m];
+      setKey(k, 'pathmix', ed.time, cur);
+    });
+    const keyVal = (tl: 'position' | 'spacing', v: number) => ed.edit('경로 키', () => {
+      const a = ed.current!; const k = (((a.path ??= {})[name] ??= {})[tl] ??= []);
+      setKey(k, tl, ed.time, { value: v || undefined });
+    });
+    const percent = (c.positionMode ?? 'percent') === 'percent';
+    const val = (label: string, f: 'position' | 'spacing') => numField(anim ? label + ' (키)' : label, anim ? (rt as any)?.[f] ?? 0 : c[f] ?? 0,
+      (v) => anim ? keyVal(f, v) : ed.edit('경로', () => { if (v) c[f] = v; else delete c[f]; }), f === 'position' && percent ? { step: 0.01, digits: 3 } : {});
+    const mix = (label: string, f: string) => numField(anim ? label + ' (키)' : label, anim ? (rt as any)?.[f] ?? 1 : c[f] ?? 1,
+      (v) => anim ? keyMix(f, v) : ed.edit('경로', () => { c[f] = v; }), { step: 0.01, min: 0, max: 1, digits: 2 });
+    const paths: [string, string][] = pathSlots(doc).map((n) => [n, n]);
+    this.body.append(this.section('경로 제약',
+      h('div', { class: 'info' }, `따라가는 뼈: ${c.bones.join(', ')}`),
+      anim ? null : selectField('경로 슬롯', c.target, paths, (v) => ed.edit('경로 대상', () => { c.target = v; })),
+      h('div', { class: 'pair' }, val('위치', 'position'), val('간격', 'spacing')),
+      h('div', { class: 'info' }, percent ? '위치 0은 시작, 1은 끝이에요. 위치에 키를 넣으면 뼈들이 곡선을 타고 움직여요.' : '위치는 길이 단위예요.'),
+      h('div', { class: 'pair' }, mix('회전 섞기', 'mixRotate'), mix('X 섞기', 'mixX')),
+      mix('Y 섞기', 'mixY')));
+    if (anim) return;
+    this.body.append(this.section('방식',
+      selectField('위치 단위', c.positionMode ?? 'percent', [['percent', '비율 (0~1)'], ['fixed', '길이']], (v) => ed.edit('경로', () => { c.positionMode = v; })),
+      selectField('간격 단위', c.spacingMode ?? 'length', [['length', '길이'], ['fixed', '고정 길이'], ['percent', '비율'], ['proportional', '뼈 길이에 비례']], (v) => ed.edit('경로', () => { c.spacingMode = v; })),
+      selectField('회전', c.rotateMode ?? 'tangent', [['tangent', '곡선 방향'], ['chain', '사슬'], ['chainScale', '사슬 + 늘이기']], (v) => ed.edit('경로', () => { c.rotateMode = v; })),
+      numField('회전 더하기', c.rotation ?? 0, (v) => ed.edit('경로', () => { if (v) c.rotation = v; else delete c.rotation; })),
+      h('div', { class: 'info' }, '꼬리, 촉수, 채찍, 사슬, 날아가는 화살 궤적에 써요. 경로 점은 M 도구로 고쳐요.')));
   }
 
   /** A strip of image thumbnails; click one to use it. */
