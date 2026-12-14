@@ -185,3 +185,5 @@ button.on.preview { background: #1f5a3c; border-color: #3fbf7f; }
 .wtable .wbar span { display: block; height: 100%; background: #5fb3ff; }
 .wtable .wnum, .wtable .wcount { text-align: right; font-variant-numeric: tabular-nums; }
 .wtable .wdel { padding: 0 4px; }
+.bindpick .field.check { display: inline-flex; margin: 0 8px 2px 0; }
+.bindpick .field.check span { font-size: 12px; }

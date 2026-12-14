@@ -30,6 +30,8 @@ export class PropsPanel {
   el = h('div', { class: 'panel props' });
   private body = h('div', { class: 'props-body' });
   private lastKey = '';
+  /** The bones each mesh will be bound to by 자동 가중치, and how softly they blend, kept while the panel redraws. */
+  private binds = new Map<string, { bones: string[]; falloff: number }>();
 
   constructor(private ed: Editor, private vp: Viewport) {
     this.el.append(h('div', { class: 'panel-head' }, '속성'), this.body);
@@ -439,8 +441,9 @@ export class PropsPanel {
         h('div', { class: 'info' }, `점 ${n}개 · 삼각형 ${m.triangles.length / 3}개 · 외곽 ${m.hull}개 · ${weighted ? '가중치 있음' : '가중치 없음'}`),
         colorField('색', m.color, (v) => ed.edit('색', () => { if (v === 'ffffffff') delete m.color; else m.color = v; })),
         h('div', { class: 'info' }, 'M 도구: 점을 끌어 모양을 고쳐요(드래그로 여러 개 선택). 위 막대의 붓(밀기·부풀리기·고르게)을 켜면 붓 안의 점을 한꺼번에 다듬어요. W 도구: 가중치 붓(Alt는 빼기).'),
+        this.bindPicker(skin.name, slot, key, m),
         h('div', { class: 'row' },
-          button('자동 가중치', () => this.bindWeights(skin.name, slot, key), { class: 'primary', title: 'Shift로 고른 뼈들(없으면 슬롯 뼈와 그 자식들)에 거리로 가중치를 줘요' }),
+          button(weighted ? '자동 가중치 다시' : '자동 가중치', () => this.bindWeights(skin.name, slot, key), { class: 'primary', title: '위에서 고른 뼈들에 거리로 가중치를 줘요' }),
           weighted ? button('가중치 없애기', () => this.unbind(skin.name, slot, key)) : null),
         h('div', { class: 'pair' },
           numField('붓 크기', this.vp.brush.size, (v) => { this.vp.brush.size = v; }, { min: 2, max: 400, digits: 0 }),
@@ -604,38 +607,77 @@ export class PropsPanel {
     try { return fn(); } finally { ed.pose(); }
   }
 
-  private bindWeights(skin: string, slot: string, key: string) {
+  /** Bones a mesh would bind to by default: the slot's bone, its children, and any bone running over the picture. */
+  private guessBones(skin: string, slot: string, key: string): string[] {
     const ed = this.ed;
     const sd = ed.doc.slots!.find((s) => s.name === slot)!;
-    let chosen = ed.multi.filter((n) => ed.doc.bones.some((b) => b.name === n));
-    if (chosen.length < 1) {
-      // Slot bone, its direct children, and any other bone that runs through the image (like a chain drawn over it).
-      chosen = [sd.bone, ...ed.doc.bones.filter((b) => b.parent === sd.bone).map((b) => b.name)];
-      this.setupWorld(() => {
-        const sk = ed.sk, slotObj = sk.slotByName.get(slot)!;
-        const w = meshWorld(sk, slotObj, findSkin(ed.doc, skin)!.attachments![slot][key] as MeshAttachment, null);
-        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-        for (let i = 0; i < w.length; i += 2) { x0 = Math.min(x0, w[i]); x1 = Math.max(x1, w[i]); y0 = Math.min(y0, w[i + 1]); y1 = Math.max(y1, w[i + 1]); }
-        const pad = 0.05 * Math.hypot(x1 - x0, y1 - y0);
-        const inside = (x: number, y: number) => x >= x0 - pad && x <= x1 + pad && y >= y0 - pad && y <= y1 + pad;
-        for (const b of sk.bones) {
-          if (chosen.includes(b.data.name) || !b.parent) continue;
-          const len = b.data.length ?? 0;
-          // Sample along the bone; a bone counts when a good part of it lies over the image.
-          let hits = 0; for (let t = 0; t <= 1; t += 0.25) if (inside(b.worldX + b.a * len * t, b.worldY + b.c * len * t)) hits++;
-          if (hits >= 2 || (len === 0 && hits)) chosen.push(b.data.name);
-        }
-      });
+    const chosen = [sd.bone, ...ed.doc.bones.filter((b) => b.parent === sd.bone).map((b) => b.name)];
+    this.setupWorld(() => {
+      const sk = ed.sk, slotObj = sk.slotByName.get(slot)!;
+      const w = meshWorld(sk, slotObj, findSkin(ed.doc, skin)!.attachments![slot][key] as MeshAttachment, null);
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let i = 0; i < w.length; i += 2) { x0 = Math.min(x0, w[i]); x1 = Math.max(x1, w[i]); y0 = Math.min(y0, w[i + 1]); y1 = Math.max(y1, w[i + 1]); }
+      const pad = 0.05 * Math.hypot(x1 - x0, y1 - y0);
+      const inside = (x: number, y: number) => x >= x0 - pad && x <= x1 + pad && y >= y0 - pad && y <= y1 + pad;
+      for (const b of sk.bones) {
+        if (chosen.includes(b.data.name) || !b.parent) continue;
+        const len = b.data.length ?? 0;
+        // Sample along the bone; a bone counts when a good part of it lies over the image.
+        let hits = 0; for (let t = 0; t <= 1; t += 0.25) if (inside(b.worldX + b.a * len * t, b.worldY + b.c * len * t)) hits++;
+        if (hits >= 2 || (len === 0 && hits)) chosen.push(b.data.name);
+      }
+    });
+    // IK targets only steer other bones; a root with no length would pull the points nearest it.
+    const targets = new Set((ed.doc.ik ?? []).map((c) => c.target));
+    const root = ed.doc.bones[0]?.name;
+    const out = chosen.filter((n) => !targets.has(n) && !(n === root && chosen.length > 1));
+    return out.length ? out : [sd.bone];
+  }
+
+  /** The bones 자동 가중치 will use for this mesh: the ones it already has, else the guess; Shift-picked bones join. */
+  private bindOf(skin: string, slot: string, key: string, m: MeshAttachment) {
+    const id = `${skin}/${slot}/${key}`;
+    let b = this.binds.get(id);
+    if (!b) {
+      const ed = this.ed;
+      const has = isWeighted(m) ? weightTable(readWeights(m)).map((r) => ed.sk.bones[r.bone]?.data.name).filter((n): n is string => !!n) : [];
+      b = { bones: has.length ? has : this.guessBones(skin, slot, key), falloff: 2 };
+      this.binds.set(id, b);
     }
+    for (const n of this.ed.multi) if (!b.bones.includes(n) && this.ed.doc.bones.some((x) => x.name === n)) b.bones.push(n);
+    b.bones = b.bones.filter((n) => this.ed.doc.bones.some((x) => x.name === n));
+    return b;
+  }
+
+  /** Spine's Bind: the list of bones the mesh is weighted to, to tick on and off or add to, and how softly they blend. */
+  private bindPicker(skin: string, slot: string, key: string, m: MeshAttachment) {
+    const ed = this.ed, b = this.bindOf(skin, slot, key, m);
+    const rows = b.bones.map((n) => checkField(n, true, (on) => { if (!on) { b.bones = b.bones.filter((x) => x !== n); ed.multi = ed.multi.filter((x) => x !== n); ed.emit('pose'); } }));
+    const others: [string, string][] = [['', '뼈 고르기…'], ...ed.doc.bones.filter((x) => !b.bones.includes(x.name)).map((x) => [x.name, x.name] as [string, string])];
+    return h('div', { class: 'bindpick' },
+      h('div', { class: 'info' }, `묶을 뼈 ${b.bones.length}개 (체크를 풀면 빠지고, 화면에서 뼈를 Shift+클릭하거나 아래에서 고르면 더해져요)`),
+      ...rows,
+      selectField('더하기', '', others, (v) => { if (v) { b.bones.push(v); ed.emit('pose'); } }),
+      selectField('섞임', String(b.falloff), [['3', '좁게 (관절이 또렷)'], ['2', '보통'], ['1.2', '넓게 (부드럽게)']], (v) => { b.falloff = +v; }));
+  }
+
+  private bindWeights(skin: string, slot: string, key: string) {
+    const ed = this.ed;
+    const m0 = findSkin(ed.doc, skin)!.attachments![slot][key] as MeshAttachment;
+    const bind = this.bindOf(skin, slot, key, m0), chosen = bind.bones.slice();
+    if (!chosen.length) { toast('묶을 뼈를 하나 이상 골라 주세요.'); return; }
     ed.edit('자동 가중치', () => this.setupWorld(() => {
       const sk = ed.sk, slotObj = sk.slotByName.get(slot)!;
       const m = findSkin(ed.doc, skin)!.attachments![slot][key] as MeshAttachment;
       const world = meshWorld(sk, slotObj, m, null);
       const bones: BoneLike[] = chosen.map((n) => { const b = sk.boneByName.get(n)!; return { index: b.index, a: b.a, b: b.b, c: b.c, d: b.d, worldX: b.worldX, worldY: b.worldY, length: b.data.length ?? 0 }; });
-      m.vertices = autoWeights(m, (i) => [world[i * 2], world[i * 2 + 1]], bones, 2);
+      m.vertices = autoWeights(m, (i) => [world[i * 2], world[i * 2 + 1]], bones, bind.falloff);
       dropDeforms(ed.doc, skin, slot, key);
     }));
-    toast(`뼈 ${chosen.length}개(${chosen.join(', ')})에 가중치를 줬어요. 다른 뼈를 쓰려면 뼈들을 Shift로 고르고 마지막에 이 이미지를 Shift로 누른 뒤 다시 누르세요. 변형 키가 있었다면 지웠어요.`, 6000);
+    // Straight to the weight brush on the first bone, so the result shows as a heat map at once.
+    ed.multi = [chosen[0]];
+    ed.tool = 'weights'; ed.emit('tool');
+    toast(`뼈 ${chosen.length}개(${chosen.length > 6 ? chosen.slice(0, 5).join(', ') + ` 외 ${chosen.length - 5}개` : chosen.join(', ')})에 가중치를 줬어요. 가중치 붓(W)으로 다듬고, 가중치 표에서 칠할 뼈를 바꿔요. 변형 키가 있었다면 지웠어요.`, 6000);
   }
 
   private unbind(skin: string, slot: string, key: string) {
