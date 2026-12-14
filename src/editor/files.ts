@@ -10,10 +10,11 @@ import { hasImage, imagePath, isRegion, newDoc } from '../model/doc';
 import { seqImages } from '../model/sequence';
 import { mirrorSkeleton } from '../model/mirror';
 import { mergeAnimations, type MergeResult } from '../model/merge';
+import { fillDDMotions } from '../model/humanoid';
 import { canvasToPng, drawPages } from './images';
 import { importFiles, saveProject } from './project';
 import type { Editor } from './state';
-import { checkField, dialog, download, h, numField, pickFiles, readFiles, selectField, textField, toast } from './ui';
+import { button, checkField, dialog, download, h, numField, pickFiles, readFiles, selectField, textField, toast } from './ui';
 
 export async function importFromFiles(ed: Editor, files: Record<string, Uint8Array>, onFit: () => void) {
   if (!Object.keys(files).length) return;
@@ -196,8 +197,8 @@ export async function exportDialog(ed: Editor) {
   }], ['취소', () => {}]]);
 }
 
-export async function ddDialog(ed: Editor) {
-  const st = { cls: safe(ed.projectName).toLowerCase().replace(/[^a-z0-9_]/g, '_') || 'hero', folder: 'heroes' as 'heroes' | 'monsters', flip: false, A: true, B: false, C: false, D: false };
+export async function ddDialog(ed: Editor, keep?: object) {
+  const st = { ...{ cls: safe(ed.projectName).toLowerCase().replace(/[^a-z0-9_]/g, '_') || 'hero', folder: 'heroes' as 'heroes' | 'monsters', flip: false, A: true, B: false, C: false, D: false }, ...keep };
   const have = Object.keys(ed.doc.animations ?? {});
   const missing = DD_HERO_ANIMS.filter((a) => !have.includes(a));
   const checks = ddChecks(ed.doc);
@@ -209,6 +210,15 @@ export async function ddDialog(ed: Editor) {
     h('div', { class: 'row' }, h('span', { class: 'lab' }, '팔레트'), ...(['A', 'B', 'C', 'D'] as const).map((p) => checkField(p, st[p], (v) => { st[p] = v; }))),
     h('div', { class: 'info' }, `가진 애니메이션: ${have.join(', ') || '(없음)'}`),
     missing.length ? h('div', { class: 'warn' }, `영웅에게 보통 있는 애니메이션 중 없는 것: ${missing.join(', ')}`) : null,
+    missing.length ? h('div', { class: 'row' }, button('없는 동작 자동으로 만들기', () => {
+      let r = { made: [] as string[], notes: [] as string[] };
+      ed.edit('다키스트 던전 동작 채우기', () => { r = fillDDMotions(ed.doc, missing); });
+      if (!r.made.length) { toast(r.notes[0] ?? '만들 동작이 없어요.', 5000); return; }
+      toast([`${r.made.join(', ')} 애니메이션을 만들었어요. 애니메이션 모드에서 다듬을 수 있어요.`, ...r.notes].join(' '), 6000);
+      // Show the dialog again with the new list.
+      document.querySelector('.modal-back')?.dispatchEvent(new PointerEvent('pointerdown'));
+      setTimeout(() => ddDialog(ed, st), 0);
+    }, { title: '대기·전투·막기·둘러보기·반격·야영 같은 동작을 사람 뼈대 자동 동작으로 채워요 (되돌리기 됨)' })) : null,
     checks.length ? h('ul', { class: 'notes warn' }, checks.map((c) => h('li', {}, c))) : null);
   await dialog('다키스트 던전으로 내보내기', body, [['만들기', async () => {
     try {

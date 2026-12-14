@@ -213,6 +213,10 @@ export interface MotionOptions {
   /** Attack only: 'chop' raises the weapon overhead and brings it down (axes, hammers), 'swing' is the quick forward cut,
    * 'thrust' drives the point straight ahead (spears), 'cast' raises a staff high and points it to loose a spell. Left out, the weapon's name decides. */
   swing?: 'chop' | 'swing' | 'thrust' | 'cast';
+  /** Look only: false leaves out the quick look behind (a mirrored head), for runtimes where a negative scale is risky. */
+  turn?: boolean;
+  /** Sit only: start already seated and only breathe, so the animation loops (a camp pose) instead of sitting down each time. */
+  seated?: boolean;
 }
 export const MOTION_NAMES: Record<MotionKind, string> = { idle: 'idle', blink: 'blink', look: 'look', walk: 'walk', run: 'run', combat: 'combat', attack: 'attack', hit: 'hit', jump: 'jump', defend: 'defend', sit: 'sit', death: 'death' };
 
@@ -232,7 +236,7 @@ export function makeMotion(doc: SpineDoc, kind: MotionKind, o: MotionOptions = {
   } else if (kind === 'look') {
     const d = o.duration ?? 4.4;
     idle(a, roles, d, e, notes);
-    if (!lookAround(doc, a, roles, d, e)) notes.push('머리 뼈를 찾지 못해 둘러보기는 숨쉬기만 들어갔어요.');
+    if (!lookAround(doc, a, roles, d, e, o.turn !== false)) notes.push('머리 뼈를 찾지 못해 둘러보기는 숨쉬기만 들어갔어요.');
   } else if (kind === 'walk' || kind === 'run') {
     gait(doc, a, roles, kind, o, notes);
   } else {
@@ -297,7 +301,7 @@ function idle(a: AnimationData, R: HumanRoles, d: number, e: number, notes: stri
  * behind (the head is mirrored across its bone, the usual 2D trick for a quick turn) and comes back. The neck
  * carries part of each move and the chest a little, so the turn starts in the body.
  */
-function lookAround(doc: SpineDoc, a: AnimationData, R: HumanRoles, d: number, e: number): boolean {
+function lookAround(doc: SpineDoc, a: AnimationData, R: HumanRoles, d: number, e: number, withTurn = true): boolean {
   if (!R.head) return false;
   const f = R.facing, m = (v: number) => v * e;
   const t = (u: number) => d * u;
@@ -305,6 +309,7 @@ function lookAround(doc: SpineDoc, a: AnimationData, R: HumanRoles, d: number, e
   for (const b of [R.head, R.neck, R.chest]) if (b && a.bones?.[b]) delete a.bones[b].rotate;
   const head: Spec = [[0, 0, EASE], [t(0.12), f * m(16), EASE], [t(0.3), f * m(13), EASE], [t(0.42), -f * m(7), EASE], [t(0.56), -f * m(5), EASE], [t(0.66), f * m(4), EASE], [t(0.86), f * m(4), EASE], [d, 0]];
   keyed(a, R.head, 'rotate', head);
+  if (!withTurn) { if (R.neck) keyed(a, R.neck, 'rotate', head.map(([tt, v, c]) => [tt, (v as number) * 0.4, c] as Spec[number])); return true; }
   if (R.neck) keyed(a, R.neck, 'rotate', head.map(([tt, v, c]) => [tt, (v as number) * 0.4, c] as Spec[number]));
   if (R.chest) keyed(a, R.chest, 'rotate', [[0, 0, EASE], [t(0.14), f * m(2), EASE], [t(0.44), -f * m(1.5), EASE], [t(0.7), f * m(2.5), EASE], [d, 0]]);
   // The turn: mirror the head across the bone that carries it (scaleY when the bone points up or down).
@@ -498,7 +503,7 @@ function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: ActKind, o
   const F = (leg: Limb | undefined, spec: Spec, rot?: Spec) => { if (leg) { tracks.push({ leg, tl: 'translate', spec }); if (rot) tracks.push({ leg, tl: 'rotate', spec: rot, foot: true }); } };
   const S = stance;
   const hipXY = (x: number, y: number): [number, number] => [f * x * L, y * L];
-  let d = 1;
+  let d = 1, cutAt = 0;
   if (kind === 'combat') {
     d = o.duration ?? 1.2;
     const h2 = d / 2;
@@ -612,6 +617,7 @@ function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: ActKind, o
     // Sit down on the ground (a camp pose): hips go back and down, knees come up, forearms rest on the knees, then breathe.
     d = o.duration ?? 2.4;
     const dn = d * 0.3, st = d * 0.4, br = (d - st) / 2;
+    if (o.seated) cutAt = st;
     const seat = hipXY(-0.18, -0.8), breath = hipXY(-0.18, -0.8 + 0.008 * e);
     T(R.hip, 'translate', [[0, [0, 0], IN], [dn * 0.55, hipXY(-0.1, -0.35), EASE], [dn, hipXY(-0.18, -0.82), OUT], [st, seat, EASE], [st + br, breath, EASE], [d, seat]]);
     T(R.hip, 'rotate', [[0, 0, IN], [dn, f * 10, OUT], [d, f * 10]]);
@@ -697,6 +703,16 @@ function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: ActKind, o
     const up = copy(front.upper, -f * 10), lo = copy(front.lower, f * 14);
     replace(back, up, lo);
     notes.push(held(front).some((n) => SPEAR_RE.test(n)) && !held(front).some((n) => TWO_HAND_RE.test(n)) ? '창은 두 손으로 자루를 잡게 했어요.' : '양손 무기라서 뒤쪽 손도 자루를 함께 잡게 했어요.');
+  }
+  // Already seated: drop the sitting down and keep the loop that follows it.
+  if (cutAt > 0) {
+    const cut = (spec: Spec): Spec => {
+      let i = 0;
+      while (i + 1 < spec.length && spec[i + 1][0] <= cutAt) i++;
+      return [[0, spec[i][1], spec[i][2]], ...spec.slice(i + 1).map(([t, v, c]) => [r(t - cutAt), v, c] as Spec[number])];
+    };
+    for (const tr of tracks) tr.spec = cut(tr.spec);
+    d -= cutAt;
   }
   // Foot specs are world offsets (x along facing for stance points): IK targets get them, FK legs get solved to them.
   const fkLegs: Limb[] = [];
@@ -804,3 +820,29 @@ function bakeFkLegs(doc: SpineDoc, a: AnimationData, R: HumanRoles, legs: Limb[]
 const push = (m: Map<string, number[]>, k: string, v: number) => (m.get(k) ?? m.set(k, []).get(k)!).push(v);
 const wrap = (x: number) => { x = ((x + 180) % 360 + 360) % 360 - 180; return x; };
 const r = (v: number) => Math.round(v * 1e4) / 1e4;
+
+/** Which automatic motion stands in for each of a Darkest Dungeon hero's usual animations. */
+const DD_STAND_INS: Record<string, [MotionKind, MotionOptions]> = {
+  idle: ['idle', {}], walk: ['walk', {}], combat: ['combat', {}],
+  // Afflicted: a smaller, hunched guard. Heroic: a bigger, prouder combat stance.
+  afflicted: ['defend', { energy: 0.6 }], defend: ['defend', {}], investigate: ['look', { turn: false }],
+  riposte: ['attack', {}], heroic: ['combat', { energy: 1.35 }], camp: ['sit', { seated: true }],
+};
+
+/**
+ * Makes the named Darkest Dungeon animations that a human rig lacks from the automatic motions.
+ * Returns what it made and notes; makes nothing when no legs and body are found.
+ */
+export function fillDDMotions(doc: SpineDoc, names: string[]): { made: string[]; notes: string[] } {
+  const roles = findHuman(doc);
+  if (!roles.legs.length || !(roles.hip || roles.spine || roles.chest)) return { made: [], notes: ['사람 뼈대(다리와 몸통)를 찾지 못해 자동 동작을 만들지 못했어요.'] };
+  const made: string[] = [], notes = new Set<string>();
+  for (const n of names) {
+    const plan = DD_STAND_INS[n];
+    if (!plan || doc.animations?.[n]) continue;
+    const r = makeMotion(doc, plan[0], { ...plan[1], name: n });
+    made.push(n);
+    for (const x of r.notes) notes.add(x);
+  }
+  return { made, notes: [...notes] };
+}

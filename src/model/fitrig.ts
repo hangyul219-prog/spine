@@ -81,6 +81,14 @@ export function partKind(name: string): PartKind | null {
   return null;
 }
 
+/** How the fit will treat a slot that is not a body part: worn or held gear (and on what), hanging cloth, or left out. */
+export function gearKind(name: string): { on: string; cloth: boolean } | 'skip' | null {
+  const n = name.toLowerCase();
+  if (SKIP.test(n)) return 'skip';
+  const g = GEAR.find(([re]) => re.test(n));
+  return g ? { on: g[1], cloth: CLOTH.test(n) } : null;
+}
+
 /** Gear that sits on the back, so the body faces away from it. */
 const BACK_GEAR = /backpack|pack|quiver|tank|satchel|배낭|화살통|등짐/;
 

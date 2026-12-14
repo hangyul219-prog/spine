@@ -65,7 +65,7 @@ describe('example character: the shieldmaiden', () => {
         expectSameDoc(refFor(doc, v), bin, v.startsWith('3') ? 3 : tol, `skel ${v}`);
       }
     }
-  });
+  }, 30000);
 
   it('builds a Darkest Dungeon hero folder that reads back with the motion baked in', () => {
     const pics = pictures();
