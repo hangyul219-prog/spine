@@ -5,6 +5,7 @@ import type { Editor } from './state';
 import { checkField, dialog, h, numField, selectField, toast } from './ui';
 import { entryFromCanvas } from './images';
 import type { RegionAttachment } from '../model/doc';
+import { fitHumanToArt, partKind } from '../model/fitrig';
 
 export async function humanRigDialog(ed: Editor) {
   const st = { height: 360, dress: true };
@@ -118,3 +119,33 @@ export function dressMannequin(ed: Editor, prefix: string, u: number) {
   order[3](); order[4]();
 }
 const r2 = (v: number) => Math.round(v * 100) / 100;
+
+const PART_KO: Record<string, string> = {
+  eye: '눈', hair: '머리카락', head: '머리', neck: '목', chest: '가슴', hip: '골반', torso: '몸통', hand: '손', forearm: '아래팔',
+  upperArm: '윗팔', arm: '팔', foot: '발', shin: '정강이', thigh: '허벅지', leg: '다리',
+};
+
+/** Fits the human rig to pictures already cut into named body parts, then hands over to the automatic motions. */
+export async function fitArtDialog(ed: Editor) {
+  const counts = new Map<string, number>(), unknown: string[] = [];
+  for (const s of ed.doc.slots ?? []) {
+    if (!s.attachment) continue;
+    const k = partKind(s.name) ?? partKind(s.attachment);
+    if (k) counts.set(k, (counts.get(k) ?? 0) + 1); else unknown.push(s.name);
+  }
+  const found = [...counts].map(([k, n]) => `${PART_KO[k]}${n > 1 ? ` ${n}` : ''}`).join(', ');
+  const ready = counts.has('head') && ['thigh', 'shin', 'leg'].some((k) => counts.has(k)) && ['torso', 'chest', 'hip'].some((k) => counts.has(k));
+  const body = h('div', { class: 'form' },
+    h('div', { class: 'info' }, `찾은 조각: ${found || '없음'}.` + (unknown.length ? ` 이름으로 알 수 없는 조각 ${unknown.length}개는 가장 가까운 뼈에 붙여요 (그림자, 배경은 빼요).` : '')),
+    h('div', { class: 'info' }, '조각 그림이 지금 놓인 자리를 재서 엉덩이, 무릎, 발목, 발끝, 어깨, 팔꿈치, 손목, 목을 찾고, 그 자리에 사람 뼈대를 세운 뒤 조각을 화면에서 움직이지 않게 뼈에 붙여요. 양쪽에 같은 조각이 있으면 먼저 그려지는 쪽을 뒤쪽 팔다리로 봐요.'),
+    ready ? '' : h('div', { class: 'info warn' }, '머리, 몸통, 다리 조각이 있어야 해요. 슬롯 이름을 head, body, thigh, shin처럼 (또는 머리, 몸, 허벅지, 정강이) 지어 주세요.'));
+  await dialog('그림에 사람 뼈대 맞추기', body, [['맞추기', () => {
+    if (!ready) return false;
+    let res: ReturnType<typeof fitHumanToArt> = { ok: false, prefix: '', bound: [], guessed: [], notes: [] };
+    ed.edit('그림에 사람 뼈대 맞추기', () => { res = fitHumanToArt(ed.doc); });
+    if (!res.ok) { toast(res.notes.join(' '), 7000); return; }
+    ed.select({ kind: 'bone', name: res.prefix + 'hip' });
+    const extra = [res.guessed.length ? `${res.guessed.join(', ')}은 그림이 없어 몸 비율로 짐작했어요.` : '', ...res.notes].filter(Boolean).join(' ');
+    toast(`조각 ${res.bound.length}개를 사람 뼈대에 붙였어요. 이제 자동 동작으로 움직여 보세요.` + (extra ? ' ' + extra : ''), extra ? 9000 : 4500);
+  }], ['취소', () => {}]]);
+}

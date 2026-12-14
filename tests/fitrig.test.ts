@@ -1,0 +1,97 @@
+import { describe, expect, it } from 'vitest';
+import { newDoc, type RegionAttachment, type SpineDoc } from '../src/model/doc';
+import { addHumanRig, findHuman, makeMotion } from '../src/model/humanoid';
+import { fitHumanToArt, partKind } from '../src/model/fitrig';
+import { applyAnimation, Skeleton } from '../src/pose/skeleton';
+
+type P = [number, number];
+const PIECES: [string, string][] = [
+  ['back-upper-arm', 'arm_upper_back'], ['back-forearm', 'arm_lower_back'], ['back-hand', 'hand_back'],
+  ['back-thigh', '뒤 허벅지'], ['back-shin', '뒤 정강이'], ['back-foot', '뒤 발'],
+  ['hip', 'pelvis'], ['torso', 'body'], ['chest', 'chest'], ['neck', 'neck'], ['head', 'head'],
+  ['front-thigh', 'thigh_front'], ['front-shin', 'shin_front'], ['front-foot', 'foot_front'],
+  ['front-upper-arm', 'upperarm_front'], ['front-forearm', 'forearm_front'], ['front-hand', 'hand_front'],
+];
+const world = (doc: SpineDoc, bone: string) => { const sk = new Skeleton(doc); sk.setToSetup(); sk.updateWorld(); return sk.findBone(bone); };
+
+/** A cut-out picture of the template: one capsule per bone, all on the root, mirrored and moved as asked. */
+function cutOut(height: number, mirror: boolean, shift: P) {
+  const rig = newDoc(); addHumanRig(rig, { height });
+  const sk = new Skeleton(rig); sk.setToSetup(); sk.updateWorld();
+  const joints = new Map<string, P>();
+  const art = newDoc(); const skin = (art.skins = [{ name: 'default', attachments: {} as Record<string, Record<string, RegionAttachment>> }])[0];
+  const X = (p: P): P => [(mirror ? -p[0] : p[0]) + shift[0], p[1] + shift[1]];
+  for (const [b, slot] of PIECES) {
+    const bone = sk.findBone(b), len = Math.max(bone.data.length ?? 0, 10);
+    const a = X([bone.worldX, bone.worldY]), t = X(bone.localToWorld(len, 0));
+    joints.set(b, a); joints.set(b + ':tip', t);
+    const thick = b === 'head' ? len * 0.8 : b === 'torso' || b === 'chest' || b === 'hip' ? len * 0.9 : len * 0.3;
+    (art.slots ??= []).push({ name: slot, bone: 'root', attachment: slot });
+    skin.attachments![slot] = { [slot]: { x: (a[0] + t[0]) / 2, y: (a[1] + t[1]) / 2, rotation: Math.atan2(t[1] - a[1], t[0] - a[0]) * 180 / Math.PI, width: len * 1.1, height: thick } };
+  }
+  return { art, joints };
+}
+const corners = (doc: SpineDoc) => {
+  const sk = new Skeleton(doc); sk.setToSetup(); sk.updateWorld();
+  return doc.slots!.map((s) => {
+    const a = doc.skins![0].attachments![s.name][s.attachment!] as RegionAttachment, b = sk.findBone(s.bone);
+    const c = Math.cos((a.rotation ?? 0) * Math.PI / 180), n = Math.sin((a.rotation ?? 0) * Math.PI / 180), sx = a.scaleX ?? 1, sy = a.scaleY ?? 1;
+    return ([[-1, -1], [1, -1], [1, 1]] as P[]).map(([u, v]) => { const lx = u * a.width / 2 * sx, ly = v * a.height / 2 * sy; return b.localToWorld((a.x ?? 0) + lx * c - ly * n, (a.y ?? 0) + lx * n + ly * c); });
+  });
+};
+
+describe('fitting the human rig to a cut-out picture', () => {
+  it('names parts in English and Korean', () => {
+    expect(partKind('L_forearm')).toBe('forearm');
+    expect(partKind('arm_upper_back')).toBe('upperArm');
+    expect(partKind('손목')).toBe('hand');
+    expect(partKind('뒤 허벅지')).toBe('thigh');
+    expect(partKind('머리카락')).toBe('hair');
+    expect(partKind('armor_chest')).toBe('chest');
+    expect(partKind('shadow')).toBeNull();
+  });
+  for (const [label, height, mirror, shift] of [['right-facing', 360, false, [0, 0]], ['left-facing, larger, moved', 520, true, [240, 35]]] as const) {
+    it(`${label}: joints land on the drawn joints, pictures stay put, and the motions run`, () => {
+      const { art, joints } = cutOut(height, mirror, shift as unknown as P);
+      const before = corners(art);
+      const res = fitHumanToArt(art);
+      expect(res.ok).toBe(true);
+      expect(res.guessed).toEqual([]);
+      expect(res.bound.length).toBe(PIECES.length);
+      // Nothing moved on screen.
+      const after = corners(art);
+      for (let i = 0; i < before.length; i++) for (let j = 0; j < 3; j++) expect(Math.hypot(before[i][j][0] - after[i][j][0], before[i][j][1] - after[i][j][1])).toBeLessThan(1e-2);
+      // Joints within 3% of the height.
+      const tol = height * 0.03;
+      for (const b of ['front-thigh', 'front-shin', 'front-foot', 'back-shin', 'front-upper-arm', 'front-forearm', 'front-hand', 'back-forearm', 'head']) {
+        const w = world(art, b), want = joints.get(b)!;
+        expect(Math.hypot(w.worldX - want[0], w.worldY - want[1]), b).toBeLessThan(tol);
+      }
+      const R = findHuman(art);
+      expect(R.facing).toBe(mirror ? -1 : 1);
+      expect(R.legs.every((l) => l.target)).toBe(true);
+      // The fitted IK legs hold the drawn pose: solving the legs in setup leaves the ankles where they were drawn.
+      for (const side of ['front', 'back']) {
+        const sk = new Skeleton(art); sk.setToSetup(); sk.updateWorld();
+        const ankle = sk.findBone(`${side}-foot`), want = joints.get(`${side}-foot`)!;
+        expect(Math.hypot(ankle.worldX - want[0], ankle.worldY - want[1])).toBeLessThan(tol);
+      }
+      const walk = makeMotion(art, 'walk');
+      expect(walk.notes).toEqual([]);
+      // While planted, the front foot stays on the ground it was drawn on.
+      const sk = new Skeleton(art);
+      let lowest = Infinity, highest = -Infinity;
+      for (let i = 0; i <= 10; i++) { sk.setToSetup(); applyAnimation(sk, art.animations!.walk, 1.05 * 0.6 * i / 10 * 0.9); sk.updateWorld(); const y = sk.findBone('front-foot').worldY; lowest = Math.min(lowest, y); highest = Math.max(highest, y); }
+      expect(highest - lowest).toBeLessThan(height * 0.01);
+      expect(Math.abs(lowest - joints.get('front-foot')![1])).toBeLessThan(tol);
+    });
+  }
+  it('refuses a picture without a head, body or legs, changing nothing', () => {
+    const doc = newDoc(); doc.slots = [{ name: 'sword', bone: 'root', attachment: 'sword' }]; doc.skins = [{ name: 'default', attachments: { sword: { sword: { width: 10, height: 100 } } } }];
+    const n = doc.bones.length;
+    const res = fitHumanToArt(doc);
+    expect(res.ok).toBe(false);
+    expect(doc.bones.length).toBe(n);
+    expect(res.notes[0]).toContain('머리');
+  });
+});

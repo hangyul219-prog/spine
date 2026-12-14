@@ -6,7 +6,7 @@ import { Viewport, isTyping } from './viewport';
 import { TreePanel } from './tree';
 import { PropsPanel } from './props';
 import { TimelinePanel } from './timeline';
-import { humanRigDialog, motionDialog } from './human';
+import { fitArtDialog, humanRigDialog, motionDialog } from './human';
 import { DrawOrderPanel, ImagesPanel } from './panels';
 import { PreviewPanel } from './preview';
 import { ddDialog, mediaDialog, exportDialog, importFromFiles, newProject, openDialog, saveProjectFile } from './files';
@@ -71,7 +71,8 @@ function renderToolbar() {
       ['물리(흔들림) 추가', () => tree.addPhysics()],
       null,
       ['사람 뼈대 틀 넣기…', () => humanRigDialog(ed)],
-      ['자동 동작 만들기 (대기, 걷기, 뛰기, 전투, 공격, 맞기, 점프)…', () => motionDialog(ed)],
+      ['그림에 사람 뼈대 맞추기…', () => fitArtDialog(ed)],
+      ['자동 동작 만들기 (대기, 걷기, 뛰기, 전투, 공격, 막기, 점프, 앉기, 쓰러지기)…', () => motionDialog(ed)],
       ['선택한 것 삭제', () => del(), 'Delete'],
     ]),
     menu('보기', [
