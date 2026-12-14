@@ -195,7 +195,7 @@ function from43(d: any, warn: Set<string>) {
       if (c.additive) c.relative = true;
       delete c.localSource; delete c.localTarget; delete c.additive; delete c.clamp;
       (d.transform ??= []).push(c);
-    } else if (type === 'slider') sliders++;
+    } else if (type === 'slider') { sliders++; (d.slider ??= []).push(c); }
   });
   // A 4.3 key's unlisted mixes default to 1 but only touch mapped properties; in 4.2 they would act, so zero them.
   const unmapped = new Map<string, string[]>((d.transform ?? []).map((c: any) => [c.name, PROPS.filter((p) => c[MIX[p]] === 0 && !c['_on_' + p]).map((p) => MIX[p])]));
@@ -208,14 +208,13 @@ function from43(d: any, warn: Set<string>) {
   }
   if (otherSlot) warn.add(`다른 슬롯의 메시를 잇는 4.3 연결 메시 ${otherSlot}개는 4.2에 없어서 같은 슬롯 기준으로 바꿨어요.`);
   for (const a of Object.values(d.animations ?? {}) as any[]) {
-    if (a?.slider) delete a.slider;
     for (const [name, keys] of Object.entries(a?.transform ?? {}) as [string, any[]][]) {
       const off = unmapped.get(name) ?? [];
       for (const k of keys) for (const m of off) k[m] = 0;
     }
   }
   for (const c of d.transform ?? []) for (const p of PROPS) delete c['_on_' + p];
-  if (sliders) warn.add(`4.3 슬라이더 ${sliders}개는 이 편집기 모델(4.2)에 아직 없어서 뺐어요.`);
+  void sliders;
   if (mapped) warn.add(`4.3 변환 제약에서 다른 속성으로 넘기는 연결 ${mapped}개는 4.2 방식으로 바꿀 수 없어 뺐어요.`);
   if (scaleYMode) warn.add('4.3 제약의 scaleY 모드는 4.2에 없어서 기본 동작으로 바꿨어요.');
 }
@@ -342,13 +341,15 @@ export interface ExportOptions {
   bake?: boolean;
   /** Frames per second for baking. */
   bakeFps?: number;
+  /** Set when slider motion was already baked into keys, so dropping the sliders loses nothing. */
+  slidersBaked?: boolean;
 }
 
 /** 4.2 document → Spine 4.3 JSON: one ordered constraint list, transform mixes as same-property mappings. */
 function to43(d: any) {
   const PROPS = ['rotate', 'x', 'y', 'scaleX', 'scaleY', 'shearY'] as const;
   const all: { type: string; c: any; i: number }[] = [];
-  for (const type of ['ik', 'transform', 'path', 'physics']) for (const c of d[type] ?? []) all.push({ type, c, i: all.length });
+  for (const type of ['ik', 'transform', 'path', 'physics', 'slider']) for (const c of d[type] ?? []) all.push({ type, c, i: all.length });
   all.sort((a, b) => (a.c.order ?? 0) - (b.c.order ?? 0) || a.i - b.i);
   d.constraints = all.map(({ type, c: c0 }) => {
     const { order: _o, ...c } = c0;
@@ -367,7 +368,7 @@ function to43(d: any) {
     }
     return { type, ...c };
   });
-  for (const type of ['ik', 'transform', 'path', 'physics']) delete d[type];
+  for (const type of ['ik', 'transform', 'path', 'physics', 'slider']) delete d[type];
   for (const skin of d.skins ?? []) for (const atts of Object.values(skin.attachments ?? {}) as any[]) for (const a of Object.values(atts) as any[]) {
     if (a?.type === 'linkedmesh' && 'parent' in a) { a.source = a.parent; delete a.parent; }
   }
@@ -387,7 +388,14 @@ export function exportJson(doc: SpineDoc, target: ExportVersion, opts: ExportOpt
   }
   const d: any = clone(doc);
   d.skeleton.spine = FULL[target];
-  if (target === '4.2') return { json: d, warnings: [] };
+  if (target !== '4.3') {
+    // Sliders arrived in 4.3. Their motion is baked into keys above for older versions; the constraint itself goes.
+    if (d.slider?.length && !opts.slidersBaked) warn.add(`슬라이더 ${d.slider.length}개는 ${target}에 없어서 뺐어요.`);
+    delete d.slider;
+    for (const skin of d.skins ?? []) delete skin.slider;
+    for (const a of Object.values(d.animations ?? {}) as any[]) delete a.slider;
+  }
+  if (target === '4.2') return { json: d, warnings: [...warn] };
   if (target === '4.3') { to43(d); return { json: d, warnings: [] }; }
 
   if (d.physics?.length) warn.add(`물리 제약은 ${target}에 없어서 뺐어요.`);

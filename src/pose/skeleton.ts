@@ -7,7 +7,8 @@ import {
 import { runtimeBezier, sample } from './curve';
 import { MathUtils, Inherit as INH, Physics, ikData, transformData, pathData, physicsData, pathAttachment, type RtPath } from './rt';
 import { IkConstraint, TransformConstraint, PathConstraint, PhysicsConstraint } from './rt-constraints';
-export { IkConstraint, TransformConstraint, PathConstraint, PhysicsConstraint, Physics };
+import { SliderConstraint } from './slider';
+export { IkConstraint, TransformConstraint, PathConstraint, PhysicsConstraint, Physics, SliderConstraint };
 
 const RAD = Math.PI / 180;
 const cosd = (d: number) => Math.cos(d * RAD);
@@ -305,6 +306,7 @@ export class Skeleton {
   transform: TransformConstraint[] = [];
   path: PathConstraint[] = [];
   physics: PhysicsConstraint[] = [];
+  slider: SliderConstraint[] = [];
   boneByName = new Map<string, Bone>();
   slotByName = new Map<string, Slot>();
   skin: string | null = null;
@@ -343,6 +345,7 @@ export class Skeleton {
       const b = this.boneByName.get(d.bone);
       if (b) add(this.physics, () => new PhysicsConstraint(physicsData(d, b.index), this as any));
     }
+    for (const d of doc.slider ?? []) add(this.slider, () => new SliderConstraint(d, this));
     this.setToSetup();
   }
 
@@ -361,6 +364,7 @@ export class Skeleton {
     for (const c of this.transform) c.setToSetupPose();
     for (const c of this.path) c.setToSetupPose();
     for (const c of this.physics) c.setToSetupPose();
+    for (const c of this.slider) c.setToSetupPose();
     this.drawOrder = this.slots.slice();
   }
 
@@ -392,7 +396,7 @@ export class Skeleton {
     const cache = this.cache;
     cache.length = 0;
     const skin = this.skin ? this.doc.skins?.find((s) => s.name === this.skin) : undefined;
-    const skinCons = new Set<string>([...((skin as any)?.ik ?? []), ...((skin as any)?.transform ?? []), ...((skin as any)?.path ?? []), ...((skin as any)?.physics ?? [])]);
+    const skinCons = new Set<string>([...((skin as any)?.ik ?? []), ...((skin as any)?.transform ?? []), ...((skin as any)?.path ?? []), ...((skin as any)?.physics ?? []), ...((skin as any)?.slider ?? [])]);
     for (const bone of this.bones) { bone.sorted = !!bone.data.skin; bone.active = !bone.sorted; }
     for (const name of ((skin as any)?.bones ?? []) as string[]) {
       let bone: Bone | null = this.boneByName.get(name) ?? null;
@@ -401,12 +405,13 @@ export class Skeleton {
     const ok = (c: { data: { skinRequired: boolean; name: string } }) => !c.data.skinRequired || skinCons.has(c.data.name);
     // By order, as the runtime does. Documents where orders repeat or skip (older versions had none) still run
     // every constraint: ties keep the list order IK, transform, path, physics.
-    const all = [...this.ik, ...this.transform, ...this.path, ...this.physics] as any[];
+    const all = [...this.ik, ...this.transform, ...this.path, ...this.physics, ...this.slider] as any[];
     const sorted = all.map((c, i) => ({ c, i })).sort((p, q) => (p.c.data.order - q.c.data.order) || (p.i - q.i)).map((x) => x.c);
     for (const c of sorted) {
       if (c instanceof IkConstraint) this.sortIk(c, ok(c));
       else if (c instanceof TransformConstraint) this.sortTransform(c, ok(c));
       else if (c instanceof PathConstraint) this.sortPath(c, ok(c));
+      else if (c instanceof SliderConstraint) this.sortSlider(c, ok(c));
       else this.sortPhysics(c, ok(c));
     }
     for (const b of this.bones) this.sortBone(b);
@@ -461,6 +466,15 @@ export class Skeleton {
     this.cache.push(c);
     for (const b of cons) this.sortReset(b.children);
     for (const b of cons) b.sorted = true;
+  }
+
+  /** As the 4.3 runtime's Slider.sort: after its bone, and the bones its animation keys are posed again after it. */
+  private sortSlider(c: SliderConstraint, skinOk: boolean) {
+    c.active = (!c.bone || c.bone.isActive()) && skinOk && !!c.animation();
+    if (!c.active) return;
+    if (c.bone && !c.d.local) this.sortBone(c.bone);
+    this.cache.push(c as unknown as Updatable);
+    for (const b of c.animBones()) { b.sorted = false; this.sortReset(b.children); }
   }
 
   private sortPhysics(c: PhysicsConstraint, skinOk: boolean) {
@@ -600,7 +614,7 @@ export function animationDuration(anim: AnimationData | undefined): number {
       for (const keys of Object.values((tl as Record<string, unknown>) ?? {})) if (Array.isArray(keys)) for (const k of keys) end = Math.max(end, (k as Key).time ?? 0);
     }
   };
-  scan(anim?.bones); scan(anim?.slots); scan(anim?.ik); scan(anim?.physics);
+  scan(anim?.bones); scan(anim?.slots); scan(anim?.ik); scan(anim?.physics); scan(anim?.slider);
   for (const skin of Object.values(anim?.attachments ?? {})) for (const slot of Object.values(skin)) scan(slot);
   for (const k of anim?.drawOrder ?? []) end = Math.max(end, k.time ?? 0);
   for (const k of anim?.events ?? []) end = Math.max(end, k.time ?? 0);
@@ -708,6 +722,14 @@ export function applyAnimation(sk: Skeleton, anim: AnimationData | undefined, t:
       if (prop === 'mass') c.massInverse = 1 / sample(keys, t, 0, (k) => num(k, 'value', 1));
       else c[prop] = sample(keys, t, 0, (k) => num(k, 'value', 0));
     }
+  }
+  for (const [name, tls] of Object.entries(anim.slider ?? {})) {
+    const c = sk.slider.find((k) => k.data.name === name);
+    if (!c) continue;
+    const first = (keys?: Key[]) => !!keys?.length && t >= Math.fround(keys[0].time ?? 0);
+    // The 4.3 reader's default for a key without a value is 1.
+    if (first(tls.time)) c.time = sample(tls.time, t, 0, (k) => num(k, 'value', 1));
+    if (first(tls.mix)) c.mix = sample(tls.mix, t, 0, (k) => num(k, 'value', 1));
   }
   const skinName = sk.skin ?? 'default';
   for (const [skin, slots] of Object.entries(anim.attachments ?? {})) {

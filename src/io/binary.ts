@@ -154,10 +154,12 @@ class SkelReader {
     else { this.readIk(); this.readTransform(); this.readPath(); if (c >= 402) this.readPhysics(); }
     this.readSkins();
     this.readEvents();
-    const anims: any = {};
-    for (let n = r.varint(), i = 0; i < n; i++) { const name = r.str() ?? ''; anims[name] = this.readAnimation(); }
+    const anims: any = {}, animNames: string[] = [];
+    for (let n = r.varint(), i = 0; i < n; i++) { const name = r.str() ?? ''; animNames.push(name); anims[name] = this.readAnimation(); }
     if (size(anims)) this.json.animations = anims;
-    if (c >= 403) for (const k of this.cons) if (k.type === 'slider') r.varint(); // each slider's animation
+    if (c >= 403) {
+      this.cons.forEach((k, i) => { if (k.type === 'slider') { const a = animNames[r.varint()]; const sl = this.json.constraints?.[i]; if (sl && a !== undefined) sl.animation = a; } });
+    }
     if (this.folders) this.json['x-notes'] = [`4.3 그리기 순서 폴더 타임라인 ${this.folders}개는 4.2 모델에 없어서 뺐어요.`];
     return this.json;
   }
@@ -376,12 +378,22 @@ class SkelReader {
         f = r.ubyte();
         PHYS_GLOBAL.forEach((k, j) => { if (j < 7 && f & (1 << j)) c[k + 'Global'] = true; });
         c.mix = f & 128 ? r.f32() : 1;
-      } else if (kind === 4) { // slider: read past it, the 4.2 model has none
+      } else if (kind === 4) { // slider, kept in 4.3 JSON form
         c.type = 'slider';
         const f = r.ubyte();
-        if (f & 8) r.f32();
-        if (f & 16 && f & 32) r.f32();
-        if (f & 64) { r.varint(); r.f32(); r.ubyte(); r.f32(); r.f32(); }
+        if (f & 1) c.skin = true;
+        if (f & 2) c.loop = true;
+        if (f & 4) c.additive = true;
+        if (f & 8) { const v = r.f32(); if (ne && f & 64) c.max = v; else if (v) c.time = v; }
+        if (f & 16) c.mix = f & 32 ? r.f32() : 1; else c.mix = 0;
+        if (c.mix === 1) delete c.mix;
+        if (f & 64) {
+          if (f & 128) c.local = true;
+          c.bone = this.bones[r.varint()];
+          const from = r.f32(); const prop = PROP[r.ubyte()] ?? 'rotate';
+          const to = r.f32(), sc = r.f32();
+          c.property = prop; if (from) c.from = from; if (to) c.to = to; if (sc !== 1) c.scale = sc;
+        }
       } else throw new Error(`알 수 없는 4.3 제약 종류(${kind})예요.`);
       this.cons.push({ name, type: c.type });
       out.push(c);
@@ -399,18 +411,19 @@ class SkelReader {
       if (c >= 308) {
         if (c >= 402 && this.ne) skin.color = hex8(r.i32());
         let bones: string[], ik: string[], tr: string[], pa: string[], ph: string[] = [];
+        const sl: string[] = [];
         if (c >= 403) {
           bones = this.list(this.bones); ik = []; tr = []; pa = [];
           for (let m = r.varint(), j = 0; j < m; j++) {
             const k = this.cons[r.varint()];
-            if (k) ({ ik, transform: tr, path: pa, physics: ph } as Record<string, string[]>)[k.type]?.push(k.name);
+            if (k) ({ ik, transform: tr, path: pa, physics: ph, slider: sl } as Record<string, string[]>)[k.type]?.push(k.name);
           }
         } else {
           bones = this.list(this.bones); ik = this.list(this.ik); tr = this.list(this.transform); pa = this.list(this.path);
           ph = c >= 402 ? this.list(this.physics) : [];
         }
         if (bones.length) skin.bones = bones; if (ik.length) skin.ik = ik; if (tr.length) skin.transform = tr;
-        if (pa.length) skin.path = pa; if (ph.length) skin.physics = ph;
+        if (pa.length) skin.path = pa; if (ph.length) skin.physics = ph; if (sl.length) skin.slider = sl;
       }
       skin.attachments = this.readSkinSlots(r.varint());
       this.skins.push(skin);
@@ -729,8 +742,11 @@ class SkelReader {
     }
 
     if (c >= 403) for (let n = r.varint(), i = 0; i < n; i++) {
-      r.varint(); // slider
-      for (let m = r.varint(), j = 0; j < m; j++) { r.ubyte(); const frames = r.varint(); this.tl4(frames, ['value']); }
+      const tls: any = ((a.slider ??= {})[this.cons[r.varint()]?.name ?? ''] ??= {});
+      for (let m = r.varint(), j = 0; j < m; j++) {
+        const type = r.ubyte(), frames = r.varint();
+        tls[type === 1 ? 'mix' : 'time'] = this.tl4(frames, ['value']);
+      }
     }
 
     for (let n = r.varint(), i = 0; i < n; i++) {
@@ -875,6 +891,7 @@ class SkelWriter {
   transform = new Map<string, number>();
   path = new Map<string, number>();
   physics = new Map<string, number>();
+  slider = new Map<string, number>();
   skinIndex = new Map<string, number>();
   events = new Map<string, { i: number; audio: boolean; data: any }>();
   curSlot = 0;
@@ -898,6 +915,16 @@ class SkelWriter {
     const anims = ent<any>(j.animations);
     this.o.varint(anims.length);
     for (const [name, a] of anims) { this.o.str(name); this.writeAnimation(a); }
+    if (c >= 403) {
+      const order = new Map(anims.map(([n], i) => [n, i] as const));
+      const sl = [...this.slider.entries()].sort((p, q) => p[1] - q[1]);
+      for (const [n] of sl) {
+        const k = (j.slider ?? []).find((x: any) => x.name === n);
+        const i = order.get(k?.animation);
+        if (i === undefined) throw new Error(`슬라이더 "${n}"의 애니메이션 "${k?.animation ?? ''}"을(를) 찾을 수 없어요.`);
+        this.o.varint(i);
+      }
+    }
 
     const h = new Out();
     const sk = j.skeleton ?? {};
@@ -1064,8 +1091,8 @@ class SkelWriter {
   /** Spine 4.3: every constraint in one list, in the order they run. Indices in skins and timelines count in it. */
   private writeConstraints43() {
     const { j, o } = this;
-    const all: { type: 'ik' | 'transform' | 'path' | 'physics'; c: any; i: number }[] = [];
-    for (const type of ['ik', 'transform', 'path', 'physics'] as const) for (const c of j[type] ?? []) all.push({ type, c, i: all.length });
+    const all: { type: 'ik' | 'transform' | 'path' | 'physics' | 'slider'; c: any; i: number }[] = [];
+    for (const type of ['ik', 'transform', 'path', 'physics', 'slider'] as const) for (const c of j[type] ?? []) all.push({ type, c, i: all.length });
     all.sort((a, b) => num(a.c.order) - num(b.c.order) || a.i - b.i);
     o.varint(all.length);
     all.forEach(({ type, c: k }, index) => {
@@ -1104,6 +1131,21 @@ class SkelWriter {
         o.byte((k.skin ? 1 : 0) | (pm << 1) | (sm << 2) | (rm << 4) | (rot ? 128 : 0)); if (rot) o.f32(rot);
         const mx = num(k.mixX, 1);
         o.f32(k.position); o.f32(k.spacing); o.f32(num(k.mixRotate, 1)); o.f32(mx); o.f32(num(k.mixY, mx));
+      } else if (type === 'slider') {
+        o.byte(4);
+        const time = num(k.time), mix = num(k.mix, 1), max = num(k.max), bone = !!k.bone;
+        let f = (k.skin ? 1 : 0) | (k.loop ? 2 : 0) | (k.additive ? 4 : 0);
+        if (bone) { f |= 64; if (k.local) f |= 128; if (this.ne && max) f |= 8; } else if (time) f |= 8;
+        if (mix === 1) f |= 16; else if (mix) f |= 48;
+        o.byte(f);
+        if (f & 8) o.f32(bone ? max : time);
+        if (f & 32) o.f32(mix);
+        if (bone) {
+          o.varint(this.idx(this.bones, k.bone, '슬라이더 뼈'));
+          o.f32(num(k.from));
+          o.byte(Math.max(0, ['rotate', 'x', 'y', 'scaleX', 'scaleY', 'shearY'].indexOf(k.property ?? 'rotate')));
+          o.f32(num(k.to)); o.f32(num(k.scale, 1));
+        }
       } else {
         o.byte(3);
         o.varint(this.idx(this.bones, k.bone, '물리 뼈'));
@@ -1152,7 +1194,8 @@ class SkelWriter {
         list(s.bones, this.bones, '뼈');
         if (c >= 403) {
           const cons = [...(s.ik ?? []).map((n: string) => this.idx(this.ik, n, 'IK')), ...(s.transform ?? []).map((n: string) => this.idx(this.transform, n, '변형 제약')),
-            ...(s.path ?? []).map((n: string) => this.idx(this.path, n, '패스 제약')), ...(s.physics ?? []).map((n: string) => this.idx(this.physics, n, '물리 제약'))].sort((p, q) => p - q);
+            ...(s.path ?? []).map((n: string) => this.idx(this.path, n, '패스 제약')), ...(s.physics ?? []).map((n: string) => this.idx(this.physics, n, '물리 제약')),
+            ...(s.slider ?? []).map((n: string) => this.idx(this.slider, n, '슬라이더'))].sort((p, q) => p - q);
           o.varint(cons.length); for (const x of cons) o.varint(x);
         } else {
           list(s.ik, this.ik, 'IK'); list(s.transform, this.transform, '변형 제약'); list(s.path, this.path, '패스 제약');
@@ -1484,7 +1527,15 @@ class SkelWriter {
       }
     }
 
-    if (c >= 403) o.varint(0); // slider timelines
+    if (c >= 403) {
+      const sl = ent<any>(a.slider).filter(([n]) => this.slider.has(n));
+      o.varint(sl.length);
+      for (const [n, tls] of sl) {
+        const parts = (['time', 'mix'] as const).filter((t) => tls?.[t]?.length);
+        o.varint(this.slider.get(n)!); o.varint(parts.length);
+        for (const t of parts) { o.byte(t === 'mix' ? 1 : 0); this.tl4(tls[t], [['value', 1]]); }
+      }
+    }
 
     type Entry = { att: string; type: number; keys: any[] };
     const bySkin = new Map<string, Map<string, Entry[]>>();

@@ -60,6 +60,8 @@ export interface AnimationData {
   /** constraint → position / spacing / mix keys */
   path?: Record<string, Record<string, Key[]>>;
   physics?: Record<string, Record<string, Key[]>>;
+  /** slider → time / mix keys (value) */
+  slider?: Record<string, Record<string, Key[]>>;
   /** skin → slot → attachment → { deform: keys with offset/vertices } */
   attachments?: Record<string, Record<string, Record<string, { deform?: Key[]; sequence?: Key[]; [k: string]: unknown }>>>;
   drawOrder?: DrawOrderKey[];
@@ -83,6 +85,16 @@ export interface PhysicsData {
   [k: string]: unknown;
 }
 
+/** Spine 4.3 slider: plays an animation at a time set by a key or by a bone's property. */
+export interface SliderData {
+  name: string; order?: number; skin?: boolean;
+  animation: string;
+  additive?: boolean; loop?: boolean; mix?: number; time?: number;
+  bone?: string; property?: 'rotate' | 'x' | 'y' | 'scaleX' | 'scaleY' | 'shearY';
+  from?: number; to?: number; scale?: number; max?: number; local?: boolean;
+  [k: string]: unknown;
+}
+
 export interface EventData { int?: number; float?: number; string?: string; audio?: string; volume?: number; balance?: number; [k: string]: unknown }
 
 export interface SpineDoc {
@@ -95,6 +107,7 @@ export interface SpineDoc {
   transform?: Record<string, unknown>[];
   path?: Record<string, unknown>[];
   physics?: PhysicsData[];
+  slider?: SliderData[];
   events?: Record<string, EventData>;
   [k: string]: unknown;
 }

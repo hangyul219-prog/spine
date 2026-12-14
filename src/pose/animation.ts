@@ -23,7 +23,7 @@ const P = {
   rotate: 0, x: 1, y: 2, scaleX: 3, scaleY: 4, shearX: 5, shearY: 6, inherit: 7, rgb: 8, alpha: 9, rgb2: 10,
   attachment: 11, deform: 12, event: 13, drawOrder: 14, ik: 15, transform: 16, pathPosition: 17, pathSpacing: 18, pathMix: 19,
   physicsInertia: 20, physicsStrength: 21, physicsDamping: 22, physicsMass: 23, physicsWind: 24, physicsGravity: 25, physicsMix: 26,
-  physicsReset: 27, sequence: 28,
+  physicsReset: 27, sequence: 28, sliderTime: 29, sliderMix: 30,
 };
 const BEZIER_SIZE = 18;
 const LINEAR = 0, STEPPED = 1, BEZIER = 2;
@@ -660,6 +660,17 @@ export class PhysicsTimeline extends CurveTimeline1 {
   }
 }
 
+/** 4.3 slider time or mix. */
+export class SliderTimeline extends CurveTimeline1 {
+  constructor(n: number, b: number, public index: number, private prop: 'time' | 'mix') { super(n, b, (prop === 'time' ? P.sliderTime : P.sliderMix) + '|' + index); }
+  apply(sk: Skeleton, _l: number, time: number, _e: SpineEvent[] | null, alpha: number, blend: MixBlend) {
+    const c = sk.slider[this.index];
+    if (!c?.active) return;
+    const setup = Number(this.prop === 'time' ? c.d.time ?? 0 : c.d.mix ?? 1);
+    c[this.prop] = this.absoluteValue(time, alpha, blend, c[this.prop], setup);
+  }
+}
+
 export class PhysicsResetTimeline extends Timeline {
   constructor(n: number, public index: number) { super(n, ['' + P.physicsReset]); }
   apply(sk: Skeleton, lastTime: number, time: number, _e: SpineEvent[] | null, alpha: number, blend: MixBlend, direction: MixDirection) {
@@ -861,6 +872,14 @@ export function buildAnimation(sk: Skeleton, name: string, map: AnimationData): 
       tl.setFrame(frame, get(dm, 'time', 0), order);
     });
     tls.push(tl);
+  }
+  for (const [cn, cmap] of Object.entries((map.slider ?? {}) as Record<string, Record<string, Key[]>>)) {
+    const idx = sk.slider.findIndex((c) => c.data.name === cn);
+    if (idx < 0) continue;
+    for (const tn of ['time', 'mix'] as const) {
+      const keys = cmap[tn], n = keys?.length ?? 0;
+      if (n) tls.push(read1(keys, new SliderTimeline(n, n, idx, tn), 1));
+    }
   }
   if (map.events?.length) {
     const tl = new EventTimeline(map.events.length);
