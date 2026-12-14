@@ -202,6 +202,12 @@ export class Viewport {
       const [ax, ay] = this.toScreen(d.wx, d.wy);
       c.strokeStyle = '#7dff9a'; c.beginPath(); c.moveTo(ax, ay); c.lineTo(this.mouse.x, this.mouse.y); c.stroke();
     }
+    if (this.drag?.kind === 'box' || this.drag?.kind === 'bonebox') {
+      const d = this.drag;
+      c.strokeStyle = 'rgba(140,200,255,0.9)'; c.fillStyle = 'rgba(140,200,255,0.08)'; c.setLineDash([4, 3]);
+      const x = Math.min(d.sx, this.mouse.x), y = Math.min(d.sy, this.mouse.y), w = Math.abs(this.mouse.x - d.sx), hh = Math.abs(this.mouse.y - d.sy);
+      c.fillRect(x, y, w, hh); c.strokeRect(x + 0.5, y + 0.5, w, hh); c.setLineDash([]);
+    }
     // Mode frame and hint.
     if (ed.mode !== 'setup') { c.strokeStyle = ed.mode === 'animate' ? '#e0544b' : '#3fbf7f'; c.lineWidth = 3; c.strokeRect(1.5, 1.5, this.w - 3, this.h - 3); c.lineWidth = 1; }
     c.fillStyle = '#9aa3b5'; c.font = '12px system-ui, sans-serif';
@@ -490,11 +496,14 @@ export class Viewport {
       if (g) {
         if (ed.mode === 'animate') ed.select({ kind: 'bone', name: g.slot.bone.data.name });
         else ed.select({ kind: 'attachment', slot: g.slot.data.name, name: g.key });
-      } else if (!e.shiftKey) {
+      } else if (!e.shiftKey && curBone && (tool === 'rotate' || tool === 'translate' || tool === 'scale' || tool === 'shear')) {
         // Like Spine: dragging on empty space still turns, moves or sizes the selected bone; a plain click there clears the selection.
-        if (curBone && (tool === 'rotate' || tool === 'translate' || tool === 'scale' || tool === 'shear')) this.clearOnClick = true;
-        else ed.select(null);
-      }
+        this.clearOnClick = true;
+      } else if (ed.showBones) {
+        // Empty space with nothing to turn (or with Shift): drag a box to pick bones, Shift adds to the pick.
+        this.drag = { kind: 'bonebox', sx, sy, wx, wy, data: { add: e.shiftKey } };
+        return;
+      } else if (!e.shiftKey) ed.select(null);
     }
     if (e.shiftKey) return;
     const s = ed.sel;
@@ -503,7 +512,15 @@ export class Viewport {
       const ikTarget = (ed.doc.ik ?? []).some((c) => c.target === s.name);
       if (tool === 'length' && ed.mode !== 'setup') { this.hint = '뼈 길이는 셋업 모드에서 바꿔요.'; return; }
       const comp = ed.mode === 'setup' && tool !== 'length' && tool !== 'pose' ? compensator(ed.doc, ed.sk, s.name, ed.compBones, ed.compImages) : null;
-      this.drag = { kind: tool === 'pose' ? (ikTarget ? 'translate' : 'pose') : tool, sx, sy, wx, wy, data: { bone: s.name, x: b.x, y: b.y, rotation: b.rotation, scaleX: b.scaleX, scaleY: b.scaleY, shearX: b.shearX, shearY: b.shearY, length: b.data.length ?? 0, ox: b.worldX, oy: b.worldY, parentDet: b.parent?.det ?? 1, tipLocal: b.worldToLocal(wx, wy), comp } };
+      // Other picked bones go along, as in Spine: same turn, scale and shear each about its own origin; moving
+      // shifts only the topmost ones (a child of a picked bone already moves with it).
+      const picked = new Set(ed.multi);
+      const others = tool === 'pose' || tool === 'length' ? [] : ed.multi.filter((n) => n !== s.name).map((n) => ed.sk.boneByName.get(n)).filter((o): o is NonNullable<typeof o> => !!o).map((o) => {
+        let up = o.parent, under = false;
+        while (up) { if (picked.has(up.data.name)) { under = true; break; } up = up.parent; }
+        return { name: o.data.name, x: o.x, y: o.y, rotation: o.rotation, scaleX: o.scaleX, scaleY: o.scaleY, shearX: o.shearX, shearY: o.shearY, under, det: o.parent?.det ?? 1 };
+      });
+      this.drag = { kind: tool === 'pose' ? (ikTarget ? 'translate' : 'pose') : tool, sx, sy, wx, wy, data: { bone: s.name, x: b.x, y: b.y, rotation: b.rotation, scaleX: b.scaleX, scaleY: b.scaleY, shearX: b.shearX, shearY: b.shearY, length: b.data.length ?? 0, ox: b.worldX, oy: b.worldY, parentDet: b.parent?.det ?? 1, tipLocal: b.worldToLocal(wx, wy), comp, others } };
       ed.begin();
     } else if (s?.kind === 'attachment' && ed.mode === 'setup') {
       const slot = ed.sk.slotByName.get(s.slot)!;
@@ -529,7 +546,7 @@ export class Viewport {
     if (!d) return;
     const ed = this.ed;
     if (d.kind === 'pan') { this.cam.x = d.data.x - (sx - d.sx) / this.cam.zoom; this.cam.y = d.data.y + (sy - d.sy) / this.cam.zoom; return; }
-    if (d.kind === 'create' || d.kind === 'box') return;
+    if (d.kind === 'create' || d.kind === 'box' || d.kind === 'bonebox') return;
     if (d.kind === 'paint') { this.paint(d.data.g, sx, sy, e.altKey); return; }
     if (d.kind === 'verts') { this.moveVerts(d, wx, wy); return; }
     if (d.kind === 'sculpt') { this.sculptStep(d, wx, wy, e.altKey); return; }
@@ -592,8 +609,39 @@ export class Viewport {
       const [lx] = b.worldToLocal(wx, wy);
       bd.length = Math.max(0, round(lx));
     }
+    if (v.others?.length) this.moveOthers(d, b, wx, wy, fine, e.altKey);
     if (setup) { ed.rebuild(); if (v.comp) { v.comp(ed.sk); ed.rebuild(); } } else ed.pose();
     ed.emit('pose');
+  }
+
+  /** Gives the other picked bones the change the dragged bone just got. */
+  private moveOthers(d: NonNullable<Viewport['drag']>, b: { rotation: number; scaleX: number; scaleY: number; shearX: number; shearY: number; data: any }, wx: number, wy: number, fine: number, alt: boolean) {
+    const ed = this.ed, v = d.data, setup = ed.mode === 'setup';
+    const now = setup ? { rotation: b.data.rotation ?? 0, scaleX: b.data.scaleX ?? 1, scaleY: b.data.scaleY ?? 1, shearX: b.data.shearX ?? 0, shearY: b.data.shearY ?? 0 } : b;
+    for (const o of v.others as any[]) {
+      const ob = ed.sk.boneByName.get(o.name);
+      if (!ob) continue;
+      const od = ob.data as any;
+      if (d.kind === 'rotate') {
+        // The same turn on screen: flip it for a bone under a mirrored parent, as for the dragged one.
+        const delta = (now.rotation - v.rotation) * (o.det < 0 ? -1 : 1) * (v.parentDet < 0 ? -1 : 1);
+        const rot = round(o.rotation + delta);
+        if (setup) od.rotation = rot || undefined; else { ob.rotation = rot; ed.keyBone(o.name, ['rotate']); }
+      } else if (d.kind === 'translate') {
+        if (o.under) continue;
+        const dx = (wx - d.wx) * fine, dy = (wy - d.wy) * fine, p = ob.parent;
+        const [lx, ly] = p ? (() => { const [ax, ay] = p.worldToLocal(p.worldX + dx, p.worldY + dy); return [o.x + ax, o.y + ay]; })() : [o.x + dx, o.y + dy];
+        if (setup) { od.x = round(lx) || undefined; od.y = round(ly) || undefined; } else { ob.x = lx; ob.y = ly; ed.keyBone(o.name, ['translate']); }
+      } else if (d.kind === 'scale') {
+        const fx = now.scaleX / (v.scaleX || 1), fy = now.scaleY / (v.scaleY || 1);
+        if (setup) { od.scaleX = round(o.scaleX * fx); od.scaleY = round(o.scaleY * fy); if (od.scaleX === 1) delete od.scaleX; if (od.scaleY === 1) delete od.scaleY; }
+        else { ob.scaleX = o.scaleX * fx; ob.scaleY = o.scaleY * fy; ed.keyBone(o.name, ['scale']); }
+      } else if (d.kind === 'shear') {
+        const f = alt ? 'shearY' : 'shearX';
+        const val = round(o[f] + (now[f] - v[f]));
+        if (setup) od[f] = val || undefined; else { (ob as any)[f] = val; ed.keyBone(o.name, ['shear']); }
+      }
+    }
   }
 
   private dragAttachment(d: NonNullable<Viewport['drag']>, wx: number, wy: number, fine: number) {
@@ -779,6 +827,18 @@ export class Viewport {
     const [wx, wy] = this.toWorld(e.offsetX, e.offsetY);
     if (d.kind === 'pan') return;
     if (clear && Math.hypot(e.offsetX - d.sx, e.offsetY - d.sy) < 4) { ed.cancel(); ed.select(null); return; }
+    if (d.kind === 'bonebox') {
+      if (Math.hypot(e.offsetX - d.sx, e.offsetY - d.sy) < 4) { if (!d.data.add) ed.select(null); return; }
+      const [x0, y0, x1, y1] = [Math.min(d.sx, e.offsetX), Math.min(d.sy, e.offsetY), Math.max(d.sx, e.offsetX), Math.max(d.sy, e.offsetY)];
+      const inBox = ed.sk.bones.filter((bn) => { const [x, y] = this.toScreen(bn.worldX, bn.worldY); return bn.parent && x >= x0 && x <= x1 && y >= y0 && y <= y1; }).map((bn) => bn.data.name);
+      const names = d.data.add ? [...ed.multi, ...inBox.filter((n) => !ed.multi.includes(n))] : inBox;
+      if (!names.length) { if (!d.data.add) ed.select(null); return; }
+      ed.multi = names;
+      ed.sel = { kind: 'bone', name: d.data.add && ed.sel?.kind === 'bone' && names.includes(ed.sel.name) ? ed.sel.name : names[0] };
+      this.hint = `뼈 ${names.length}개를 골랐어요. 끌면 함께 돌고 움직여요.`;
+      ed.emit('select');
+      return;
+    }
     if (d.kind === 'box') {
       const g: Geo = d.data.g;
       const [x0, y0, x1, y1] = [Math.min(d.sx, e.offsetX), Math.min(d.sy, e.offsetY), Math.max(d.sx, e.offsetX), Math.max(d.sy, e.offsetY)];

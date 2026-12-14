@@ -175,8 +175,41 @@ window.addEventListener('keydown', (e) => {
     vp.brush.size = Math.max(2, Math.min(400, Math.round(vp.brush.size * (e.key === ']' ? 1.2 : 1 / 1.2))));
     toast(`붓 크기 ${vp.brush.size}`, 1200); ed.emit('ui'); return;
   }
+  if (e.key === '?') { help(); return; }
+  if (e.key.startsWith('Arrow') && ed.mode !== 'preview' && ed.sel?.kind === 'bone') { e.preventDefault(); nudge(e.key, e.shiftKey ? 10 : 1); return; }
   if (e.key === 'Escape') { if (vp.pendingBone) { vp.pendingBone = null; return; } ed.select(null); vp.selVerts.clear(); return; }
 });
+
+/** Arrow keys move the picked bones a pixel (Shift: ten), or turn them a degree with the rotate tool, as in Spine. */
+function nudge(key: string, step: number) {
+  if (ed.sel?.kind !== 'bone') return;
+  const primary = ed.sel.name;
+  const names = ed.multi.includes(primary) ? ed.multi : [primary];
+  const turn = ed.tool === 'rotate';
+  const dx = key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : 0, dy = key === 'ArrowUp' ? step : key === 'ArrowDown' ? -step : 0;
+  const deg = turn ? (dx < 0 || dy > 0 ? step : -step) : 0;
+  const picked = new Set(names), setup = ed.mode === 'setup';
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  ed.edit(turn ? '뼈 조금 돌리기' : '뼈 조금 옮기기', () => {
+    for (const n of names) {
+      const b = ed.sk.boneByName.get(n);
+      if (!b) continue;
+      const bd = b.data as any;
+      if (turn) {
+        const rot = r2(b.rotation + deg * ((b.parent?.det ?? 1) < 0 ? -1 : 1));
+        if (setup) bd.rotation = rot || undefined; else { b.rotation = rot; ed.keyBone(n, ['rotate']); }
+        continue;
+      }
+      let up = b.parent, under = false;
+      while (up) { if (picked.has(up.data.name)) { under = true; break; } up = up.parent; }
+      if (under) continue;
+      const p = b.parent;
+      const [ax, ay] = p ? p.worldToLocal(p.worldX + dx, p.worldY + dy) : [dx, dy];
+      const lx = r2(b.x + ax), ly = r2(b.y + ay);
+      if (setup) { bd.x = lx || undefined; bd.y = ly || undefined; } else { b.x = lx; b.y = ly; ed.keyBone(n, ['translate']); }
+    }
+  });
+}
 
 // ---------- drop files anywhere ----------
 window.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); document.body.classList.add('dropping'); } });
@@ -240,7 +273,7 @@ function help() {
       h('li', {}, '파일 > 내보내기에서 게임에 맞는 스파인 버전을 골라요. 다키스트 던전은 전용 메뉴를 써요.')),
     h('h4', {}, '단축키'),
     h('div', { class: 'kbd-list' },
-      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], [', .', '이전 / 다음 프레임'], ['K', '선택한 뼈 키 넣기'], ['F / 더블클릭', '화면 맞추기'], ['Shift+클릭', '여러 개 고르기'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['[ ]', '붓 크기 (가중치·메시 붓)'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
+      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], [', .', '이전 / 다음 프레임'], ['K', '선택한 뼈 키 넣기'], ['F / 더블클릭', '화면 맞추기'], ['Shift+클릭', '여러 개 고르기'], ['빈 곳 끌기', '뼈를 상자로 고르기 (Shift: 더하기)'], ['방향키', '고른 뼈 1px 옮기기, 회전 도구면 1° 돌리기 (Shift: 10배)'], ['?', '이 도움말'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['[ ]', '붓 크기 (가중치·메시 붓)'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
     [['닫기', () => {}]]);
 }
 function versions() {

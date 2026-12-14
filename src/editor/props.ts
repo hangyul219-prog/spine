@@ -69,7 +69,7 @@ export class PropsPanel {
     return h('div', { class: 'hint' },
       h('p', {}, '왼쪽 목록이나 화면에서 뼈·슬롯·이미지를 고르면 여기서 바꿀 수 있어요.'),
       h('p', {}, '시작하기: 파일 > 가져오기로 PSD·PNG·스파인 파일(모든 버전)·다키스트 던전 .skel을 넣거나, 이미지 패널의 이미지를 화면으로 끌어다 놓으세요.'),
-      h('p', {}, '단축키: R 회전, T 이동, S 크기, B 뼈 만들기, P 포즈(IK 끌기), M 메시, W 가중치, F 화면 맞춤, Tab 셋업/애니메이션, Space 재생, K 키 넣기, Ctrl+Z 되돌리기.'));
+      h('p', {}, '단축키: R 회전, T 이동, S 크기, B 뼈 만들기, P 포즈(IK 끌기), M 메시, W 가중치, F 화면 맞춤, Tab 셋업/애니메이션, Space 재생, K 키 넣기, 방향키 조금 옮기기, 빈 곳 끌기로 여러 뼈 고르기, ? 도움말, Ctrl+Z 되돌리기.'));
   }
 
   private section(title: string, ...kids: (Node | null | false | undefined)[]) {
