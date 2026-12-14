@@ -156,3 +156,44 @@ describe('blocking with a shield', () => {
     expect(Math.abs(((lo - up + 540) % 360) - 180)).toBeLessThan(40);
   });
 });
+
+describe('bows and two-handed weapons', () => {
+  const bowDoc = () => { const d = newDoc(); addHumanRig(d); (d.slots ??= []).push({ name: 'longbow', bone: 'back-hand' } as any); return d; };
+  it('aims a bow with one arm out straight and the other hand at the face, then looses it', () => {
+    const doc = bowDoc();
+    expect(makeMotion(doc, 'combat').notes.join(' ')).toContain('활');
+    const R = findHuman(doc), f = R.facing;
+    const bowArm = R.arms.find((l) => l.end === 'back-hand') ?? R.arms[0];
+    const other = R.arms.find((l) => l !== bowArm)!;
+    const at = (bone: string, t: number, anim = 'combat') => ankleAt(doc, anim, t, bone);
+    // Bow hand far out in front of the chest, at about shoulder height.
+    const chest = at(R.chest ?? R.spine!, 0), bh = at(bowArm.end!, 0), dh = at(other.end!, 0);
+    expect(f * (bh[0] - chest[0])).toBeGreaterThan(f * (dh[0] - chest[0]) + 15);
+    makeMotion(doc, 'attack');
+    const a = doc.animations!.attack;
+    expect(a.events?.length).toBe(1);
+    const release = a.events![0].time!;
+    // At full draw the drawing hand is pulled back further than at the start; after the release it flies back.
+    const rel = (t: number) => at(other.end!, t, 'attack')[0] - at(R.chest ?? R.spine!, t, 'attack')[0];
+    expect(f * (rel(0) - rel(release - 0.01))).toBeGreaterThan(3);
+    // Planted: the hips do not travel.
+    expect(Math.abs(at(R.hip!, release, 'attack')[0] - at(R.hip!, 0, 'attack')[0])).toBeLessThan(1);
+  });
+
+  it('puts both hands on a two-handed weapon', () => {
+    const doc = newDoc(); addHumanRig(doc);
+    (doc.slots ??= []).push({ name: 'greatsword', bone: 'front-hand' } as any);
+    expect(makeMotion(doc, 'attack').notes.join(' ')).toContain('양손');
+    const R = findHuman(doc), fa = R.arms.find((l) => l.side === 'front')!, ba = R.arms.find((l) => l.side === 'back')!;
+    let worst = 0;
+    for (let i = 0; i <= 20; i++) {
+      const t = 0.9 * i / 20, h1 = ankleAt(doc, 'attack', t, fa.end!), h2 = ankleAt(doc, 'attack', t, ba.end!);
+      worst = Math.max(worst, Math.hypot(h1[0] - h2[0], h1[1] - h2[1]));
+    }
+    // The hands stay close together all through the swing (rig arms start a shoulder-width apart).
+    expect(worst).toBeLessThan(findHuman(doc).legLength * 0.45);
+    // A one-handed axe is not made two-handed.
+    const axe = newDoc(); addHumanRig(axe); (axe.slots ??= []).push({ name: 'axe', bone: 'front-hand' } as any);
+    expect(makeMotion(axe, 'attack').notes.join(' ')).not.toContain('양손');
+  });
+});

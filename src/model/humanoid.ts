@@ -188,6 +188,13 @@ type ActKind = 'combat' | 'attack' | 'hit' | 'jump' | 'defend' | 'sit' | 'death'
 /** Names of held weapons (and tools held like one). */
 export const WEAPON_RE = /axe|sword|blade|shaft|haft|handle|spear|lance|mace|hammer|staff|wand|shield|dagger|knife|bow(?!l)|gun|pistol|rifle|musket|club|flail|whip|scythe|torch|lantern|weapon|도끼|검|칼|창(?!문)|방패|지팡이|망치|활|총|무기|횃불|등불/;
 
+/** Bows: drawn and loosed instead of swung. */
+export const BOW_RE = /(^|[-_ ])(long|short|cross)?bow(?!l)|활(?!동)/;
+/** Weapons held in both hands. */
+export const TWO_HAND_RE = /great|two-?hand|zwei|claymore|halberd|glaive|poleaxe|polearm|maul|양손|대검|할버드/;
+/** Two hands on one weapon: a weapon named as two-handed, with nothing in the other hand. */
+const twoHanded = (front: string[], back: string[]) => !back.length && front.some((n) => TWO_HAND_RE.test(n));
+
 /** Shields, held out in front to block. */
 export const SHIELD_RE = /shield|buckler|방패/;
 
@@ -616,6 +623,42 @@ function acting(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: ActKind, o
     F(legB, tuck(-0.05), [[0, 0], [to - 0.01, 0, SNAP], [to, f * -35, OUT], [ap, f * -15, IN], [ld, f * 5, SNAP], [sq, 0]]);
     a.events = [{ time: r(to), name: 'jump' }, { time: r(ld), name: 'land' }];
     (doc.events ??= {}).jump ??= {}; doc.events.land ??= {};
+  }
+  // A bow: the bow arm reaches out straight toward the target and the other hand draws the string to the face.
+  // In an attack the string is drawn, held, and loosed with a snap; the drawing hand flies back past the ear.
+  const bow = [front, back].find((l) => held(l).some((n) => BOW_RE.test(n)));
+  const archer = bow && (kind === 'combat' || kind === 'attack');
+  const drawer = bow === front ? back : front;
+  const replace = (l: Limb | undefined, up: Spec, lo: Spec) => {
+    if (!l) return;
+    for (let i = tracks.length - 1; i >= 0; i--) if (!tracks[i].leg && (tracks[i].bone === l.upper || tracks[i].bone === l.lower || tracks[i].bone === l.end)) tracks.splice(i, 1);
+    T(l.upper, 'rotate', up); T(l.lower, 'rotate', lo);
+  };
+  if (archer && bow) {
+    if (kind === 'combat') {
+      replace(bow, [[0, f * 84, EASE], [d / 2, f * m(82), EASE], [d, f * 84]], [[0, f * 4]]);
+      replace(drawer, [[0, f * 68, EASE], [d / 2, f * m(66), EASE], [d, f * 68]], [[0, f * 122]]);
+    } else {
+      const dr = d * 0.45, rl = d * 0.62, fl = d * 0.7;
+      // An archer stays planted: no lunge or step, only a lean into the draw and a small kick at the release.
+      tracks.length = 0;
+      T(R.hip, 'translate', [[0, S.hip]]);
+      T(R.hip, 'rotate', [[0, S.hipR]]);
+      T(R.spine, 'rotate', [[0, S.spine, IN], [dr, S.spine + f * m(4), EASE], [rl, S.spine + f * m(4), SNAP], [fl, S.spine + f * m(7), OUT], [d, S.spine]]);
+      T(R.chest, 'rotate', [[0, S.chest, IN], [dr, S.chest + f * m(3), EASE], [rl, S.chest + f * m(3), SNAP], [fl, S.chest + f * m(5), OUT], [d, S.chest]]);
+      T(R.head, 'rotate', [[0, S.head - f * 6]]);
+      F(legF, [[0, S.footF]], [[0, 0]]); F(legB, [[0, S.footB]], [[0, f * -4]]);
+      replace(bow, [[0, f * 84, IN], [dr, f * 88, EASE], [rl, f * 88, SNAP], [fl, f * m(92), OUT], [d, f * 84]], [[0, f * 4, IN], [dr, 0, EASE], [rl, 0, SNAP], [fl, -f * 4, OUT], [d, f * 4]]);
+      replace(drawer, [[0, f * 68, IN], [dr, f * 58, EASE], [rl, f * 58, SNAP], [fl, f * m(25), OUT], [d, f * 68]], [[0, f * 122, IN], [dr, f * 152, EASE], [rl, f * 152, SNAP], [fl, f * m(110), OUT], [d, f * 122]]);
+      a.events = [{ time: r(rl), name: 'hit' }];
+    }
+    notes.push(kind === 'combat' ? '활을 든 팔을 앞으로 뻗고 다른 손은 시위를 잡게 했어요.' : '활이라서 시위를 당겼다 놓게 했어요.');
+  } else if (front && back && (kind === 'combat' || kind === 'attack' || kind === 'defend') && twoHanded(held(front), held(back))) {
+    // Two hands on one weapon: the far arm follows the near arm onto the haft, a little behind and more bent.
+    const copy = (bone: string, add: number): Spec => (tracks.find((t) => !t.leg && t.bone === bone && t.tl === 'rotate')?.spec ?? [[0, 0]]).map(([t, v, c]) => [t, (v as number) + add, c] as Spec[number]);
+    const up = copy(front.upper, -f * 10), lo = copy(front.lower, f * 14);
+    replace(back, up, lo);
+    notes.push('양손 무기라서 뒤쪽 손도 자루를 함께 잡게 했어요.');
   }
   // Foot specs are world offsets (x along facing for stance points): IK targets get them, FK legs get solved to them.
   const fkLegs: Limb[] = [];
