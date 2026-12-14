@@ -317,6 +317,16 @@ export function renameAnimation(doc: SpineDoc, from: string, to: string) {
   return true;
 }
 
+/** Renames an event, keeping its place in the list, and every key that fires it. */
+export function renameEvent(doc: SpineDoc, from: string, to: string) {
+  if (!to || from === to || doc.events?.[to] || !doc.events?.[from]) return false;
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(doc.events)) out[k === from ? to : k] = v;
+  doc.events = out;
+  for (const a of Object.values(doc.animations ?? {})) for (const k of (a.events ?? []) as { name?: string }[]) if (k.name === from) k.name = to;
+  return true;
+}
+
 /** Deletes an animation and the sliders that played it. Returns those sliders' names. */
 export function deleteAnimation(doc: SpineDoc, name: string): string[] {
   delete doc.animations?.[name];

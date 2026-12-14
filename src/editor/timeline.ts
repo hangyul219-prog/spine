@@ -587,12 +587,48 @@ export class TimelinePanel {
     });
   }
 
+  // ---------- event keys ----------
+  /** Spine's event key properties: which event fires, and values that override the event's own for this key. */
+  private renderEventKeys(groups: Map<string, number[]>) {
+    const ed = this.ed, doc = ed.doc;
+    const keys: (Key & { name?: string; int?: number; float?: number; string?: string; volume?: number; balance?: number })[] = [];
+    for (const [p, ts] of groups) { const ref = this.refByPath(p); if (ref) for (const t of ts) keys.push(...ref.keys.filter((k) => Math.abs((k.time ?? 0) - t) < EPS) as any[]); }
+    this.curveBox.append(h('div', { class: 'tl-curve-title' }, keys.length > 1 ? `이벤트 키 ${keys.length}개` : '이벤트 키'));
+    if (!keys.length) return;
+    const k0 = keys[0], ev = doc.events?.[k0.name ?? ''] ?? {};
+    const names = Object.keys(doc.events ?? {});
+    const sel = h('select', {}, names.map((n) => h('option', { value: n, selected: n === k0.name }, n))) as HTMLSelectElement;
+    sel.addEventListener('change', () => ed.edit('이벤트 키', () => { for (const k of keys) k.name = sel.value; }));
+    // A blank box means "use the event's own value"; the event's value shows greyed as the hint.
+    const over = (label: string, field: 'int' | 'float' | 'string' | 'volume' | 'balance', kind: 'int' | 'num' | 'text', def: unknown) => {
+      const cur = k0[field];
+      const inp = h('input', { type: 'text', value: cur === undefined ? '' : String(cur), placeholder: def === undefined || def === '' ? '이벤트 값' : String(def) }) as HTMLInputElement;
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') inp.blur(); e.stopPropagation(); });
+      inp.addEventListener('change', () => {
+        const raw = inp.value.trim();
+        const v = raw === '' ? undefined : kind === 'text' ? inp.value : kind === 'int' ? Math.round(Number(raw)) : Number(raw);
+        if (typeof v === 'number' && !Number.isFinite(v)) { inp.value = cur === undefined ? '' : String(cur); return; }
+        ed.edit('이벤트 키 값', () => { for (const k of keys) { if (v === undefined) delete k[field]; else (k as any)[field] = v; } });
+      });
+      return h('label', { class: 'field' }, h('span', { class: 'lab' }, label), inp);
+    };
+    const audio = !!ev.audio;
+    this.curveBox.append(
+      h('label', { class: 'field' }, h('span', { class: 'lab' }, '이벤트'), sel),
+      over('정수', 'int', 'int', ev.int ?? 0),
+      over('실수', 'float', 'num', ev.float ?? 0),
+      over('문자열', 'string', 'text', ev.string ?? ''),
+      ...(audio ? [over('음량', 'volume', 'num', ev.volume ?? 1), over('좌우', 'balance', 'num', ev.balance ?? 0)] : []),
+      h('div', { class: 'muted' }, '비워 두면 이벤트에 정한 값을 써요. 값을 넣으면 이 키에서만 그 값으로 울려요.'));
+  }
+
   // ---------- curve editor ----------
   private renderCurve() {
     const ed = this.ed;
     clear(this.curveBox);
-    this.curveBox.append(h('div', { class: 'tl-curve-title' }, '곡선 (부드러움)'));
     const groups = this.grouped();
+    if (groups.size && [...groups.keys()].every((p) => this.refByPath(p)?.group === 'events')) { this.renderEventKeys(groups); return; }
+    this.curveBox.append(h('div', { class: 'tl-curve-title' }, '곡선 (부드러움)'));
     const targets: { ref: TimelineRef; t: number }[] = [];
     for (const [p, ts] of groups) { const ref = this.refByPath(p); if (ref) for (const t of ts) if (ref.keys.some((k, i) => Math.abs((k.time ?? 0) - t) < EPS && i < ref.keys.length - 1)) targets.push({ ref, t }); }
     if (!targets.length) { this.curveBox.append(h('div', { class: 'muted pad' }, '키를 고르면 다음 키까지 움직이는 방식을 고를 수 있어요.')); return; }

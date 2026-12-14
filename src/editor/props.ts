@@ -7,7 +7,7 @@ import { weightTable } from '../model/weights';
 import { placeholderSkins, skinGaps } from '../model/skins';
 import { setKey } from '../model/keys';
 import { findFrames, seqPath, seqFrame, SEQ_MODES, type SequenceData } from '../model/sequence';
-import { addImageSlot, renameAttachment, renameBone, renameSlot, setSkinBone, setSkinConstraint, slotTaken, splitBone } from '../model/ops';
+import { addImageSlot, renameAttachment, renameEvent, renameBone, renameSlot, setSkinBone, setSkinConstraint, slotTaken, splitBone } from '../model/ops';
 import { animationDuration, meshWorld } from '../pose/skeleton';
 import { boneProperty } from '../pose/slider';
 import { alphaReader } from './images';
@@ -52,7 +52,7 @@ export class PropsPanel {
     if (active && this.body.contains(active) && (active as HTMLElement).tagName === 'INPUT' && (active as HTMLInputElement).type !== 'checkbox') return;
     clear(this.body);
     const s = ed.sel;
-    if (!s) { this.body.append(this.hintBox()); if (this.ed.doc.bones.length) this.body.append(this.skinsSection()); return; }
+    if (!s) { this.body.append(this.hintBox()); if (this.ed.doc.bones.length) this.body.append(this.skinsSection(), this.eventsSection()); return; }
     if (s.kind === 'skeleton') this.skeleton();
     else if (s.kind === 'bone') this.bone(s.name);
     else if (s.kind === 'slot') this.slot(s.name);
@@ -141,6 +141,13 @@ export class PropsPanel {
           a.events = a.events.filter((k) => !(Math.abs((k.time ?? 0) - ed.time) < 1e-4 && k.name === n));
           a.events.push({ time: ed.time || undefined, name: n } as any); a.events.sort((p, q) => (p.time ?? 0) - (q.time ?? 0));
         }), { title: '지금 시간에 이 이벤트를 넣어요' }) : null,
+        button('이름', async () => {
+          const to = await ask('이벤트 이름 바꾸기', n);
+          if (!to || to === n) return;
+          if (doc.events?.[to]) { toast(`이벤트 ${to}${josa(to, '이', '가')} 벌써 있어요.`); return; }
+          ed.edit('이벤트 이름', () => { renameEvent(doc, n, to); });
+          toast(`이벤트 이름을 ${to}${josa(to, '으로', '로')} 바꿨어요. 애니메이션의 키도 같이 바뀌었어요.`);
+        }, { title: '이름을 바꾸면 모든 애니메이션의 이 이벤트 키도 같이 바뀌어요' }),
         button('설정…', () => this.eventDialog(n)),
         e.audio ? button('▶', () => playEvent(e, {}), { title: '소리 들어보기' }) : null,
         button('삭제', () => ed.edit('이벤트 삭제', () => { delete doc.events![n]; for (const a of Object.values(doc.animations ?? {})) if (a.events) a.events = a.events.filter((k) => k.name !== n); }))));
