@@ -220,7 +220,7 @@ function readAnimation(r: Reader, bones: any[], slots: any[], ik: any[], skinNam
     a.drawOrder = [];
     for (let k = 0; k < dn; k++) {
       const offsets: any[] = [];
-      for (let m = r.varint(), j = 0; j < m; j++) offsets.push({ slot: slots[r.varint()].name, offset: r.varint() });
+      for (let m = r.varint(), j = 0; j < m; j++) offsets.push({ slot: slots[r.varint()].name, offset: r.varint() | 0 });
       const key: any = { time: round(r.f32()) };
       if (offsets.length) key.offsets = offsets;
       a.drawOrder.push(key);

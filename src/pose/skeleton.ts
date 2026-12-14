@@ -1,5 +1,5 @@
 import {
-  getAttachment, isMesh, isRegion, isWeighted, parseColor,
+  getAttachment, resolveLinked, isMesh, isRegion, isWeighted, parseColor,
   type AnimationData, type Attachment, type BoneData, type IkData, type Inherit, type Key,
   type MeshAttachment, type PhysicsData, type RegionAttachment, type SlotData, type SpineDoc,
 } from '../model/doc';
@@ -273,7 +273,8 @@ export class Skeleton {
 
   attachment(slot: Slot): Attachment | undefined {
     if (!slot.attachmentName) return undefined;
-    return getAttachment(this.doc, this.skin, slot.data.name, slot.attachmentName);
+    const a = getAttachment(this.doc, this.skin, slot.data.name, slot.attachmentName);
+    return resolveLinked(this.doc, this.skin, slot.data.name, slot.attachmentName, a);
   }
 
   resetPhysics() { for (const c of this.physics) c.reset(); }
@@ -447,10 +448,11 @@ export function applyAnimation(sk: Skeleton, anim: AnimationData | undefined, t:
     for (const [slotName, atts] of Object.entries(slots)) {
       const s = sk.slotByName.get(slotName);
       if (!s || !s.attachmentName) continue;
-      const keys = atts[s.attachmentName]?.deform;
-      if (!keys?.length) continue;
       const m = sk.attachment(s);
       if (!isMesh(m)) continue;
+      // A linked mesh that inherits timelines takes its parent's deform keys.
+      const keys = atts[(m as { timelineKey?: string }).timelineKey ?? s.attachmentName]?.deform;
+      if (!keys?.length) continue;
       s.deform = sampleDeform(keys, t, deformLength(m));
     }
   }

@@ -127,6 +127,26 @@ export function getAttachment(doc: SpineDoc, skin: string | null, slot: string, 
   return findSkin(doc, 'default')?.attachments?.[slot]?.[key];
 }
 
+/**
+ * A linked mesh drawn as a mesh: the parent's geometry and weights with the linked attachment's own image
+ * and colour. The arrays are shared, so editing the points edits the parent, as in Spine.
+ * `timelineKey` names the attachment whose deform keys apply.
+ */
+export function resolveLinked(doc: SpineDoc, skin: string | null, slot: string, key: string, a: Attachment | undefined): Attachment | undefined {
+  if (!a || a.type !== 'linkedmesh') return a;
+  const parentSkin = (a.skin as string | undefined) ?? 'default';
+  const parent = findSkin(doc, parentSkin)?.attachments?.[slot]?.[a.parent as string] ?? getAttachment(doc, skin, slot, a.parent as string);
+  if (!isMesh(parent)) return undefined;
+  const view: any = { ...parent, path: imagePath(a, key), timelineKey: a.timelines === false ? key : (a.parent as string) };
+  if (a.color !== undefined) view.color = a.color; else delete view.color;
+  if (a.width !== undefined) view.width = a.width;
+  if (a.height !== undefined) view.height = a.height;
+  return view as MeshAttachment;
+}
+
+/** True for attachments that show an image: regions, meshes and linked meshes. */
+export const hasImage = (a: Attachment | undefined) => isRegion(a) || isMesh(a) || a?.type === 'linkedmesh';
+
 /** Image name used for texture lookup: path if set, else the attachment's name, else its key. */
 export const imagePath = (a: Attachment, key: string) => (a.path as string | undefined) ?? (a.name as string | undefined) ?? key;
 
