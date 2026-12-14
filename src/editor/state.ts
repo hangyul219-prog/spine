@@ -180,9 +180,20 @@ export class Editor {
         else for (const [name, f] of this.unkeyed) { const b = sk.boneByName.get(name); if (b) Object.assign(b, f); }
       }
     } else sk.setToSetup();
+    if (this.shakeLeft > 0) {
+      // A quick side-to-side jolt of the whole skeleton that fades out, so the springs show how they swing.
+      const t = SHAKE - this.shakeLeft;
+      sk.x = Math.sin(t * Math.PI * 2 * 2.5) * 30 * Math.max(0, 1 - t / 0.8);
+      this.shakeLeft -= physicsDt;
+      if (this.shakeLeft <= 0) { sk.x = 0; if (this.mode === 'setup') sk.resetPhysics(); }
+    }
     sk.physicsDelta = physicsDt;
     sk.updateWorld();
   }
+
+  /** Seconds of the "흔들어 보기" jolt still to run. */
+  shakeLeft = 0;
+  shake() { this.shakeLeft = SHAKE; this.sk.resetPhysics(); }
 
   private stepCache = new WeakMap<AnimationData, { json: string; copy: AnimationData }>();
   /** The animation with every curve stepped, cached until the animation changes. */
@@ -414,4 +425,5 @@ export class Editor {
   }
 }
 
+const SHAKE = 2.5;
 export const round = (v: number) => Math.round(v * 1000) / 1000;

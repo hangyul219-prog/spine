@@ -55,7 +55,7 @@ export class Viewport {
       const dt = Math.min(0.1, (now - this.last) / 1000);
       this.last = now;
       if (ed.playing || ed.mode === 'preview') ed.tick(dt);
-      else if (ed.sk.physics.length && ed.mode === 'animate') ed.pose(dt);
+      else if (ed.sk.physics.length && (ed.mode === 'animate' || ed.shakeLeft > 0)) ed.pose(dt);
       this.draw();
       requestAnimationFrame(loop);
     };

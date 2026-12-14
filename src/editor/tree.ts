@@ -3,6 +3,7 @@
 import { isMesh, isRegion, isWeighted, type MeshAttachment, type RegionAttachment } from '../model/doc';
 import { addPathConstraint, addTransform, pathSlots } from '../model/shapes';
 import { addChainPath } from '../model/chainpath';
+import { addPhysicsTo, guessPreset, PHYSICS_PRESETS } from '../model/physicsrig';
 import { deleteAttachment, deleteBone, deleteConstraint, deleteSlot, descendants, reparentBone, uniqueBone, uniqueConstraint } from '../model/ops';
 import type { Editor, Sel } from './state';
 import { button, clear, h, toast } from './ui';
@@ -28,7 +29,7 @@ export class TreePanel {
         button('+IK', () => this.addIk(), { title: '뼈 1~2개를 Shift로 고른 다음, 마지막에 목표 뼈를 고르세요' }),
         button('+변환', () => this.addTransform(), { title: '따라갈 뼈들을 Shift로 고른 다음, 마지막에 기준 뼈를 고르세요 (회전·위치·크기를 따라가요)' }),
         button('+경로', () => this.addPath(), { title: '꼬리·밧줄: 이어진 뼈를 Shift로 고르거나 첫 뼈를 고르고 누르면 경로와 조절 뼈를 만들어요. 만든 경로를 쓰려면 뼈들과 경로 슬롯을 함께 고르세요.' }),
-        button('+물리', () => this.addPhysics(), { title: '선택한 뼈에 흔들림(물리) 추가' }),
+        button('+물리', () => this.addPhysics(), { title: '고른 뼈에 흔들림(물리) 추가. 머리카락·꼬리는 이어진 뼈를 Shift로 함께 고르세요.' }),
         button('삭제', () => this.deleteSel(), { title: 'Delete' })),
       search, this.body);
     ed.on((why) => { if (why !== 'time' && why !== 'pose') this.render(); });
@@ -249,12 +250,15 @@ export class TreePanel {
 
   addPhysics() {
     const ed = this.ed;
-    if (ed.sel?.kind !== 'bone') { toast('흔들리게 할 뼈를 먼저 고르세요.'); return; }
-    const bone = ed.sel.name;
-    const name = uniqueConstraint(ed.doc, bone + '-물리');
-    ed.edit('물리 추가', () => { (ed.doc.physics ??= []).push({ name, order: (ed.doc.ik?.length ?? 0) + (ed.doc.physics?.length ?? 0), bone, rotate: 1, inertia: 0.5, strength: 120, damping: 0.85, mass: 1, gravity: 0 } as any); });
-    ed.select({ kind: 'physics', name });
-    toast('물리는 애니메이션 모드에서 재생할 때 흔들려요. 4.2보다 낮은 버전으로 내보내면 빠져요.');
+    const picked = ed.multi.filter((n) => ed.doc.bones.some((b) => b.name === n));
+    const bones = picked.length >= 2 ? picked : ed.sel?.kind === 'bone' ? [ed.sel.name] : [];
+    if (!bones.length) { toast('흔들리게 할 뼈를 먼저 고르세요. 머리카락·꼬리처럼 이어진 뼈는 Shift로 함께 고르면 한 번에 들어가요.', 6000); return; }
+    let made: string[] = [];
+    ed.edit('물리 추가', () => { made = addPhysicsTo(ed.doc, bones); });
+    if (!made.length) { ed.doUndo(); toast('고른 뼈에는 이미 물리가 있어요.'); return; }
+    ed.select({ kind: 'physics', name: made[0] });
+    const preset = PHYSICS_PRESETS[guessPreset(bones[0])].label;
+    toast(`${made.length > 1 ? `뼈 ${made.length}개에` : ''} "${preset}" 설정으로 물리를 넣었어요. 오른쪽에서 다른 설정을 고르거나 "흔들어 보기"로 확인하세요. 4.2보다 낮은 버전으로 내보내면 빠져요.`.trim(), 7000);
   }
 
   /** A 4.3 slider: plays an animation at a time set by a key, or by the selected bone's rotation. */

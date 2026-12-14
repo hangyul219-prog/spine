@@ -20,6 +20,7 @@ import { splitPicture } from './splitpicture';
 import { playEvent, soundNames } from './audio';
 import { principalAxis } from '../model/parts';
 import { addShape, pathSlots, refreshPathLengths, vertexCountOf, type ShapeKind } from '../model/shapes';
+import { addPhysicsTo, applyPreset, chainPhysics, guessPreset, presetOf, PHYSICS_PRESETS, PRESET_KEYS } from '../model/physicsrig';
 
 const INHERITS: [Inherit, string][] = [['normal', '전부 물려받기'], ['onlyTranslation', '위치만'], ['noRotationOrReflection', '회전·반전 빼고'], ['noScale', '크기 빼고'], ['noScaleOrReflection', '크기·반전 빼고']];
 const BLENDS: [string, string][] = [['normal', '보통'], ['additive', '더하기(빛)'], ['multiply', '곱하기(그림자)'], ['screen', '스크린']];
@@ -651,12 +652,37 @@ export class PropsPanel {
       h('div', { class: 'info' }, 'P 도구로 목표 뼈를 끌면 팔다리가 따라와요.')));
   }
 
+  /** Bones hanging in a single line below `bone` that have no physics yet. */
+  private chainBelowFree(bone: string): string[] {
+    const doc = this.ed.doc, out: string[] = [];
+    for (let k = doc.bones.filter((b) => b.parent === bone); k.length === 1; k = doc.bones.filter((b) => b.parent === k[0].name)) {
+      if (doc.physics?.some((p) => p.bone === k[0].name)) break;
+      out.push(k[0].name);
+    }
+    return out;
+  }
+
   private physics(name: string) {
     const ed = this.ed, doc = ed.doc;
     const c = doc.physics?.find((x) => x.name === name);
     if (!c) return;
     const f = (label: string, k: keyof typeof c, def: number, opts: any = {}) => numField(label, (c[k] as number) ?? def, (v) => ed.edit('물리', () => { (c as any)[k] = v; }), { step: 0.01, digits: 2, ...opts });
+    const chain = chainPhysics(doc, name);
+    const cur = presetOf(c);
+    const presets: [string, string][] = [...(cur ? [] : [['', '직접 맞춤'] as [string, string]]), ...Object.entries(PHYSICS_PRESETS).map(([id, p]): [string, string] => [id, p.label])];
+    const below = this.chainBelowFree(c.bone);
     this.body.append(this.section('물리 (흔들림)',
+      h('div', { class: 'row' },
+        button('흔들어 보기', () => ed.shake(), { title: '몸 전체를 좌우로 잠깐 흔들어 물리가 어떻게 움직이는지 봐요' }),
+        chain.length > 1 ? button(`이어진 ${chain.length}개에 같은 값`, () => ed.edit('물리 값 맞추기', () => {
+          for (const o of chain) if (o !== c) for (const k of [...PRESET_KEYS, 'limit', 'fps', 'mix'] as const) { if (c[k] === undefined) delete (o as any)[k]; else (o as any)[k] = c[k]; }
+        }), { title: '같은 사슬(머리카락 한 가닥, 꼬리)에 걸린 물리에 이 값을 모두 넣어요' }) : null,
+        below.length ? button(`아래 뼈 ${below.length}개에도 넣기`, () => {
+          let made: string[] = [];
+          ed.edit('물리 추가', () => { made = addPhysicsTo(doc, below, cur ?? guessPreset(c.bone)); for (const n of made) { const o = doc.physics!.find((x) => x.name === n)!; for (const k of [...PRESET_KEYS, 'limit', 'fps', 'mix'] as const) { if (c[k] === undefined) delete (o as any)[k]; else (o as any)[k] = c[k]; } } });
+          toast(`아래로 이어진 뼈 ${made.length}개에 같은 물리를 넣었어요.`);
+        }, { title: '이 뼈 아래로 한 줄로 이어진 뼈들에 같은 물리를 넣어요' }) : null),
+      selectField('미리 맞춘 설정', cur ?? '', presets, (v) => { if (v) ed.edit('물리 설정', () => applyPreset(c, v)); }),
       selectField('뼈', c.bone, doc.bones.map((b) => [b.name, b.name]), (v) => ed.edit('물리 뼈', () => { c.bone = v; })),
       h('div', { class: 'pair' }, f('X 따라가기', 'x', 0), f('Y 따라가기', 'y', 0)),
       h('div', { class: 'pair' }, f('회전 따라가기', 'rotate', 0), f('늘어남', 'scaleX', 0)),
@@ -665,7 +691,7 @@ export class PropsPanel {
       h('div', { class: 'pair' }, f('바람', 'wind', 0, { step: 1 }), f('중력', 'gravity', 0, { step: 1 })),
       f('섞기', 'mix', 1, { min: 0, max: 1 }),
       this.skinCon('physics', name),
-      h('div', { class: 'info' }, '편집기 미리보기는 간단한 용수철이라 실제 스파인 4.2 런타임과 조금 달라 보일 수 있어요.')));
+      h('div', { class: 'info' }, '편집기는 공식 4.2 런타임과 같은 계산으로 흔들어요. 애니메이션을 재생하거나 "흔들어 보기"를 누르면 보여요.')));
   }
 
   private sliderC(name: string) {
