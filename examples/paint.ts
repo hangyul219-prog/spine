@@ -1,8 +1,11 @@
-// A small painter for example art: shapes given as signed distance functions (pixels, positive inside),
-// stacked in layers, lit as rounded volumes with two-step cel shading, inked outlines and inner lines,
-// and optional strokes for details such as hair strands or laces. Images are y-down, like PNGs.
+// A small painter for example art: shapes given as signed distance functions (in picture units, positive
+// inside), stacked in layers and lit as rounded volumes. Shading is soft with one firm terminator, shadows shift
+// toward a cool or warm shadow colour, a cool rim light catches the edges facing away from the key light, trims
+// cast small contact shadows on what is under them, and materials carry a fine grain. The outline is a dark
+// version of the colour under it, heavier on the shadow side. Pictures are painted `density` pixels per unit,
+// so the same drawing can be exported sharp at any size. Images are y-down, like PNGs.
 
-export interface Picture { w: number; h: number; rgba: Uint8Array }
+export interface Picture { w: number; h: number; rgba: Uint8Array; /** Pixels per unit of the drawing. */ scale?: number }
 export type SDF = (x: number, y: number) => number;
 type RGB = [number, number, number];
 
@@ -13,7 +16,7 @@ export interface Layer {
   color: string;
   /** Rounding radius: how far in from the edge the surface turns to face the viewer. */
   round?: number;
-  /** Extra shine where the light hits straight on (metal, leather). */
+  /** Shine where the light hits straight on: about 0.3 for leather, 1 for polished metal. */
   gloss?: number;
   /** Paint without shading. */
   flat?: boolean;
@@ -22,29 +25,50 @@ export interface Layer {
   /** Draw a thin ink line where this layer meets what is under it. */
   line?: boolean;
   opacity?: number;
+  /** Colour of the shadow side; by default the colour darkened toward a cool violet. */
+  shade?: string;
+  /** Fine surface grain (cloth, leather): 0 to about 0.15. */
+  grain?: number;
+  /** Strength of the rim light, default 1. */
+  rim?: number;
 }
 export interface Stroke { pts: number[]; width: number; color: string; opacity?: number; clip?: boolean }
 export interface PaintOptions {
-  /** Ink outline width around the whole picture, in pixels. 0 for none. */
+  /** Ink outline width around the whole picture, in units. 0 for none. */
   ink?: number;
   inkColor?: string;
   /** Light direction in the picture, x right and y down, toward the viewer. */
   light?: [number, number, number];
-  /** Brightness of the shadow and core shadow steps. */
-  steps?: [number, number];
   /** Picture edges where the outline is left off, so the shape can run on under another part. */
   open?: { left?: boolean; right?: boolean; top?: boolean; bottom?: boolean };
   strokes?: Stroke[];
+  /** Pixels per unit (default DENSITY). */
+  density?: number;
 }
 
+/** Default pixels per unit for every picture painted here. */
+export let DENSITY = 3;
+export const setDensity = (d: number) => { DENSITY = d; };
+
 const smooth = (e0: number, e1: number, x: number) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+const hash = (x: number, y: number) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
+function noise(x: number, y: number) {
+  const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
+  const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+  const a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), d = hash(xi + 1, yi + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+const RIM: RGB = [150, 180, 235];
+const WARM: RGB = [255, 244, 226];
 
 export function paintLayers(w: number, h: number, layers: Layer[], o: PaintOptions = {}): Picture {
-  const rgba = new Uint8Array(w * h * 4);
-  const ink = hex(o.inkColor ?? '1a1214'), inkW = o.ink ?? 1.8;
+  const D = o.density ?? DENSITY, W = Math.ceil(w * D), H = Math.ceil(h * D);
+  const rgba = new Uint8Array(W * H * 4);
+  const inkBase = hex(o.inkColor ?? '1a1214'), inkW = o.ink ?? 1.4;
   const L = o.light ?? [-0.5, -0.62, 0.6];
   const ll = Math.hypot(...L); const lx = L[0] / ll, ly = L[1] / ll, lz = L[2] / ll;
-  const [s1, s2] = o.steps ?? [0.76, 0.6];
+  const fl = Math.hypot(lx, ly) || 1;
   const base = layers.filter((l) => !l.clip);
   const U = (x: number, y: number) => {
     let d = -Infinity;
@@ -62,53 +86,89 @@ export function paintLayers(w: number, h: number, layers: Layer[], o: PaintOptio
     return s.width / 2 - best;
   };
   const strokes = (o.strokes ?? []).map((s) => ({ s, f: strokeSdf(s), c: hex(s.color) }));
-  for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
-    const x = px + 0.5, y = py + 0.5;
+  const cols = layers.map((l) => hex(l.color));
+  const shades = layers.map((l, i) => l.shade ? hex(l.shade) : [cols[i][0] * 0.5, cols[i][1] * 0.44, cols[i][2] * 0.6] as RGB);
+  const e = 0.5 / D;
+  for (let py = 0; py < H; py++) for (let px = 0; px < W; px++) {
+    const x = (px + 0.5) / D, y = (py + 0.5) / D;
     const u = U(x, y);
-    if (u <= -0.5) continue;
-    const cover = Math.min(1, u + 0.5);
+    if (u * D <= -0.5) continue;
+    const cover = Math.min(1, u * D + 0.5);
     let col: RGB = [0, 0, 0];
-    let under = -1;
+    let under = -1, lastBase: RGB = cols[0];
     for (let i = 0; i < layers.length; i++) {
       const l = layers[i];
       let d = l.f(x, y);
       if (l.clip) d = Math.min(d, u);
-      if (d <= -0.5) continue;
-      const a = Math.min(1, d + 0.5) * (l.opacity ?? 1);
-      let c = hex(l.color) as RGB;
+      if (d * D <= -0.5) continue;
+      const a = Math.min(1, d * D + 0.5) * (l.opacity ?? 1);
+      let c: RGB = cols[i];
       if (!l.flat) {
         // Surface normal of a rounded volume: flat in the middle, turning away near the edge.
         const r = l.round ?? 7;
-        const gx = l.f(x + 1, y) - l.f(x - 1, y), gy = l.f(x, y + 1) - l.f(x, y - 1), gl = Math.hypot(gx, gy) || 1;
+        const gx = l.f(x + e, y) - l.f(x - e, y), gy = l.f(x, y + e) - l.f(x, y - e), gl = Math.hypot(gx, gy) || 1;
         const t = Math.max(0, Math.min(1, d / r)), edge = 1 - t;
         const nz = Math.sqrt(Math.max(0, 1 - edge * edge)), nxy = edge;
         const nx = (-gx / gl) * nxy, ny = (-gy / gl) * nxy;
         const lam = nx * lx + ny * ly + nz * lz;
-        let k = 1;
-        k = s2 + (s1 - s2) * smooth(0.02, 0.1, lam);
-        k = k + (1 - k) * smooth(0.38, 0.46, lam);
-        c = c.map((v) => v * k) as RGB;
-        if (l.gloss) { const sh = smooth(0.88, 0.94, lam) * l.gloss; c = c.map((v) => v + (255 - v) * sh) as RGB; }
+        // Soft half-lambert with one firm terminator, shading from the shadow colour to a warm lit colour.
+        const half = lam * 0.5 + 0.5;
+        let k = 0.55 * smooth(0.2, 0.75, half) + 0.45 * smooth(0.5, 0.56, half);
+        // Contact shadows: a layer above this one, nudged toward the light, darkens it here.
+        let occ = 0;
+        for (let j = i + 1; j < layers.length; j++) {
+          const lj = layers[j];
+          if (lj.flat || (lj.opacity ?? 1) < 0.6) continue;
+          const here = lj.f(x, y);
+          if (here > 0) continue;
+          const there = lj.f(x + lx / fl * 1.6, y + ly / fl * 1.6);
+          if (there > 0) occ = Math.max(occ, smooth(0, 1.2, there) * smooth(-2.2, 0, here));
+        }
+        k *= 1 - 0.55 * occ;
+        c = mix(shades[i], [cols[i][0] * WARM[0] / 255, cols[i][1] * WARM[1] / 255, cols[i][2] * WARM[2] / 255], k);
+        // Bounce light lifts the deepest shadows a little.
+        c = mix(c, cols[i], 0.12 * (1 - k) * smooth(0.3, 1, nz));
+        // Cool rim light on edges turned away from the key light.
+        const back = Math.max(0, -(nx * lx + ny * ly) / fl);
+        const rim = smooth(0.35, 0.85, edge) * back * (l.rim ?? 1) * 0.42;
+        c = mix(c, RIM, rim * (1 - occ));
+        if (l.gloss) {
+          const sp = smooth(0.82, 0.95, lam) * l.gloss;
+          c = mix(c, [255, 252, 244], sp);
+          // Polished metal also mirrors a dark band under the highlight.
+          if (l.gloss > 0.7) c = mix(c, [c[0] * 0.55, c[1] * 0.55, c[2] * 0.6], 0.5 * smooth(0.35, 0.5, lam) * (1 - smooth(0.55, 0.7, lam)));
+        }
+        if (l.grain) { const g = (noise(x * 1.3, y * 1.3) * 0.6 + noise(x * 4.1, y * 4.1) * 0.4 - 0.5) * 2 * l.grain; c = c.map((v) => v * (1 + g)) as RGB; }
       }
-      if (l.line && under >= 0) { const lineK = smooth(0.4, 1.3, d); c = c.map((v, j) => ink[j] + (v - ink[j]) * (0.35 + 0.65 * lineK)) as RGB; }
-      col = col.map((v, j) => v + (c[j] - v) * a) as RGB;
-      under = i;
+      if (l.line && under >= 0) { const lineK = smooth(0.25, 0.9, d); const dk: RGB = [c[0] * 0.3, c[1] * 0.26, c[2] * 0.32]; c = mix(dk, c, 0.25 + 0.75 * lineK); }
+      col = mix(col, c, a);
+      under = i; lastBase = cols[i];
     }
     for (const { s, f, c } of strokes) {
       let d = f(x, y);
-      if (s.clip !== false) d = Math.min(d, u - 1);
-      if (d <= -0.5) continue;
-      const a = Math.min(1, d + 0.5) * (s.opacity ?? 1);
-      col = col.map((v, j) => v + (c[j] - v) * a) as RGB;
+      if (s.clip !== false) d = Math.min(d, u - 0.6);
+      if (d * D <= -0.5) continue;
+      const a = Math.min(1, d * D + 0.5) * (s.opacity ?? 1);
+      col = mix(col, c, a);
     }
-    if (inkW > 0 && u < inkW + 0.5) { const t = smooth(inkW - 0.6, inkW + 0.5, u); col = col.map((v, j) => ink[j] + (v - ink[j]) * t) as RGB; }
-    const i4 = (py * w + px) * 4;
+    if (inkW > 0) {
+      // Heavier ink on the shadow side of the silhouette.
+      const gx = U(x + e, y) - U(x - e, y), gy = U(x, y + e) - U(x, y - e), gl = Math.hypot(gx, gy) || 1;
+      const away = Math.max(0, ((gx / gl) * lx + (gy / gl) * ly) / fl);
+      const wgt = inkW * (0.7 + 0.7 * away);
+      if (u < wgt + 0.5 / D) {
+        const t = smooth(wgt - 0.45, wgt + 0.4, u);
+        const ink = mix(inkBase, [lastBase[0] * 0.22, lastBase[1] * 0.2, lastBase[2] * 0.24], 0.45);
+        col = mix(ink, col, t);
+      }
+    }
+    const i4 = (py * W + px) * 4;
     rgba[i4] = Math.max(0, Math.min(255, Math.round(col[0])));
     rgba[i4 + 1] = Math.max(0, Math.min(255, Math.round(col[1])));
     rgba[i4 + 2] = Math.max(0, Math.min(255, Math.round(col[2])));
     rgba[i4 + 3] = Math.round(cover * 255);
   }
-  return { w, h, rgba };
+  return { w: W, h: H, rgba, scale: D };
 }
 
 function segDist(x: number, y: number, ax: number, ay: number, bx: number, by: number) {

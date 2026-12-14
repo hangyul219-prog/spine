@@ -10,129 +10,215 @@ import { Skeleton } from '../src/pose/skeleton';
 import { addImageSlot } from '../src/model/ops';
 import { autoWeights, gridMesh } from '../src/model/mesh';
 import { PRESETS, setCurve, setKey, type Norm } from '../src/model/keys';
-import { blob, circle, ellipse, limb, paintLayers, poly, rect, soft, spline, union, type Picture, type Stroke } from './paint';
+import { blob, circle, ellipse, limb, paintLayers, poly, rect, soft, spline, union, type Layer, type Picture, type Stroke } from './paint';
 
 export type { Picture };
 
 // ---------------------------------------------------------------- pictures
 
-const SKIN = 'e8b896', LEATHER = '4b2c24', LEATHER2 = '6a4030', BRASS = 'c79a46', STEEL = '7f8794', CLOTH = '3c3442', BOOT = '3a2621';
-const strands = (paths: number[][], color: string, width = 1.1, opacity = 0.55): Stroke[] => paths.map((p) => ({ pts: spline(p, 6), width, color, opacity }));
+const SKIN = 'efc3a0', SKIN_SH = 'b06a5c', LEATHER = '5a3324', LEATHER_SH = '24121a', LEATHER2 = '74452f', BRASS = 'd2a24c', BRASS_SH = '6a3e1c';
+const STEEL = '9aa3b2', STEEL_SH = '2e3442', CLOTH = '3a3550', CLOTH_SH = '15122a', BOOT = '41281f', BOOT_SH = '170b10', CRIMSON = '9c2430';
+const strands = (paths: number[][], color: string, width = 0.7, opacity = 0.5): Stroke[] => paths.map((p) => ({ pts: spline(p, 8), width, color, opacity }));
+const rivets = (pts: number[], r = 1.2): Layer[] => { const out: Layer[] = []; for (let i = 0; i < pts.length; i += 2) out.push({ f: circle(pts[i], pts[i + 1], r), color: 'e8dcc0', round: r, gloss: 1, clip: true, shade: BRASS_SH }); return out; };
+const lace = (x0: number, x1: number, y0: number, y1: number, n: number): number[] => { const out: number[] = []; for (let i = 0; i <= n; i++) out.push(i % 2 ? x1 : x0, y0 + ((y1 - y0) * i) / n); return out; };
 
-function hairBack(c: string, dark: string): Picture {
-  const f = blob([38, 3, 54, 8, 62, 26, 58, 52, 60, 84, 56, 118, 50, 146, 42, 168, 34, 152, 24, 128, 14, 98, 9, 64, 11, 34, 20, 10]);
-  return paintLayers(70, 172, [{ f, color: c, round: 10, gloss: 0.5 }], {
-    strokes: strands([[30, 10, 22, 50, 20, 100, 30, 150], [44, 12, 40, 60, 40, 110, 40, 160], [52, 20, 52, 70, 50, 120], [22, 30, 16, 80, 24, 130]], dark, 1.2),
+interface Hair { c: string; hi: string; sh: string }
+const COPPER: Hair = { c: 'c4502c', hi: 'ffb27a', sh: '5c1414' };
+const RAVEN: Hair = { c: '2e2c3c', hi: '8c94c8', sh: '0a0814' };
+
+function hairBack(h: Hair): Picture {
+  // A long mane from the back of the head, ending in loose, uneven locks.
+  const mane = blob([38, 3, 54, 8, 62, 26, 60, 52, 63, 84, 60, 116, 54, 146, 50, 166, 44, 158, 40, 170, 34, 156, 28, 166, 24, 146, 16, 120, 10, 92, 8, 62, 10, 34, 20, 10]);
+  const lock = limb(52, 40, 46, 150, 6, 3);
+  return paintLayers(70, 172, [
+    { f: mane, color: h.c, round: 14, gloss: 0.45, shade: h.sh, grain: 0.05 },
+    { f: lock, color: h.c, round: 6, gloss: 0.6, clip: true, line: true, shade: h.sh },
+  ], {
+    strokes: [
+      ...strands([[30, 10, 22, 50, 20, 100, 30, 158], [44, 12, 40, 60, 40, 110, 40, 166], [52, 20, 54, 70, 50, 120, 46, 150], [22, 30, 14, 80, 22, 130, 26, 160], [36, 14, 32, 70, 34, 120]], h.sh, 0.9, 0.55),
+      ...strands([[24, 26, 20, 60, 22, 92], [40, 22, 38, 54, 40, 82]], h.hi, 1.6, 0.35),
+    ],
   });
 }
-function hairFront(c: string, dark: string): Picture {
+function hairFront(h: Hair): Picture {
   // Drawn on the head's own canvas (offset by 4, 3): a cap over the crown and the back of the skull, passing
-  // behind the ear down to the nape, with a fringe that sweeps forward over the brow.
-  const f = blob([30, 1, 44, 5, 51, 14, 53, 24, 48, 21, 45, 16, 38, 14, 30, 17, 23, 23, 18, 32, 17, 44, 14, 55, 6, 50, 2, 36, 3, 18, 12, 6]);
-  return paintLayers(60, 64, [{ f, color: c, round: 9, gloss: 0.6 }], {
-    strokes: strands([[14, 8, 26, 6, 40, 8, 50, 18], [8, 16, 18, 10, 32, 10, 44, 16], [6, 30, 10, 18, 22, 12], [10, 48, 10, 34, 14, 24]], dark, 1),
+  // behind the ear down to the nape, with locks of fringe sweeping forward over the brow.
+  const cap = blob([30, 0, 45, 3, 52, 13, 54, 24, 49, 22, 47, 26, 44, 18, 40, 22, 37, 16, 31, 18, 29, 30, 30, 44, 27, 52, 25, 40, 22, 30, 18, 36, 17, 46, 14, 57, 5, 52, 0, 36, 1, 17, 11, 4]);
+  const sweep = blob([18, 6, 34, 4, 48, 10, 54, 22, 50, 20, 42, 14, 30, 12, 20, 14]);
+  return paintLayers(60, 64, [
+    { f: cap, color: h.c, round: 10, gloss: 0.5, shade: h.sh, grain: 0.04 },
+    { f: sweep, color: h.c, round: 5, gloss: 0.8, clip: true, line: true, shade: h.sh },
+    { f: limb(30, 20, 28, 48, 3, 1.2), color: h.c, round: 3, gloss: 0.6, clip: true, line: true, shade: h.sh },
+  ], {
+    strokes: [
+      ...strands([[14, 8, 26, 6, 40, 8, 50, 18], [8, 16, 18, 10, 32, 10, 44, 16], [6, 30, 10, 18, 22, 12], [10, 48, 10, 34, 14, 24], [4, 40, 6, 28, 12, 16]], h.sh, 0.8, 0.6),
+      // the shine band across the crown
+      { pts: spline([10, 14, 18, 8, 28, 6, 38, 8], 8), width: 2.2, color: h.hi, opacity: 0.45 },
+    ],
   });
 }
-function scarf(c: string, dark: string): Picture {
-  const f = blob([8, 2, 26, 3, 28, 22, 24, 50, 26, 76, 20, 96, 12, 88, 6, 62, 4, 34]);
-  return paintLayers(32, 98, [{ f, color: c, round: 6 }], { strokes: strands([[14, 8, 12, 40, 16, 80], [22, 10, 20, 46, 20, 70]], dark, 1.1, 0.6) });
+function scarf(c: string, sh: string): Picture {
+  const f = blob([8, 2, 26, 3, 28, 22, 24, 50, 26, 76, 22, 92, 18, 98, 14, 90, 8, 96, 6, 62, 4, 34]);
+  return paintLayers(32, 100, [{ f, color: c, round: 7, shade: sh, grain: 0.1 }], { strokes: strands([[14, 8, 12, 40, 16, 84], [22, 10, 20, 46, 20, 80], [8, 20, 8, 60, 10, 90]], sh, 0.9, 0.6) });
 }
 
 export function pictures(): Map<string, Picture> {
   const m = new Map<string, Picture>();
-  // Head in profile, facing right: skull, brow, nose, lips, chin, jaw, with an ear.
-  const face = blob([22, 4, 38, 8, 45, 18, 46, 24, 50, 30, 46, 33, 47, 37, 45, 41, 44, 47, 39, 52, 28, 50, 18, 43, 10, 36, 5, 22, 10, 9]);
+  // Head in profile, facing right: skull, brow, a straight nose, full lips, a firm chin and jaw, a small ear.
+  const face = blob([22, 4, 36, 7, 43, 15, 45, 21, 45.5, 25, 49.5, 31, 47, 33.5, 47.5, 36.5, 46, 38.2, 47, 40.5, 44.5, 43.5, 45.5, 47, 41, 51.5, 30, 51, 20, 44, 11, 36, 5, 22, 10, 9], 10);
   m.set('head', paintLayers(52, 58, [
-    { f: face, color: SKIN, round: 9 },
-    { f: ellipse(39, 40, 5, 3.5), color: 'e59a86', flat: true, clip: true, opacity: 0.35 },
-    { f: ellipse(21, 31, 3, 4.5), color: SKIN, round: 3, line: true },
-  ], { strokes: [{ pts: [46, 33, 42, 34], width: 0.9, color: '8a5040', opacity: 0.7 }] }));
-  m.set('eye', paintLayers(11, 8, [
-    { f: ellipse(5.5, 4, 4.8, 3), color: 'f4efe8', flat: true },
-    { f: circle(7, 4.2, 2.5), color: '3c6a5c', flat: true, clip: true },
-    { f: circle(7.4, 4.2, 1.1), color: '101010', flat: true, clip: true },
-  ], { ink: 0.8, strokes: [{ pts: spline([0.5, 3.5, 4, 0.8, 9, 1.2, 11, 3], 4), width: 1.6, color: '1a1214', clip: false }] }));
-  m.set('eye-closed', paintLayers(11, 8, [{ f: rect(0, 3, 11, 5.5, 1), color: SKIN, flat: true }], { ink: 0, strokes: [{ pts: spline([0.5, 3.5, 5, 5.5, 10.5, 4], 4), width: 1.6, color: '1a1214', clip: false }] }));
-  m.set('brow', paintLayers(13, 6, [{ f: limb(1.5, 4, 11.5, 2.5, 1.1, 0.7), color: '5a2a1c', flat: true }], { ink: 0 }));
-  m.set('brow-angry', paintLayers(13, 6, [{ f: limb(1.5, 1.5, 11.5, 4.5, 1.1, 0.8), color: '5a2a1c', flat: true }], { ink: 0 }));
-  m.set('brow-worried', paintLayers(13, 6, [{ f: limb(1.5, 4.5, 11.5, 1, 1.1, 0.8), color: '5a2a1c', flat: true }], { ink: 0 }));
-  m.set('mouth', paintLayers(9, 6, [{ f: ellipse(4.5, 3.2, 3.2, 1.2), color: '9a4a44', flat: true }], { ink: 0 }));
-  m.set('mouth-grit', paintLayers(9, 7, [{ f: ellipse(4.5, 3.5, 4, 2.6), color: '3a1414', flat: true }, { f: rect(1, 2, 8, 4, 0.5), color: 'eeeae0', flat: true, clip: true }], { ink: 0.8 }));
-  m.set('hair-back', hairBack('b5482c', '6e2416'));
-  m.set('hair-front', hairFront('c25233', '6e2416'));
-  m.set('hair-back-raven', hairBack('2c2a34', '0e0d14'));
-  m.set('hair-front-raven', hairFront('34323e', '0e0d14'));
-  m.set('scarf', scarf('8a2226', '4a0e12'));
-  m.set('scarf-raven', scarf('2a3a5a', '101828'));
-  m.set('neck', paintLayers(18, 26, [{ f: limb(9, 2, 9, 24, 7, 8), color: SKIN, round: 5 }]));
+    { f: face, color: SKIN, round: 11, shade: SKIN_SH, rim: 0.8 },
+    { f: ellipse(38, 37, 6, 3.8), color: 'f0907c', flat: true, clip: true, opacity: 0.28 },
+    { f: blob([28, 40, 36, 42, 42, 47, 38, 50, 30, 48]), color: SKIN_SH, flat: true, clip: true, opacity: 0.22 },
+    { f: ellipse(44, 28, 2.4, 4), color: SKIN_SH, flat: true, clip: true, opacity: 0.18 },
+    { f: ellipse(21, 31, 3, 4.5), color: SKIN, round: 3, line: true, shade: SKIN_SH },
+    { f: ellipse(46.6, 37, 1.6, 0.9), color: 'b8545a', flat: true, clip: true, opacity: 0.7 },
+    { f: ellipse(46.4, 40, 1.4, 1.1), color: 'c86a6a', flat: true, clip: true, opacity: 0.6 },
+  ], { ink: 1.1, strokes: [
+    { pts: [47.6, 33.4, 45.6, 33.8], width: 0.6, color: '7a3a34', opacity: 0.8 },
+    { pts: spline([44.5, 38.4, 46, 38.6, 47.2, 38.2], 4), width: 0.5, color: '6a2a2a', opacity: 0.9 },
+    { pts: spline([38, 51, 34, 47, 33, 42], 5), width: 0.5, color: SKIN_SH, opacity: 0.5 },
+  ] }));
+  // The eye in profile: a lidded almond with a lash line that flicks back, a green iris and two catch lights.
+  m.set('eye', paintLayers(12, 10, [
+    { f: poly([1.5, 5, 6, 2.6, 11, 4.4, 10, 7.2, 5, 7.6]), color: 'f6f2ec', flat: true },
+    { f: ellipse(8.2, 5.2, 2.6, 2.9), color: '3f8a6c', round: 2, clip: true, shade: '0e2a22', gloss: 0.3 },
+    { f: ellipse(8.6, 5.2, 1.2, 1.5), color: '0c0c10', flat: true, clip: true },
+    { f: circle(7.4, 4.2, 0.6), color: 'ffffff', flat: true, clip: true },
+    { f: circle(9.2, 6.4, 0.35), color: 'ffffff', flat: true, clip: true, opacity: 0.8 },
+    { f: rect(0, 0, 12, 4.2, 0), color: '9a6a62', flat: true, clip: true, opacity: 0.35 },
+  ], { ink: 0, strokes: [
+    { pts: spline([0.4, 4.4, 4, 2.2, 8, 2.2, 11.4, 4.2], 6), width: 1.1, color: '1a0e10', clip: false },
+    { pts: [1, 4, -0.2, 2.8], width: 0.7, color: '1a0e10', clip: false },
+    { pts: spline([4, 7.8, 8, 7.8, 10.6, 7], 4), width: 0.4, color: '6a3a3a', opacity: 0.7, clip: false },
+  ] }));
+  m.set('eye-closed', paintLayers(12, 10, [{ f: rect(0, 3, 12, 6.5, 1), color: SKIN, flat: true, opacity: 0 }], { ink: 0, strokes: [
+    { pts: spline([0.4, 4.6, 5, 6.6, 11, 5.2], 6), width: 1.1, color: '1a0e10', clip: false },
+    { pts: [2, 5.4, 1.2, 7], width: 0.5, color: '1a0e10', clip: false }, { pts: [5, 6.4, 4.6, 8], width: 0.5, color: '1a0e10', clip: false },
+  ] }));
+  const browShape = (a: number, b: number) => blob([1, a + 1, 6, (a + b) / 2 - 0.6, 12, b, 11.5, b + 1.2, 6, (a + b) / 2 + 0.9, 1.5, a + 2.2]);
+  m.set('brow', paintLayers(13, 7, [{ f: browShape(3, 2.4), color: '6a2a1c', round: 1, shade: '2a0a08' }], { ink: 0 }));
+  m.set('brow-angry', paintLayers(13, 7, [{ f: browShape(1, 4.6), color: '6a2a1c', round: 1, shade: '2a0a08' }], { ink: 0 }));
+  m.set('brow-worried', paintLayers(13, 7, [{ f: browShape(4.6, 1), color: '6a2a1c', round: 1, shade: '2a0a08' }], { ink: 0 }));
+  m.set('mouth', paintLayers(9, 6, [{ f: ellipse(4.5, 3.2, 2.6, 0.9), color: '8e3e40', flat: true, opacity: 0.85 }], { ink: 0 }));
+  m.set('mouth-grit', paintLayers(9, 7, [
+    { f: blob([1, 2.4, 4.5, 1.6, 8, 2.6, 7.6, 5, 4.5, 5.6, 1.4, 4.8]), color: '3a1418', flat: true },
+    { f: rect(1.6, 2.4, 7.6, 4, 0.6), color: 'f0ece4', round: 1, clip: true },
+  ], { ink: 0.6 }));
+  m.set('hair-back', hairBack(COPPER));
+  m.set('hair-front', hairFront(COPPER));
+  m.set('hair-back-raven', hairBack(RAVEN));
+  m.set('hair-front-raven', hairFront(RAVEN));
+  m.set('scarf', scarf(CRIMSON, '3a0610'));
+  m.set('scarf-raven', scarf('2c4670', '0a1430'));
+  m.set('neck', paintLayers(18, 26, [{ f: limb(9, 2, 9, 24, 6.5, 8), color: SKIN, round: 6, shade: SKIN_SH }]));
 
-  // Upper body, top = shoulders, right = front: a laced leather bodice under a steel gorget.
-  const chestShape = blob([32, 2, 50, 7, 57, 20, 54, 40, 48, 58, 46, 66, 16, 66, 10, 46, 6, 24, 12, 7]);
+  // Upper body, top = shoulders, right = front: a laced leather bodice under a steel gorget with rivets.
+  const chestShape = blob([32, 2, 50, 7, 57, 20, 55, 40, 49, 56, 46, 66, 16, 66, 10, 46, 6, 24, 12, 7]);
   m.set('chest', paintLayers(64, 68, [
-    { f: chestShape, color: LEATHER, round: 12, gloss: 0.25 },
-    { f: ellipse(32, 4, 22, 11), color: STEEL, round: 5, gloss: 0.8, clip: true, line: true },
-    { f: rect(0, 60, 64, 68), color: BRASS, round: 2, gloss: 0.6, clip: true, line: true },
+    { f: chestShape, color: LEATHER, round: 14, gloss: 0.25, shade: LEATHER_SH, grain: 0.08 },
+    { f: blob([36, 10, 54, 16, 56, 34, 48, 52, 40, 30]), color: LEATHER2, round: 8, gloss: 0.3, clip: true, line: true, shade: LEATHER_SH, grain: 0.08 },
+    { f: ellipse(32, 3, 23, 12), color: STEEL, round: 6, gloss: 1, clip: true, line: true, shade: STEEL_SH },
+    { f: ellipse(32, 0, 22, 7), color: STEEL, round: 4, gloss: 1, clip: true, line: true, shade: STEEL_SH },
+    ...rivets([14, 10, 24, 13, 34, 14, 44, 13, 52, 10]),
+    { f: rect(0, 60, 64, 68), color: BRASS, round: 2, gloss: 0.8, clip: true, line: true, shade: BRASS_SH },
   ], { strokes: [
-    { pts: [47, 18, 41, 24, 47, 30, 41, 36, 47, 42, 41, 48, 46, 54], width: 1, color: 'd8c4a0', opacity: 0.8 },
-    { pts: spline([12, 20, 20, 30, 22, 50], 6), width: 1, color: '2a1612', opacity: 0.5 },
+    { pts: lace(42, 48, 20, 54, 8), width: 0.8, color: 'e6d2a8', opacity: 0.9 },
+    { pts: spline([12, 20, 20, 32, 22, 52], 6), width: 0.6, color: '1a0c0c', opacity: 0.35 },
   ] }));
   // The bust in profile, in the same bodice, with a brass trim under it. Its left edge runs on under the chest.
   m.set('bust', paintLayers(34, 34, [
-    { f: blob([-6, 1, 12, 3, 24, 10, 31, 20, 27, 29, 15, 33, -6, 31]), color: LEATHER, round: 11, gloss: 0.35 },
-  ], { open: { left: true }, strokes: [{ pts: spline([2, 31, 16, 31, 26, 27, 30, 21], 6), width: 1.6, color: BRASS, opacity: 0.9 }] }));
-  // Waist and hips, top = waist, right = front: corset with brass boning over a dark skirt.
-  const hips = blob([18, 0, 44, 0, 48, 18, 54, 40, 56, 62, 30, 66, 4, 62, 3, 40, 10, 20]);
+    { f: blob([-6, 1, 12, 3, 24, 10, 31, 20, 27, 29, 15, 33, -6, 31]), color: LEATHER, round: 13, gloss: 0.4, shade: LEATHER_SH, grain: 0.08 },
+    { f: blob([2, 4, 14, 6, 24, 13, 26, 20, 16, 14, 4, 12]), color: LEATHER2, round: 6, gloss: 0.5, clip: true, shade: LEATHER_SH },
+  ], { open: { left: true }, strokes: [
+    { pts: spline([2, 31, 16, 31, 26, 27, 30, 21], 6), width: 1.6, color: BRASS, opacity: 0.95 },
+    { pts: spline([4, 29.4, 16, 29.4, 25, 26], 6), width: 0.5, color: 'fff0c0', opacity: 0.6 },
+  ] }));
+  // Waist and hips, top = waist, right = front: a corset with brass boning over a dark split skirt.
+  const hips = blob([18, 0, 44, 0, 47, 18, 54, 40, 56, 62, 30, 66, 4, 62, 3, 40, 10, 20]);
   m.set('torso', paintLayers(60, 66, [
-    { f: hips, color: LEATHER2, round: 12, gloss: 0.2 },
-    { f: rect(0, 40, 60, 66), color: CLOTH, round: 4, clip: true, line: true },
+    { f: hips, color: LEATHER2, round: 14, gloss: 0.25, shade: LEATHER_SH, grain: 0.08 },
+    { f: rect(0, 38, 60, 66), color: CLOTH, round: 6, clip: true, line: true, shade: CLOTH_SH, grain: 0.12 },
+    { f: rect(0, 35, 60, 39), color: BRASS, round: 2, gloss: 0.8, clip: true, line: true, shade: BRASS_SH },
   ], { open: { top: true }, strokes: [
-    { pts: [24, 2, 23, 38], width: 1.2, color: BRASS, opacity: 0.8 },
-    { pts: [36, 2, 38, 38], width: 1.2, color: BRASS, opacity: 0.8 },
-    { pts: spline([8, 48, 20, 60, 30, 64], 5), width: 1, color: '1a1214', opacity: 0.4 },
+    { pts: [24, 2, 23, 34], width: 1.2, color: BRASS, opacity: 0.85 },
+    { pts: [36, 2, 38, 34], width: 1.2, color: BRASS, opacity: 0.85 },
+    { pts: lace(41, 46, 3, 32, 6), width: 0.7, color: 'e6d2a8', opacity: 0.8 },
+    { pts: spline([8, 46, 20, 58, 30, 64], 5), width: 0.7, color: '0c0816', opacity: 0.5 },
+    { pts: spline([40, 44, 44, 56, 50, 62], 5), width: 0.7, color: '0c0816', opacity: 0.5 },
   ] }));
   m.set('belt', paintLayers(66, 16, [
-    { f: rect(1, 3, 65, 13, 3), color: '3a2018', round: 4, gloss: 0.4 },
-    { f: rect(48, 1, 60, 15, 2), color: BRASS, round: 3, gloss: 0.9, line: true },
-    { f: rect(51, 4, 57, 12, 1), color: '3a2018', flat: true, clip: true },
-  ]));
+    { f: rect(1, 3, 65, 13, 3), color: '3a2018', round: 5, gloss: 0.4, shade: LEATHER_SH, grain: 0.1 },
+    { f: rect(8, 5, 22, 15.5, 3), color: '5a3424', round: 4, gloss: 0.3, shade: LEATHER_SH, grain: 0.1 },
+    { f: rect(48, 1, 60, 15, 2), color: BRASS, round: 3, gloss: 1, line: true, shade: BRASS_SH },
+    { f: rect(51, 4, 57, 12, 1), color: '2a1610', flat: true, clip: true },
+    ...rivets([15, 8, 30, 8, 40, 8], 1),
+  ], { strokes: [{ pts: [54, 8, 62, 8], width: 1.4, color: 'd8cfc0', opacity: 1, clip: false }] }));
   const flap = poly([10, 54, 20, 54, 29, 6, 26, 1, 4, 1, 1, 6]);
   m.set('skirt', paintLayers(30, 56, [
-    { f: flap, color: '5b3a2a', round: 6, gloss: 0.3 },
-    { f: rect(0, 0, 30, 7), color: BRASS, round: 2, gloss: 0.6, clip: true, line: true },
-  ], { strokes: [{ pts: [15, 48, 15, 12], width: 0.9, color: '2a1612', opacity: 0.5 }] }));
+    { f: flap, color: '6a3e2a', round: 7, gloss: 0.3, shade: LEATHER_SH, grain: 0.1 },
+    { f: rect(0, 0, 30, 7), color: BRASS, round: 2, gloss: 0.8, clip: true, line: true, shade: BRASS_SH },
+    { f: rect(0, 47, 30, 56), color: CRIMSON, round: 3, clip: true, line: true, shade: '3a0610', grain: 0.1 },
+    ...rivets([8, 14, 22, 14], 1.1),
+  ], { strokes: [{ pts: [15, 46, 15, 12], width: 0.6, color: 'd8b890', opacity: 0.4 }] }));
 
-  // Legs: thigh-high boots over dark leggings. Limb images point from the far joint (top) to the near one.
+  // Legs: dark leggings and tall buckled boots. Limb images point from the far joint (top) to the near one.
   m.set('thigh', paintLayers(32, 80, [
-    { f: limb(16, 6, 16, 66, 9.5, 14), color: CLOTH, round: 9 },
-  ], { strokes: [{ pts: spline([10, 60, 14, 40, 13, 20], 5), width: 1, color: '15121a', opacity: 0.4 }] }));
+    { f: limb(16, 6, 16, 66, 9.5, 14), color: CLOTH, round: 10, shade: CLOTH_SH, grain: 0.12 },
+  ], { strokes: [{ pts: spline([10, 60, 14, 40, 13, 20], 5), width: 0.6, color: '8a86a8', opacity: 0.35 }] }));
   m.set('shin', paintLayers(30, 78, [
-    { f: soft(6, limb(15, 6, 14, 62, 8.5, 11), ellipse(18.5, 46, 9, 18), rect(3, 62, 27, 77, 4)), color: BOOT, round: 9, gloss: 0.45 },
-    { f: rect(0, 64, 30, 78), color: '5a3a2a', round: 4, clip: true, line: true },
-  ], { strokes: [{ pts: [6, 34, 24, 30], width: 1.6, color: BRASS, opacity: 0.8 }, { pts: [6, 22, 23, 19], width: 1.6, color: BRASS, opacity: 0.8 }] }));
+    { f: soft(6, limb(15, 6, 14, 62, 8.5, 11), ellipse(18.5, 46, 9, 18), rect(4, 64, 26, 77, 5)), color: BOOT, round: 10, gloss: 0.5, shade: BOOT_SH, grain: 0.08 },
+    { f: rect(0, 66, 30, 78), color: '6a4430', round: 5, gloss: 0.3, clip: true, line: true, shade: BOOT_SH, grain: 0.1 },
+    { f: rect(0, 18, 30, 22), color: '2a1812', round: 1, clip: true, line: true },
+    { f: rect(0, 32, 30, 36), color: '2a1812', round: 1, clip: true, line: true },
+    { f: rect(20, 17, 25, 23, 1), color: BRASS, round: 2, gloss: 1, clip: true, shade: BRASS_SH },
+    { f: rect(21, 31, 26, 37, 1), color: BRASS, round: 2, gloss: 1, clip: true, shade: BRASS_SH },
+  ]));
   m.set('foot', paintLayers(46, 22, [
-    { f: blob([4, 4, 16, 2, 26, 8, 40, 10, 45, 15, 43, 20, 6, 20, 2, 14]), color: BOOT, round: 6, gloss: 0.45 },
-    { f: rect(0, 17, 46, 22), color: '1e1412', flat: true, clip: true },
-  ]));
-  // Arms: linen sleeve, steel bracer, leather glove; a steel pauldron over the front shoulder.
-  m.set('upper-arm', paintLayers(22, 50, [{ f: limb(11, 7, 11, 42, 7.5, 9.5), color: '6c5a52', round: 7 }], { strokes: [{ pts: spline([5, 20, 11, 24, 17, 20], 4), width: 0.9, color: '2a1a18', opacity: 0.4 }] }));
+    { f: blob([4, 4, 16, 2, 26, 8, 40, 10, 45, 15, 43, 20, 6, 20, 2, 14]), color: BOOT, round: 7, gloss: 0.5, shade: BOOT_SH, grain: 0.08 },
+    { f: rect(0, 17.5, 46, 22), color: '1e1210', flat: true, clip: true },
+  ], { strokes: [{ pts: spline([18, 6, 26, 9, 36, 11], 4), width: 0.5, color: 'a07860', opacity: 0.4 }] }));
+  // Arms: linen sleeve, steel bracer with a brass edge, a leather glove; layered steel pauldron.
+  m.set('upper-arm', paintLayers(22, 50, [{ f: limb(11, 7, 11, 42, 7.5, 9.5), color: 'c9b498', round: 8, shade: '5a3a44', grain: 0.04 }], { strokes: [
+    { pts: spline([5, 20, 11, 24, 17, 20], 4), width: 0.6, color: '4a3440', opacity: 0.5 },
+    { pts: spline([5, 32, 11, 35, 17, 31], 4), width: 0.6, color: '4a3440', opacity: 0.5 },
+  ] }));
   m.set('forearm', paintLayers(22, 46, [
-    { f: limb(11, 6, 11, 40, 6.5, 8.5), color: SKIN, round: 6 },
-    { f: rect(0, 9, 22, 36, 2), color: STEEL, round: 6, gloss: 0.9, clip: true, line: true },
-    { f: rect(0, 9, 22, 12), color: BRASS, round: 2, clip: true, line: true },
-  ]));
-  m.set('hand', paintLayers(18, 18, [{ f: union(ellipse(9, 10, 7, 7.5), ellipse(14, 6, 3, 4)), color: '5a3a2a', round: 5, gloss: 0.4 }]));
-  m.set('pauldron', paintLayers(42, 36, [
-    { f: blob([4, 26, 6, 10, 16, 3, 30, 3, 38, 10, 40, 24, 34, 32, 20, 30, 10, 32]), color: STEEL, round: 10, gloss: 1 },
-    { f: rect(0, 25, 42, 36), color: BRASS, round: 3, gloss: 0.7, clip: true, line: true },
-  ], { strokes: [{ pts: spline([8, 18, 20, 14, 34, 18], 5), width: 1, color: '3a3e48', opacity: 0.6 }] }));
+    { f: limb(11, 6, 11, 40, 6.5, 8.5), color: SKIN, round: 7, shade: SKIN_SH },
+    { f: rect(0, 9, 22, 36, 2), color: STEEL, round: 7, gloss: 1, clip: true, line: true, shade: STEEL_SH },
+    { f: rect(0, 9, 22, 12.5), color: BRASS, round: 2, gloss: 0.9, clip: true, line: true, shade: BRASS_SH },
+    { f: rect(0, 33, 22, 36), color: BRASS, round: 2, gloss: 0.9, clip: true, line: true, shade: BRASS_SH },
+    ...rivets([6, 22, 16, 22], 1),
+  ], { strokes: [{ pts: spline([4, 16, 11, 19, 18, 16], 4), width: 0.5, color: '3a4050', opacity: 0.6 }] }));
+  m.set('hand', paintLayers(18, 18, [
+    { f: union(ellipse(9, 10, 7, 7.5), ellipse(14, 6, 3, 4)), color: '5a3a2a', round: 6, gloss: 0.4, shade: LEATHER_SH, grain: 0.08 },
+  ], { strokes: [{ pts: [5, 12, 13, 13], width: 0.5, color: '1a0c08', opacity: 0.6 }, { pts: [5, 15, 12, 16], width: 0.5, color: '1a0c08', opacity: 0.6 }] }));
+  m.set('pauldron', paintLayers(42, 38, [
+    { f: blob([4, 26, 6, 10, 16, 3, 30, 3, 38, 10, 40, 24, 34, 32, 20, 30, 10, 32]), color: STEEL, round: 12, gloss: 1, shade: STEEL_SH },
+    { f: blob([3, 30, 8, 22, 20, 20, 36, 22, 41, 30, 34, 37, 20, 35, 8, 37]), color: STEEL, round: 7, gloss: 1, line: true, shade: STEEL_SH },
+    { f: rect(0, 31, 42, 38), color: BRASS, round: 3, gloss: 0.9, clip: true, line: true, shade: BRASS_SH },
+    ...rivets([10, 12, 32, 12, 8, 27, 34, 27]),
+  ], { strokes: [
+    { pts: spline([8, 18, 20, 13, 34, 18], 5), width: 0.7, color: '2e3442', opacity: 0.6 },
+    { pts: spline([10, 16, 20, 11.5, 32, 16], 5), width: 0.5, color: 'ffffff', opacity: 0.35 },
+  ] }));
   m.set('sword', paintLayers(18, 134, [
-    { f: poly([9, 1, 13, 14, 12.5, 96, 5.5, 96, 5, 14]), color: 'c6ccd6', round: 3, gloss: 1 },
-    { f: rect(0, 95, 18, 101, 2), color: BRASS, round: 3, gloss: 0.8 },
-    { f: rect(6, 100, 12, 122, 2), color: '3a2018', round: 3 },
-    { f: circle(9, 126, 5), color: BRASS, round: 4, gloss: 0.9 },
-  ], { strokes: [{ pts: [9, 16, 9, 90], width: 1.4, color: '8d96a4', opacity: 0.8 }] }));
+    { f: poly([9, 0.5, 13, 14, 12.5, 96, 5.5, 96, 5, 14]), color: 'c9d0dc', round: 2.5, gloss: 1, shade: '3a4252', rim: 1.4 },
+    { f: poly([9, 8, 10, 16, 9.8, 92, 8.2, 92, 8, 16]), color: '8e98aa', round: 1, gloss: 0.6, clip: true, shade: '2a3040' },
+    { f: blob([0, 97, 4, 94.5, 9, 96, 14, 94.5, 18, 97, 14, 100.5, 9, 99, 4, 100.5]), color: BRASS, round: 3, gloss: 1, shade: BRASS_SH },
+    { f: rect(6, 100, 12, 122, 2), color: '3a1c14', round: 3, shade: '120608', grain: 0.12 },
+    { f: circle(9, 126, 5), color: BRASS, round: 5, gloss: 1, shade: BRASS_SH },
+    { f: circle(9, 126, 2.4), color: 'c0202c', round: 2.4, gloss: 1, clip: true, shade: '3a0006' },
+  ], { ink: 1, strokes: [
+    ...[103, 107, 111, 115, 119].map((y) => ({ pts: [6, y, 12, y + 2], width: 0.6, color: '120608', opacity: 0.8 })),
+    { pts: [11.6, 16, 11.2, 94], width: 0.5, color: 'ffffff', opacity: 0.6 },
+  ] }));
+  // The sword trail: a bright crescent that fades toward its tail.
+  const crescent = (x: number, y: number) => Math.min(ellipse(55, 20, 54, 19)(x, y), -ellipse(62, 15, 47, 13)(x, y));
   m.set('slash', paintLayers(110, 40, [
-    { f: (x, y) => Math.min(ellipse(55, 20, 54, 19)(x, y), -ellipse(62, 16, 46, 13)(x, y)), color: 'fff4d8', flat: true },
+    { f: crescent, color: 'ffb060', flat: true, opacity: 0.7 },
+    { f: (x, y) => Math.min(crescent(x, y) - 1.2, x - 30), color: 'fff2d0', flat: true },
+    { f: (x, y) => Math.min(crescent(x, y) - 2, x - 70), color: 'ffffff', flat: true },
   ], { ink: 0 }));
   return m;
 }
@@ -165,7 +251,7 @@ export function buildHeroine(): SpineDoc {
       { name: 'chest', parent: 'torso', x: 48, rotation: -4, length: 52 },
       { name: 'bust', parent: 'chest', x: 30, y: -20, rotation: -88, length: 14 },
       { name: 'neck', parent: 'chest', x: 52, rotation: 8, length: 14 },
-      { name: 'head', parent: 'neck', x: 14, rotation: -8, length: 46, scaleX: 1.15, scaleY: 1.15 },
+      { name: 'head', parent: 'neck', x: 12, rotation: -8, length: 46, scaleX: 1.22, scaleY: 1.22 },
       { name: 'hair1', parent: 'head', x: 38, y: 16, rotation: 176, length: 34 },
       { name: 'hair2', parent: 'hair1', x: 34, rotation: 2, length: 34 },
       { name: 'hair3', parent: 'hair2', x: 34, rotation: 2, length: 34 },
@@ -189,7 +275,7 @@ export function buildHeroine(): SpineDoc {
       { name: 'front-forearm', parent: 'front-upper-arm', x: 42, rotation: 36, length: 38 },
       { name: 'front-hand', parent: 'front-forearm', x: 38, length: 12 },
       { name: 'sword', parent: 'front-hand', x: 6, rotation: 90, length: 120 },
-      { name: 'slash', parent: 'root', x: 118, y: 176, scaleX: 1.3, scaleY: 1.3 },
+      { name: 'slash', parent: 'root', x: 176, y: 166, scaleX: 1.4, scaleY: 1.4 },
     ],
     slots: [],
     ik: [
@@ -227,7 +313,8 @@ export function buildHeroine(): SpineDoc {
   /** Adds an image slot: 'along' lays the image down the bone, top toward the tip; 'flat' keeps the bone's own axis; 'upright' faces the camera. */
   const put = (bn: string, img: string, slot: string, mode: 'along' | 'flat' | 'upright' = 'along', along = 0.5, side = 0, world?: [number, number]) => {
     const p = pics.get(img)!;
-    const name = addImageSlot(doc, sk, bn, img, p.w, p.h, world ?? at(bn, along, side));
+    const k = p.scale ?? 1;
+    const name = addImageSlot(doc, sk, bn, img, p.w / k, p.h / k, world ?? at(bn, along, side));
     const s = doc.slots!.find((x) => x.name === name)!;
     const region = skin.attachments![name][img] as RegionAttachment;
     delete skin.attachments![name];
@@ -263,7 +350,7 @@ export function buildHeroine(): SpineDoc {
   put('front-foot', 'foot', 'front-foot', 'flat', 0.45);
   put('skirt-front', 'skirt', 'skirt-front');
   put('head', 'head', 'head', 'along', 0.5, 0);
-  put('head', 'eye', 'eye', 'along', 0.6, -14);
+  put('head', 'eye', 'eye', 'along', 0.6, -14.5);
   put('head', 'brow', 'brow', 'along', 0.7, -15);
   put('head', 'mouth', 'mouth', 'along', 0.27, -15.5);
   put('head', 'hair-front', 'hair-front', 'along', 0.5, 0);
@@ -365,28 +452,67 @@ function animate(doc: SpineDoc) {
     swap(a, 'brow', [[0, 'brow-angry']]);
   }
 
-  // attack: wind up over the shoulder, a lunging cut with a flash, then back to guard.
+  // attack: a crouch and wind-up over the shoulder, an explosive lunge that cuts through, follow-through and recovery.
   {
-    const a = A('attack'), d = 1;
-    move(a, 'hip', [[0, -6, -14, ease], [0.28, -18, -12, PRESETS['빠르게 튕김']], [0.42, 30, -22, out], [1, -6, -14]]);
-    rot(a, 'torso', [[0, -10, ease], [0.28, 12, into], [0.42, -24, out], [1, -10]]);
-    rot(a, 'chest', [[0, 4, ease], [0.28, 10, into], [0.42, -10, out], [1, 4]]);
-    // Over the shoulder (arm up and back, blade behind the head), then a cut down through the front.
-    rot(a, 'front-upper-arm', [[0, 64, ease], [0.28, 196, into], [0.4, 46, out], [1, 64]]);
-    rot(a, 'front-forearm', [[0, 36, ease], [0.28, 4, into], [0.4, -26, out], [1, 36]]);
-    rot(a, 'sword', [[0, -24, ease], [0.28, -50, snap], [0.4, -80, out], [1, -24]]);
-    rot(a, 'back-upper-arm', [[0, -44, ease], [0.28, -70, into], [0.42, 40, out], [1, -44]]);
-    move(a, 'front-foot-target', [[0, 34, 0], [0.32, 34, 0, out], [0.44, 60, 0], [1, 34, 0]]);
-    move(a, 'back-foot-target', [[0, -34, 0]]);
+    const a = A('attack');
+    move(a, 'hip', [[0, -6, -14, into], [0.18, -24, -20, snap], [0.3, 42, -28, out], [0.42, 46, -30, ease], [0.72, 30, -24, ease], [1, -6, -14]]);
+    rot(a, 'torso', [[0, -10, into], [0.18, 16, snap], [0.3, -30, out], [0.42, -36, ease], [0.72, -26, ease], [1, -10]]);
+    rot(a, 'chest', [[0, 4, into], [0.18, 10, snap], [0.3, -12, out], [0.42, -14, ease], [1, 4]]);
+    rot(a, 'head', [[0, 6, into], [0.18, -6, snap], [0.3, 14, out], [1, 6]]);
+    rot(a, 'front-upper-arm', [[0, 64, into], [0.18, 196, snap], [0.3, 98, out], [0.42, 76, ease], [0.72, 80, ease], [1, 64]]);
+    rot(a, 'front-forearm', [[0, 36, into], [0.18, 4, snap], [0.3, -16, out], [0.42, -36, ease], [1, 36]]);
+    rot(a, 'sword', [[0, -24, into], [0.18, -110, snap], [0.3, -80, out], [0.42, -90, ease], [0.72, -90, ease], [1, -24]]);
+    rot(a, 'back-upper-arm', [[0, -44, into], [0.18, 30, snap], [0.3, -86, out], [0.42, -96, ease], [1, -44]]);
+    rot(a, 'back-forearm', [[0, 0, into], [0.18, -20, snap], [0.3, 10, out], [1, 0]]);
+    move(a, 'front-foot-target', [[0, 34, 0], [0.16, 30, 0, out], [0.22, 48, 10, out], [0.3, 70, 0], [0.75, 70, 0, ease], [1, 34, 0]]);
+    move(a, 'back-foot-target', [[0, -34, 0], [0.3, -26, 0, ease], [1, -34, 0]]);
     swap(a, 'brow', [[0, 'brow-angry']]);
-    swap(a, 'mouth', [[0.3, 'mouth-grit'], [0.7, 'mouth']]);
+    swap(a, 'mouth', [[0.16, 'mouth-grit'], [0.6, 'mouth']]);
     a.slots!.slash = {
-      attachment: [{ time: 0.36, name: 'slash' }, { time: 0.55, name: null }],
-      rgba: [{ time: 0.36, color: 'ffffffff', curve: [0.4, 1, 0.5, 1, 0.4, 1, 0.5, 1, 0.4, 1, 0.5, 1, 0.4, 1, 0.5, 0.1] }, { time: 0.55, color: 'ffffff00' }],
+      attachment: [{ time: 0.24, name: 'slash' }, { time: 0.44, name: null }],
+      rgba: [{ time: 0.24, color: 'ffffffff', curve: [0.6, 1, 0.8, 1, 0.6, 1, 0.8, 1, 0.6, 1, 0.8, 1, 0.6, 1, 0.8, 0] }, { time: 0.44, color: 'ffffff00' }],
     };
-    size(a, 'slash', [[0.36, 0.6, 0.8, out], [0.55, 1.4, 1]]);
-    rot(a, 'slash', [[0.36, 20], [0.55, -10]]);
-    a.events = [{ time: 0.4, name: 'hit' }];
+    size(a, 'slash', [[0.24, 0.5, 0.7, out], [0.44, 1.5, 1.1]]);
+    rot(a, 'slash', [[0.24, 30, out], [0.44, -16]]);
+    a.events = [{ time: 0.3, name: 'hit' }];
+  }
+
+  // hit: knocked back by a blow, eyes shut for a moment, then back to guard.
+  {
+    const a = A('hit');
+    move(a, 'hip', [[0, -6, -14, out], [0.07, -30, -10, ease], [0.55, -6, -14]]);
+    rot(a, 'torso', [[0, -10, out], [0.07, 22, ease], [0.55, -10]]);
+    rot(a, 'chest', [[0, 4, out], [0.07, 12, ease], [0.55, 4]]);
+    rot(a, 'head', [[0, 6, out], [0.07, 30, ease], [0.55, 6]]);
+    rot(a, 'front-upper-arm', [[0, 64, out], [0.07, 96, ease], [0.55, 64]]);
+    rot(a, 'front-forearm', [[0, 36, out], [0.07, 70, ease], [0.55, 36]]);
+    rot(a, 'sword', [[0, -24, out], [0.07, 10, ease], [0.55, -24]]);
+    rot(a, 'back-upper-arm', [[0, -44, out], [0.07, 20, ease], [0.55, -44]]);
+    rot(a, 'back-forearm', [[0, 0, out], [0.07, 30, ease], [0.55, 0]]);
+    move(a, 'front-foot-target', [[0, 34, 0], [0.1, 26, 0], [0.55, 34, 0]]);
+    move(a, 'back-foot-target', [[0, -34, 0], [0.1, -46, 0], [0.55, -34, 0]]);
+    swap(a, 'eye', [[0, 'eye-closed'], [0.24, 'eye']]);
+    swap(a, 'brow', [[0, 'brow-worried'], [0.4, 'brow-angry']]);
+    swap(a, 'mouth', [[0, 'mouth-grit']]);
+  }
+
+  // death: thrown back, the knees give, she drops to the ground and falls back.
+  {
+    const a = A('death');
+    move(a, 'hip', [[0, -6, -14, out], [0.1, -34, -10, ease], [0.5, -30, -60, into], [0.95, -50, -122, out], [1.6, -54, -126]]);
+    rot(a, 'torso', [[0, -10, out], [0.1, 30, ease], [0.5, 8, into], [0.95, 64, out], [1.15, 90, PRESETS['빠르게 튕김']], [1.6, 86]]);
+    rot(a, 'chest', [[0, 4, out], [0.1, 14, ease], [1.6, 10]]);
+    rot(a, 'head', [[0, 6, out], [0.1, 34, ease], [0.6, -10, ease], [1.15, 30, ease], [1.6, 24]]);
+    rot(a, 'front-upper-arm', [[0, 64, out], [0.1, 110, ease], [0.6, 20, ease], [1.15, 150, ease], [1.6, 140]]);
+    rot(a, 'front-forearm', [[0, 36, out], [0.1, 60, ease], [1.6, 20]]);
+    rot(a, 'sword', [[0, -24, out], [0.5, 40, ease], [1.6, 80]]);
+    rot(a, 'back-upper-arm', [[0, -44, out], [0.1, 30, ease], [1.15, 150, ease], [1.6, 140]]);
+    rot(a, 'back-forearm', [[0, 0, out], [1.6, 40]]);
+    move(a, 'front-foot-target', [[0, 34, 0], [0.5, 30, 0, ease], [0.95, 70, 0, ease], [1.6, 74, 0]]);
+    move(a, 'back-foot-target', [[0, -34, 0], [0.5, -20, 0, ease], [0.95, 40, 0, ease], [1.6, 44, 0]]);
+    swap(a, 'eye', [[0, 'eye-closed']]);
+    swap(a, 'brow', [[0, 'brow-worried']]);
+    swap(a, 'mouth', [[0, 'mouth-grit'], [0.9, 'mouth']]);
   }
 
   // defend: the blade raised flat to parry, weight thrown back.
@@ -395,9 +521,9 @@ function animate(doc: SpineDoc) {
     move(a, 'hip', [[0, -6, -14, out], [0.15, -16, -18, ease], [d, -12, -16]]);
     rot(a, 'torso', [[0, -10, out], [0.15, 8, ease], [d, 6]]);
     rot(a, 'head', [[0, 6, out], [0.15, 12, ease], [d, 10]]);
-    rot(a, 'front-upper-arm', [[0, 64, out], [0.15, 120, ease], [d, 116]]);
-    rot(a, 'front-forearm', [[0, 36, out], [0.15, 60, ease], [d, 58]]);
-    rot(a, 'sword', [[0, -24, out], [0.15, -60, ease], [d, -56]]);
+    rot(a, 'front-upper-arm', [[0, 64, out], [0.15, 50, ease], [d, 52]]);
+    rot(a, 'front-forearm', [[0, 36, out], [0.15, 54, ease], [d, 52]]);
+    rot(a, 'sword', [[0, -24, out], [0.15, -55, ease], [d, -52]]);
     move(a, 'front-foot-target', [[0, 34, 0]]);
     move(a, 'back-foot-target', [[0, -34, 0]]);
     swap(a, 'brow', [[0, 'brow-angry']]);

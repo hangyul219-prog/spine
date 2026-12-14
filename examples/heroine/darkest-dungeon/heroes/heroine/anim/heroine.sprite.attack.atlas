@@ -1,209 +1,209 @@
 
 heroine.sprite.attack.png
-size: 1127,176
+size: 3267,520
 format: RGBA8888
 filter: Linear,Linear
 repeat: none
 hair-back
   rotate: false
   xy: 2, 2
-  size: 70, 172
-  orig: 70, 172
+  size: 210, 516
+  orig: 210, 516
   offset: 0, 0
   index: -1
 hair-back-raven
   rotate: false
-  xy: 74, 2
-  size: 70, 172
-  orig: 70, 172
+  xy: 214, 2
+  size: 210, 516
+  orig: 210, 516
   offset: 0, 0
   index: -1
 sword
   rotate: false
-  xy: 146, 2
-  size: 18, 134
-  orig: 18, 134
+  xy: 426, 2
+  size: 54, 402
+  orig: 54, 402
   offset: 0, 0
   index: -1
 slash
   rotate: false
-  xy: 166, 2
-  size: 110, 40
-  orig: 110, 40
+  xy: 482, 2
+  size: 330, 120
+  orig: 330, 120
   offset: 0, 0
   index: -1
 scarf
   rotate: false
-  xy: 278, 2
-  size: 32, 98
-  orig: 32, 98
+  xy: 814, 2
+  size: 96, 300
+  orig: 96, 300
   offset: 0, 0
   index: -1
 scarf-raven
   rotate: false
-  xy: 312, 2
-  size: 32, 98
-  orig: 32, 98
+  xy: 912, 2
+  size: 96, 300
+  orig: 96, 300
   offset: 0, 0
   index: -1
 thigh
   rotate: false
-  xy: 346, 2
-  size: 32, 80
-  orig: 32, 80
+  xy: 1010, 2
+  size: 96, 240
+  orig: 96, 240
   offset: 0, 0
   index: -1
 shin
   rotate: false
-  xy: 380, 2
-  size: 30, 78
-  orig: 30, 78
+  xy: 1108, 2
+  size: 90, 234
+  orig: 90, 234
   offset: 0, 0
   index: -1
 chest
   rotate: false
-  xy: 412, 2
-  size: 64, 68
-  orig: 64, 68
+  xy: 1200, 2
+  size: 192, 204
+  orig: 192, 204
   offset: 0, 0
   index: -1
 torso
   rotate: false
-  xy: 478, 2
-  size: 60, 66
-  orig: 60, 66
+  xy: 1394, 2
+  size: 180, 198
+  orig: 180, 198
   offset: 0, 0
   index: -1
 belt
   rotate: false
-  xy: 540, 2
-  size: 66, 16
-  orig: 66, 16
+  xy: 1576, 2
+  size: 198, 48
+  orig: 198, 48
   offset: 0, 0
   index: -1
 hair-front
   rotate: false
-  xy: 608, 2
-  size: 60, 64
-  orig: 60, 64
+  xy: 1776, 2
+  size: 180, 192
+  orig: 180, 192
   offset: 0, 0
   index: -1
 hair-front-raven
   rotate: false
-  xy: 670, 2
-  size: 60, 64
-  orig: 60, 64
+  xy: 1958, 2
+  size: 180, 192
+  orig: 180, 192
   offset: 0, 0
   index: -1
 head
   rotate: false
-  xy: 732, 2
-  size: 52, 58
-  orig: 52, 58
+  xy: 2140, 2
+  size: 156, 174
+  orig: 156, 174
   offset: 0, 0
   index: -1
 skirt
   rotate: false
-  xy: 786, 2
-  size: 30, 56
-  orig: 30, 56
+  xy: 2298, 2
+  size: 90, 168
+  orig: 90, 168
   offset: 0, 0
   index: -1
 upper-arm
   rotate: false
-  xy: 818, 2
-  size: 22, 50
-  orig: 22, 50
+  xy: 2390, 2
+  size: 66, 150
+  orig: 66, 150
   offset: 0, 0
   index: -1
 forearm
   rotate: false
-  xy: 842, 2
-  size: 22, 46
-  orig: 22, 46
+  xy: 2458, 2
+  size: 66, 138
+  orig: 66, 138
   offset: 0, 0
   index: -1
 foot
   rotate: false
-  xy: 866, 2
-  size: 46, 22
-  orig: 46, 22
+  xy: 2526, 2
+  size: 138, 66
+  orig: 138, 66
   offset: 0, 0
   index: -1
 pauldron
   rotate: false
-  xy: 914, 2
-  size: 42, 36
-  orig: 42, 36
+  xy: 2666, 2
+  size: 126, 114
+  orig: 126, 114
   offset: 0, 0
   index: -1
 bust
   rotate: false
-  xy: 958, 2
-  size: 34, 34
-  orig: 34, 34
+  xy: 2794, 2
+  size: 102, 102
+  orig: 102, 102
   offset: 0, 0
   index: -1
 neck
   rotate: false
-  xy: 994, 2
-  size: 18, 26
-  orig: 18, 26
+  xy: 2898, 2
+  size: 54, 78
+  orig: 54, 78
   offset: 0, 0
   index: -1
 hand
   rotate: false
-  xy: 1014, 2
-  size: 18, 18
-  orig: 18, 18
+  xy: 2954, 2
+  size: 54, 54
+  orig: 54, 54
   offset: 0, 0
   index: -1
 brow
   rotate: false
-  xy: 1034, 2
-  size: 13, 6
-  orig: 13, 6
+  xy: 3010, 2
+  size: 39, 21
+  orig: 39, 21
   offset: 0, 0
   index: -1
 brow-angry
   rotate: false
-  xy: 1049, 2
-  size: 13, 6
-  orig: 13, 6
+  xy: 3051, 2
+  size: 39, 21
+  orig: 39, 21
   offset: 0, 0
   index: -1
 brow-worried
   rotate: false
-  xy: 1064, 2
-  size: 13, 6
-  orig: 13, 6
+  xy: 3092, 2
+  size: 39, 21
+  orig: 39, 21
   offset: 0, 0
   index: -1
 eye
   rotate: false
-  xy: 1079, 2
-  size: 11, 8
-  orig: 11, 8
+  xy: 3133, 2
+  size: 36, 30
+  orig: 36, 30
   offset: 0, 0
   index: -1
 eye-closed
   rotate: false
-  xy: 1092, 2
-  size: 11, 8
-  orig: 11, 8
+  xy: 3171, 2
+  size: 36, 30
+  orig: 36, 30
   offset: 0, 0
   index: -1
 mouth-grit
   rotate: false
-  xy: 1105, 2
-  size: 9, 7
-  orig: 9, 7
+  xy: 3209, 2
+  size: 27, 21
+  orig: 27, 21
   offset: 0, 0
   index: -1
 mouth
   rotate: false
-  xy: 1116, 2
-  size: 9, 6
-  orig: 9, 6
+  xy: 3238, 2
+  size: 27, 18
+  orig: 27, 18
   offset: 0, 0
   index: -1

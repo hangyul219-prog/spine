@@ -44,15 +44,17 @@
 
 `examples/heroine/`에는 같은 방식으로 만든 여전사가 들어 있습니다.
 
-![여전사 애니메이션](examples/heroine/showcase.gif)
+![여전사와 해골 전사의 전투](examples/heroine/battle.gif)
 
-- 그림은 코드로 그린 셀 셰이딩(`examples/paint.ts`)이고 부위마다 따로 나뉘어 있습니다.
+위 장면은 `examples/heroine/battle.mp4`(960×540, 30fps)에도 있습니다. 해골 전사는 여전사와 같은 뼈대에 그림만 바꿔 끼운 캐릭터(`examples/skeleton-warrior.ts`)이고, 장면은 `scripts/battle.ts`가 그립니다. 애니메이션 사이를 부드럽게 섞고, 불꽃·뼛조각·피격 번쩍임·화면 흔들림·결정타 슬로모션·횃불 조명을 얹습니다.
+
+- 그림은 코드로 그린 그림(`examples/paint.ts`)이고 부위마다 따로 나뉘어 있습니다. 3배 해상도로 그리고 부드러운 명암, 림라이트, 금속 광택, 재질 결을 넣습니다.
 - 뼈 31개, 다리 IK 2개, 발 높이 변환 제약 2개, 물리 9개(머리카락 4, 스카프 2, 가슴 1, 치마 2).
 - 몸통·머리카락·스카프는 가중치 메시라서 허리가 휘고 머리카락이 물리를 따라 흐릅니다.
 - 눈, 눈썹 3종, 입 2종을 바꿔 끼우는 표정, 스킨 2개(구리빛 머리, 흑발).
-- 애니메이션 10개: idle, walk, combat, attack, defend, riposte, afflicted, heroic, investigate, camp.
+- 애니메이션 12개: idle, walk, combat, attack, defend, riposte, hit, death, afflicted, heroic, investigate, camp.
 
-다시 만들려면 `npm run example` (여전사는 `CHAR=heroine npm run example`).
+다시 만들려면 `npm run example` (여전사는 `CHAR=heroine npm run example`). 전투 장면은 `npx vite-node scripts/battle.ts /tmp/battle` 뒤 `ffmpeg -framerate 30 -i /tmp/battle/f%04d.png -pix_fmt yuv420p battle.mp4`.
 
 ## 개발 명령
 

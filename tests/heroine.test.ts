@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { setDensity } from '../examples/paint';
+setDensity(1);
 import { buildHeroine, pictures } from '../examples/heroine';
+import { skeletonPictures } from '../examples/skeleton-warrior';
 import { EXPORT_VERSIONS, exportJson, importJson } from '../src/io/versions';
 import { readSkel, writeSkel, SKEL_VERSIONS } from '../src/io/binary';
 import { planDD, readDD, DD_HERO_ANIMS } from '../src/io/dd';
@@ -75,5 +78,14 @@ describe('example character: the shieldmaiden', () => {
     expect(back.physics ?? []).toHaveLength(0);
     expect(back.animations!.walk.bones!.hair4.rotate!.length).toBeGreaterThan(3); // hair sway survives as keys
     expectSameDoc(refFor(doc, '2.1'), back, 1, 'darkest dungeon');
+  });
+
+  it('lends her rig to the skeleton warrior, whose pictures fit the same canvases', () => {
+    const hers = pictures(), its = skeletonPictures();
+    for (const [n, p] of its) {
+      expect(hers.has(n), n).toBe(true);
+      expect([p.w, p.h], n).toEqual([hers.get(n)!.w, hers.get(n)!.h]);
+    }
+    for (const a of ['attack', 'hit', 'death', 'defend']) expect(doc.animations![a], a).toBeDefined();
   });
 });

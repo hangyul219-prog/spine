@@ -34,7 +34,7 @@ put(`${NAME}.spinestudio`, zip(project));
 
 function atlas(style: '4' | '2') {
   const names = usedImages(doc);
-  const res = pack(names.map((n) => ({ name: n, w: pics.get(n)!.w, h: pics.get(n)!.h })), { max: 1024, padding: 2 });
+  const res = pack(names.map((n) => ({ name: n, w: pics.get(n)!.w, h: pics.get(n)!.h })), { max: 2048, padding: 2 });
   const pages = res.pages.map((pg) => ({ w: pg.w, h: pg.h, rgba: new Uint8Array(pg.w * pg.h * 4) } as Picture));
   for (const r of res.rects) blit(pages[r.page], pics.get(r.name)!, r.x, r.y);
   return { res, pages };
@@ -45,8 +45,9 @@ for (const v of EXPORT_VERSIONS) {
   const dir = `export/${v}/`;
   put(`${dir}${NAME}.json`, JSON.stringify(json, null, 1));
   if ((SKEL_VERSIONS as readonly string[]).includes(v)) put(`${dir}${NAME}.skel`, writeSkel(json, v));
-  put(`${dir}${NAME}.atlas`, atlasText([`${NAME}.png`], a4.res, v.startsWith('4') ? '4' : '2'));
-  put(`${dir}${NAME}.png`, encodePng(a4.pages[0]));
+  const pageNames = a4.pages.map((_, i) => (i ? `${NAME}_${i + 1}.png` : `${NAME}.png`));
+  put(`${dir}${NAME}.atlas`, atlasText(pageNames, a4.res, v.startsWith('4') ? '4' : '2'));
+  a4.pages.forEach((pg, i) => put(dir + pageNames[i], encodePng(pg)));
   if (warnings.length) put(`${dir}notes.txt`, warnings.join('\n') + '\n');
 }
 
