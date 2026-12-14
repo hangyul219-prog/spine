@@ -121,3 +121,22 @@ describe('three-quarter view', () => {
     expect(farLow - nearLow).toBeGreaterThan(5);
   });
 });
+
+describe('looking around', () => {
+  it('glances up and down, turns the head to look behind, and loops back to the start', () => {
+    const doc = newDoc(); addHumanRig(doc);
+    const made = makeMotion(doc, 'look');
+    expect(made.name).toBe('look');
+    const a = doc.animations!.look, head = findHuman(doc).head!;
+    const rot = a.bones![head].rotate!.map((k) => Number(k.value ?? 0));
+    expect(Math.max(...rot)).toBeGreaterThan(10);
+    expect(Math.min(...rot)).toBeLessThan(-4);
+    expect(rot[0]).toBe(rot[rot.length - 1]);
+    const scale = a.bones![head].scale!;
+    expect(scale.some((k) => Number(k.y ?? 1) < 0 || Number(k.x ?? 1) < 0)).toBe(true);
+    const last = scale[scale.length - 1];
+    expect([last.x ?? 1, last.y ?? 1]).toEqual([1, 1]);
+    // The body keeps breathing under it.
+    expect(Object.keys(a.bones!).length).toBeGreaterThan(4);
+  });
+});

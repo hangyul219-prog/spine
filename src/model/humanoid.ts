@@ -183,7 +183,7 @@ function assignSides(doc: SpineDoc, limbs: Limb[]): Limb[] {
 
 // ---------------------------------------------------------------- motions
 
-export type MotionKind = 'idle' | 'blink' | 'walk' | 'run' | 'combat' | 'attack' | 'hit' | 'jump' | 'defend' | 'sit' | 'death';
+export type MotionKind = 'idle' | 'blink' | 'look' | 'walk' | 'run' | 'combat' | 'attack' | 'hit' | 'jump' | 'defend' | 'sit' | 'death';
 type ActKind = 'combat' | 'attack' | 'hit' | 'jump' | 'defend' | 'sit' | 'death';
 /** Names of held weapons (and tools held like one). */
 export const WEAPON_RE = /axe|sword|blade|shaft|haft|handle|spear|lance|mace|hammer|staff|wand|shield|dagger|knife|bow(?!l)|gun|pistol|rifle|musket|club|flail|whip|scythe|torch|lantern|weapon|도끼|검|칼|창(?!문)|방패|지팡이|망치|활|총|무기|횃불|등불/;
@@ -198,7 +198,7 @@ export interface MotionOptions {
   /** Attack only: 'chop' raises the weapon overhead and brings it down (axes, hammers), 'swing' is the quick forward cut. Left out, the weapon's name decides. */
   swing?: 'chop' | 'swing';
 }
-export const MOTION_NAMES: Record<MotionKind, string> = { idle: 'idle', blink: 'blink', walk: 'walk', run: 'run', combat: 'combat', attack: 'attack', hit: 'hit', jump: 'jump', defend: 'defend', sit: 'sit', death: 'death' };
+export const MOTION_NAMES: Record<MotionKind, string> = { idle: 'idle', blink: 'blink', look: 'look', walk: 'walk', run: 'run', combat: 'combat', attack: 'attack', hit: 'hit', jump: 'jump', defend: 'defend', sit: 'sit', death: 'death' };
 
 /** Writes (replacing) a looping animation for a human-shaped skeleton. Returns the animation name and notes on what it could not do. */
 export function makeMotion(doc: SpineDoc, kind: MotionKind, o: MotionOptions = {}): { name: string; notes: string[] } {
@@ -213,6 +213,10 @@ export function makeMotion(doc: SpineDoc, kind: MotionKind, o: MotionOptions = {
     const d = o.duration ?? 3.2;
     idle(a, roles, d, e, notes);
     if (!blink(a, roles, d * 0.62, d)) notes.push('감은 눈 그림이 있는 눈 슬롯이 없어 깜빡임은 빠졌어요.');
+  } else if (kind === 'look') {
+    const d = o.duration ?? 4.4;
+    idle(a, roles, d, e, notes);
+    if (!lookAround(doc, a, roles, d, e)) notes.push('머리 뼈를 찾지 못해 둘러보기는 숨쉬기만 들어갔어요.');
   } else if (kind === 'walk' || kind === 'run') {
     gait(doc, a, roles, kind, o, notes);
   } else {
@@ -270,6 +274,34 @@ function idle(a: AnimationData, R: HumanRoles, d: number, e: number, notes: stri
     cyc(a, arm.upper, 'rotate', d, 4, (p) => f * s * 1.5 * e * (0.5 - 0.5 * Math.cos(2 * Math.PI * (p - 0.05))));
     cyc(a, arm.lower, 'rotate', d, 4, (p) => f * 2 * e * (0.5 - 0.5 * Math.cos(2 * Math.PI * (p - 0.12))));
   }
+}
+
+/**
+ * Looking around while standing: the head glances up, settles, dips to look ahead and down, then turns to look
+ * behind (the head is mirrored across its bone, the usual 2D trick for a quick turn) and comes back. The neck
+ * carries part of each move and the chest a little, so the turn starts in the body.
+ */
+function lookAround(doc: SpineDoc, a: AnimationData, R: HumanRoles, d: number, e: number): boolean {
+  if (!R.head) return false;
+  const f = R.facing, m = (v: number) => v * e;
+  const t = (u: number) => d * u;
+  // These channels replace the breathing pass's gentle sway on the same bones.
+  for (const b of [R.head, R.neck, R.chest]) if (b && a.bones?.[b]) delete a.bones[b].rotate;
+  const head: Spec = [[0, 0, EASE], [t(0.12), f * m(16), EASE], [t(0.3), f * m(13), EASE], [t(0.42), -f * m(7), EASE], [t(0.56), -f * m(5), EASE], [t(0.66), f * m(4), EASE], [t(0.86), f * m(4), EASE], [d, 0]];
+  keyed(a, R.head, 'rotate', head);
+  if (R.neck) keyed(a, R.neck, 'rotate', head.map(([tt, v, c]) => [tt, (v as number) * 0.4, c] as Spec[number]));
+  if (R.chest) keyed(a, R.chest, 'rotate', [[0, 0, EASE], [t(0.14), f * m(2), EASE], [t(0.44), -f * m(1.5), EASE], [t(0.7), f * m(2.5), EASE], [d, 0]]);
+  // The turn: mirror the head across the bone that carries it (scaleY when the bone points up or down).
+  const sk = new Skeleton(doc); sk.setToSetup(); sk.updateWorld();
+  const hb = sk.findBone(R.head), [tx, ty] = hb.tip();
+  const upright = Math.abs(ty - hb.worldY) >= Math.abs(tx - hb.worldX);
+  const flip = (v: number): Key => (upright ? { x: 1, y: v } : { x: v, y: 1 });
+  const turn = t(0.66), back = t(0.86);
+  const ks: Key[] = [{ ...flip(1), curve: 'stepped' }, { time: r(turn), ...flip(-1), curve: 'stepped' }, { time: r(back), ...flip(1) }];
+  const bk = ((a.bones ??= {})[R.head] ??= {});
+  // The breathing pass may have scaled the head already; the turn replaces it.
+  bk.scale = ks;
+  return true;
 }
 
 function blink(a: AnimationData, R: HumanRoles, at: number, d: number): boolean {

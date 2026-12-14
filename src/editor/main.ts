@@ -74,7 +74,7 @@ function renderToolbar() {
       null,
       ['사람 뼈대 틀 넣기…', () => humanRigDialog(ed)],
       ['그림에 사람 뼈대 맞추기…', () => fitArtDialog(ed)],
-      ['자동 동작 만들기 (대기, 걷기, 뛰기, 전투, 공격, 막기, 점프, 앉기, 쓰러지기)…', () => motionDialog(ed)],
+      ['자동 동작 만들기 (대기, 둘러보기, 걷기, 뛰기, 전투, 공격, 막기, 점프, 앉기, 쓰러지기)…', () => motionDialog(ed)],
       ['캐릭터 좌우 뒤집기 (모든 동작 포함)', () => {
         let notes: string[] = [];
         ed.edit('좌우 뒤집기', () => { notes = mirrorSkeleton(ed.doc).notes; });
