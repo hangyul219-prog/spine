@@ -196,3 +196,5 @@ button.on.preview { background: #1f5a3c; border-color: #3fbf7f; }
 .pv-skins > summary { cursor: pointer; padding: 2px 8px; border: 1px solid #3a4658; border-radius: 4px; list-style: none; white-space: nowrap; }
 .pv-skins[open] > summary { background: #2a3442; }
 .pv-skinlist { position: absolute; top: 100%; right: 0; z-index: 30; background: #1b222c; border: 1px solid #3a4658; border-radius: 4px; padding: 6px 8px; display: flex; flex-direction: column; gap: 3px; min-width: 140px; max-height: 260px; overflow: auto; }
+.list-row button.warn { border-color: var(--warn); color: var(--warn); font-size: 11px; padding: 1px 5px; }
+.warn-text { color: var(--warn); }

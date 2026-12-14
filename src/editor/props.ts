@@ -4,6 +4,7 @@ import { josa } from '../model/korean';
 import { colorHex, defaultSkin, findSkin, imagePath, isMesh, isRegion, isWeighted, uniqueName, type Inherit, type MeshAttachment, type RegionAttachment, type SpineDoc } from '../model/doc';
 import { autoWeights, gridMesh, outlineMesh, readWeights, unweight, type BoneLike } from '../model/mesh';
 import { weightTable } from '../model/weights';
+import { placeholderSkins, skinGaps } from '../model/skins';
 import { setKey } from '../model/keys';
 import { findFrames, seqPath, seqFrame, SEQ_MODES, type SequenceData } from '../model/sequence';
 import { addImageSlot, renameAttachment, renameBone, renameSlot, setSkinBone, setSkinConstraint, slotTaken, splitBone } from '../model/ops';
@@ -89,10 +90,19 @@ export class PropsPanel {
   private skinsSection() {
     const ed = this.ed, doc = ed.doc;
     const list = h('div', { class: 'list' });
+    const gaps = skinGaps(doc);
     for (const sk of doc.skins ?? []) {
       const active = (ed.skin ?? 'default') === sk.name;
+      const gap = gaps.get(sk.name) ?? [];
       list.append(h('div', { class: 'list-row' + (active ? ' sel' : '') },
         h('span', { class: 'grow', onclick: () => { ed.skin = sk.name === 'default' ? null : sk.name; ed.rebuild(); ed.emit('skin'); } }, (active ? '● ' : '○ ') + sk.name),
+        gap.length ? button(`빈칸 ${gap.length}`, () => {
+          ed.skin = sk.name; ed.rebuild();
+          ed.select({ kind: 'slot', name: gap[0].slot });
+          const names = gap.slice(0, 6).map((g) => g.slot === g.key ? g.slot : `${g.slot}/${g.key}`);
+          toast(`스킨 ${sk.name}에 빠진 자리: ${names.join(', ')}${gap.length > 6 ? ` 외 ${gap.length - 6}개` : ''}. 다른 스킨에는 있어서 이 스킨일 때 비어 보여요.`);
+          ed.emit('skin');
+        }, { class: 'warn', title: '다른 스킨에는 이미지가 있는데 이 스킨에는 없는 자리예요. 눌러서 첫 자리로 가요' }) : null,
         sk.name === 'default' ? null : button('이름', async () => {
           const n = await ask('스킨 이름 바꾸기', sk.name); if (!n || n === sk.name || findSkin(doc, n)) return;
           ed.edit('스킨 이름', () => { renameSkin(doc, sk.name, n); }); if (ed.skin === sk.name) ed.skin = n; ed.rebuild(); ed.emit('skin');
@@ -374,6 +384,7 @@ export class PropsPanel {
     this.body.append(this.section(isMesh(a) ? '메시' : isRegion(a) ? '이미지' : a.type,
       textField('이름', key, (v) => { let ok = false; ed.edit('이름', () => { ok = renameAttachment(doc, slot, key, v); }); if (ok) ed.select({ kind: 'attachment', slot, name: v }); }),
       h('div', { class: 'info' }, `슬롯 ${slot} · 스킨 ${skin.name}`),
+      skinCoverage(doc, slot, key),
       // Spine's skin workflow: the same slot and name in the chosen skin replaces this one while that skin is on.
       !anim && ed.skin && ed.skin !== skin.name ? h('div', { class: 'row' }, button(`스킨 ${ed.skin}에 복사해 바꿔 끼우기`, () => {
         const target = findSkin(doc, ed.skin!); if (!target) return;
@@ -940,3 +951,12 @@ async function ask(title: string, value: string): Promise<string | null> {
   return out;
 }
 export { ask, slotTaken };
+
+/** Which skins fill this placeholder and which leave it empty, once the document has skins of its own. */
+function skinCoverage(doc: SpineDoc, slot: string, key: string) {
+  if (!(doc.skins ?? []).some((k) => k.name !== 'default')) return null;
+  const { filled, empty } = placeholderSkins(doc, slot, key);
+  if (filled.length === 1 && filled[0] === 'default') return null;
+  return h('div', { class: 'info skincov' }, `이 자리를 채운 스킨: ${filled.join(', ') || '없음'}`,
+    empty.length ? h('span', { class: 'warn-text' }, ` · 비어 있는 스킨: ${empty.join(', ')}`) : null);
+}
