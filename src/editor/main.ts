@@ -123,7 +123,8 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && ed.mode === 'preview') { e.preventDefault(); ed.playing = !ed.playing; preview.render(); return; }
   if (e.code === 'Space' && ed.mode === 'animate') { e.preventDefault(); timeline.togglePlay(); return; }
   if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); del(); return; }
-  if (k === 'k' && ed.mode === 'animate' && ed.sel?.kind === 'bone') { const n = ed.sel.name; ed.edit('키', () => ed.keyBone(n, ['rotate', 'translate', 'scale'])); return; }
+  if (k === 'g' && !e.ctrlKey && !e.metaKey && ed.mode === 'animate') { timeline.toggleGraph(); return; }
+  if (k === 'k' && ed.mode === 'animate') { if (!ed.keyNow(ed.sel?.kind === 'bone' ? ed.sel.name : undefined)) toast('키를 넣을 뼈를 고르세요.'); return; }
   if (e.key === ',' ) { ed.setTime(Math.max(0, ed.time - 1 / ed.fps)); return; }
   if (e.key === '.') { ed.setTime(ed.time + 1 / ed.fps); return; }
   if (e.key === 'Home') { ed.setTime(0); return; }

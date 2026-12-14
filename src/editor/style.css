@@ -112,6 +112,16 @@ input[type=color] { padding: 0; width: 32px; height: 22px; }
 .tl-curve-title { font-weight: 600; margin-bottom: 4px; }
 .presets { display: flex; flex-wrap: wrap; gap: 2px; }
 .presets button { font-size: 11px; padding: 1px 5px; }
+.tl-bar button.warn { border-color: var(--warn); color: var(--warn); }
+.tl-unkeyed { color: #ff9a3c; font-size: 12px; }
+.graph { flex: 1; display: flex; min-width: 0; overflow: hidden; }
+.graph-list { width: 190px; flex: none; overflow: auto; border-right: 1px solid var(--line); padding: 4px 6px; font-size: 12px; }
+.graph-chan { display: flex; align-items: center; gap: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 20px; }
+.graph-chan .swatch { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+.graph-tools { margin-top: 6px; gap: 3px; flex-wrap: wrap; }
+.graph-tools button { font-size: 11px; padding: 1px 6px; }
+.graph-wrap { flex: 1; position: relative; overflow: hidden; }
+.graph-canvas { display: block; cursor: crosshair; }
 .curve-canvas { display: block; margin-top: 4px; cursor: crosshair; }
 
 .modal-back { position: fixed; inset: 0; background: #0009; display: flex; align-items: center; justify-content: center; z-index: 100; }

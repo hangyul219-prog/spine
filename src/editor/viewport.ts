@@ -288,13 +288,15 @@ export class Viewport {
   private drawBones() {
     const ed = this.ed, sk = ed.sk, c = this.ctx;
     const selName = ed.sel?.kind === 'bone' ? ed.sel.name : null;
+    const unkeyed = new Set(ed.mode === 'animate' ? ed.unkeyedBones : []);
     for (const b of sk.bones) {
       const [x, y] = this.toScreen(b.worldX, b.worldY);
       const [tx, ty] = this.toScreen(...b.tip());
       const len = Math.hypot(tx - x, ty - y);
       const isSel = b.data.name === selName, inMulti = ed.multi.includes(b.data.name);
       const base = (b.data.color as string | undefined) ? '#' + (b.data.color as string).slice(0, 6) : '#c8ced9';
-      const col = isSel ? '#5fb3ff' : inMulti ? '#8fd0ff' : base;
+      // Orange: posed with auto key off and not keyed yet.
+      const col = unkeyed.has(b.data.name) ? '#ff9a3c' : isSel ? '#5fb3ff' : inMulti ? '#8fd0ff' : base;
       if (b.parent) {
         const [px, py] = this.toScreen(b.parent.worldX, b.parent.worldY);
         c.strokeStyle = 'rgba(200,206,217,0.15)'; c.beginPath(); c.moveTo(px, py); c.lineTo(x, y); c.stroke();

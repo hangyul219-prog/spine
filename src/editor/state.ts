@@ -147,8 +147,14 @@ export class Editor {
       this.previewClock += physicsDt;
       this.previewState.update(physicsDt);
       this.previewState.apply(sk);
-    } else if (this.mode === 'animate' && this.current) applyAnimation(sk, this.current, this.time);
-    else sk.setToSetup();
+    } else if (this.mode === 'animate' && this.current) {
+      applyAnimation(sk, this.current, this.time);
+      // With auto key off, posed-but-not-keyed bones hold their pose until the time moves or K keys them.
+      if (this.unkeyed.size) {
+        if (this.unkeyedAt !== this.anim + '@' + this.time) this.unkeyed.clear();
+        else for (const [name, f] of this.unkeyed) { const b = sk.boneByName.get(name); if (b) Object.assign(b, f); }
+      }
+    } else sk.setToSetup();
     sk.physicsDelta = physicsDt;
     sk.updateWorld();
   }
@@ -189,6 +195,7 @@ export class Editor {
     if (!s) return;
     this.redo.push(JSON.stringify(this.doc));
     this.doc = JSON.parse(s);
+    this.unkeyed.clear();
     this.fixRefs();
     this.rebuild();
     this.emit('doc:undo');
@@ -297,10 +304,29 @@ export class Editor {
     return (a.slots[slot] ??= {});
   }
 
-  /** Writes keys for a bone's current local pose at the current time. */
-  keyBone(name: string, which: ('rotate' | 'translate' | 'scale' | 'shear')[]) {
+  /** When off, posing a bone in animate mode only previews until K (or 키 넣기) writes the key. */
+  autoKey = true;
+  /** Bones posed without a key, with the local values to hold, valid only at unkeyedAt (anim@time). */
+  unkeyed = new Map<string, Partial<Record<'rotation' | 'x' | 'y' | 'scaleX' | 'scaleY' | 'shearX' | 'shearY', number>>>();
+  private unkeyedAt = '';
+
+  /** Writes keys for a bone's current local pose at the current time (or just holds the pose when auto key is off). */
+  keyBone(name: string, which: ('rotate' | 'translate' | 'scale' | 'shear')[], force = false) {
     const b = this.sk.boneByName.get(name);
     if (!b || !this.current) return;
+    if (!this.autoKey && !force) {
+      const at = this.anim + '@' + this.time;
+      if (this.unkeyedAt !== at) { this.unkeyed.clear(); this.unkeyedAt = at; }
+      const f = this.unkeyed.get(name) ?? {};
+      for (const w of which) {
+        if (w === 'rotate') f.rotation = b.rotation;
+        if (w === 'translate') { f.x = b.x; f.y = b.y; }
+        if (w === 'scale') { f.scaleX = b.scaleX; f.scaleY = b.scaleY; }
+        if (w === 'shear') { f.shearX = b.shearX; f.shearY = b.shearY; }
+      }
+      this.unkeyed.set(name, f);
+      return;
+    }
     const d = b.data, tls = this.boneKeys(name), t = this.time;
     for (const w of which) {
       const keys = (tls[w] ??= []);
@@ -311,6 +337,28 @@ export class Editor {
     }
     // Split timelines (translatex etc.) would add on top; fold them in so the new key shows what you see.
     for (const s of ['translatex', 'translatey', 'scalex', 'scaley', 'shearx', 'sheary']) if (tls[s] && which.some((w) => s.startsWith(w))) delete tls[s];
+  }
+
+  /** Bones that have an unkeyed pose at this moment. */
+  get unkeyedBones() { return this.unkeyedAt === this.anim + '@' + this.time ? [...this.unkeyed.keys()] : []; }
+
+  /** K: keys every unkeyed pose, plus the selected bone's rotate/translate/scale (or just the given bone). */
+  keyNow(bone?: string, which: ('rotate' | 'translate' | 'scale' | 'shear')[] = ['rotate', 'translate', 'scale']) {
+    const pending = this.unkeyedBones.map((n) => [n, this.unkeyed.get(n)!] as const);
+    if (!bone && !pending.length) return false;
+    this.edit('키', () => {
+      for (const [n, f] of pending) {
+        const w: ('rotate' | 'translate' | 'scale' | 'shear')[] = [];
+        if ('rotation' in f) w.push('rotate');
+        if ('x' in f) w.push('translate');
+        if ('scaleX' in f) w.push('scale');
+        if ('shearX' in f) w.push('shear');
+        this.keyBone(n, w, true);
+      }
+      if (bone) this.keyBone(bone, which, true);
+      this.unkeyed.clear();
+    });
+    return true;
   }
 
   /** Physics springs need a stepped pose each frame while playing. */

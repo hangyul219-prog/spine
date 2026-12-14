@@ -1,5 +1,6 @@
 // Timeline: animation list, playback, dopesheet (select / move / delete keys) and the curve editor.
 
+import { GraphView } from './graph';
 import { uniqueName, type Key } from '../model/doc';
 import { curveAt, deleteKeys, EPS, moveKeys, PRESETS, setCurve, timelines, type Norm, type TimelineRef } from '../model/keys';
 import type { Editor } from './state';
@@ -26,14 +27,20 @@ export class TimelinePanel {
   private scroll = 0; // frames
   private drag: null | { kind: 'scrub' | 'move' | 'box'; x0: number; y0: number; frames0: number; moved: boolean; x1?: number; y1?: number } = null;
   private collapsed = new Set<string>();
+  private area: HTMLElement;
+  graph: GraphView;
+  showGraph = false;
 
   constructor(private ed: Editor) {
-    const area = h('div', { class: 'tl-area' }, this.labels, h('div', { class: 'tl-canvas-wrap' }, this.canvas));
-    this.wrap.append(area, this.curveBox);
+    this.area = h('div', { class: 'tl-area' }, this.labels, h('div', { class: 'tl-canvas-wrap' }, this.canvas));
+    this.graph = new GraphView(ed);
+    this.graph.el.style.display = 'none';
+    this.wrap.append(this.area, this.graph.el, this.curveBox);
     this.el.append(this.bar, this.wrap);
     ed.on((why) => {
-      if (why === 'time' || why === 'pose') { this.draw(); return; }
+      if (why === 'time' || why === 'pose') { this.draw(); if (this.showGraph) this.graph.draw(); return; }
       this.renderBar(); this.buildRows(); this.draw(); this.renderCurve();
+      if (this.showGraph) this.graph.refresh();
     });
     new ResizeObserver(() => this.draw()).observe(this.canvas.parentElement!);
     this.bindCanvas();
@@ -69,9 +76,22 @@ export class TimelinePanel {
       button('키 삭제', () => this.deleteSelected(), { disabled: !ed.selKeys.size, title: 'Delete' }),
       button('키 복사', () => this.copyKeys(), { disabled: !ed.selKeys.size, title: 'Ctrl+C' }),
       button('붙여넣기', () => this.pasteKeys(), { disabled: !clipboard.length, title: 'Ctrl+V (지금 시간에)' }),
+      h('span', { class: 'sep' }),
+      button(this.showGraph ? '그래프 ✓' : '그래프', () => this.toggleGraph(), { title: '키 값을 시간에 따른 곡선으로 보고 직접 끌어 고쳐요 (G)', class: this.showGraph ? 'on' : '' }),
+      button(ed.autoKey ? '자동 키 켬' : '자동 키 끔', () => { ed.autoKey = !ed.autoKey; if (ed.autoKey) ed.unkeyed.clear(); ed.pose(); ed.emit('ui'); },
+        { title: '켜면 뼈를 움직이는 즉시 키가 들어가요. 끄면 K를 누를 때만 들어가요.', class: ed.autoKey ? '' : 'warn' }),
+      h('span', { class: 'tl-unkeyed' }),
       h('span', { class: 'grow' }),
       button('－', () => { this.zoom = Math.max(1, this.zoom / 1.5); this.draw(); }, { title: '타임라인 줄이기' }),
       button('＋', () => { this.zoom = Math.min(60, this.zoom * 1.5); this.draw(); }, { title: '타임라인 늘리기' }));
+  }
+
+  toggleGraph() {
+    this.showGraph = !this.showGraph;
+    this.area.style.display = this.showGraph ? 'none' : '';
+    this.graph.el.style.display = this.showGraph ? '' : 'none';
+    if (this.showGraph) this.graph.refresh(); else this.draw();
+    this.renderBar();
   }
 
   togglePlay() {
@@ -211,6 +231,8 @@ export class TimelinePanel {
     // Frame label in the bar.
     const fl = this.bar.querySelector('.tl-frame');
     if (fl) fl.textContent = `${Math.round(ed.time * fps)} / ${dur}`;
+    const uk = this.bar.querySelector('.tl-unkeyed'), n = ed.mode === 'animate' ? ed.unkeyedBones.length : 0;
+    if (uk) uk.textContent = n ? `키 안 넣은 변경 ${n}개 (K로 넣기)` : '';
     const pb = this.bar.querySelector('.play');
     if (pb) pb.textContent = ed.playing ? '⏸' : '▶';
   }

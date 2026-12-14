@@ -155,9 +155,9 @@ export class PropsPanel {
         numField('기울기 X', src.shearX, set('기울기', 'shear', (t, v) => { t.shearX = v; })),
         numField('기울기 Y', src.shearY, set('기울기', 'shear', (t, v) => { t.shearY = v; }))),
       anim ? h('div', { class: 'row' },
-        button('키 넣기 (K)', () => ed.edit('키', () => ed.keyBone(name, ['rotate', 'translate', 'scale'])), { class: 'primary' }),
-        button('회전만', () => ed.edit('키', () => ed.keyBone(name, ['rotate']))),
-        button('이동만', () => ed.edit('키', () => ed.keyBone(name, ['translate'])))) : null,
+        button('키 넣기 (K)', () => ed.keyNow(name), { class: 'primary' }),
+        button('회전만', () => ed.edit('키', () => ed.keyBone(name, ['rotate'], true))),
+        button('이동만', () => ed.edit('키', () => ed.keyBone(name, ['translate'], true)))) : null,
       anim ? null : selectField('물려받기', d.inherit ?? 'normal', INHERITS, (v) => ed.edit('물려받기', () => { if (v === 'normal') delete d.inherit; else d.inherit = v as Inherit; }))));
     if (!anim) this.body.append(this.section('이 뼈에 이미지 넣기', this.imagePicker((img) => {
       const e = ed.images.get(img)!;
