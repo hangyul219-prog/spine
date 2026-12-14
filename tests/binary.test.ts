@@ -28,6 +28,8 @@ describe.skipIf(!samples.length)('binary .skel against the official examples', (
       const first = readSkel(bytes(`${s.dir}/${s.name}.skel`));
       const again = readSkel(writeSkel(first, s.v));
       delete first.skeleton.hash; delete again.skeleton.hash;
+      // 4.3 is written from the editor's 4.2 model, so compare what the two files play like.
+      if (s.v === '4.3') { expectSameDoc(importJson(first).doc, importJson(again).doc, 0.01, `${s.v}/${s.name} again`); return; }
       expect(again).toEqual(first);
     });
   }

@@ -3,7 +3,7 @@
 // exportJson do every upgrade and downgrade, exactly as they do for .json files.
 
 import { readSkel21, writeSkel21 } from './binary21';
-import { parseVersion } from './versions';
+import { importJson, parseVersion } from './versions';
 
 const INHERIT = ['normal', 'onlyTranslation', 'noRotationOrReflection', 'noScale', 'noScaleOrReflection'];
 const BLEND = ['normal', 'additive', 'multiply', 'screen'];
@@ -43,9 +43,9 @@ const countWeighted = (v: number[]) => { let n = 0; for (let i = 0; i < v.length
 /** Version code: 307, 308, 400, 401, 402. */
 type Code = number;
 const code = (v: string): Code => { const p = parseVersion(v); return p ? p[0] * 100 + p[1] : 0; };
-const FULL: Record<number, string> = { 307: '3.7.94', 308: '3.8.99', 400: '4.0.64', 401: '4.1.24', 402: '4.2.43' };
+const FULL: Record<number, string> = { 307: '3.7.94', 308: '3.8.99', 400: '4.0.64', 401: '4.1.24', 402: '4.2.43', 403: '4.3.00' };
 /** Versions this module reads and writes as binary. */
-export const SKEL_VERSIONS = ['4.2', '4.1', '4.0', '3.8', '3.7', '2.1'] as const;
+export const SKEL_VERSIONS = ['4.3', '4.2', '4.1', '4.0', '3.8', '3.7', '2.1'] as const;
 
 // ---------------------------------------------------------------- reading
 
@@ -862,6 +862,8 @@ export function writeSkel(json: any, version: string, opts: { nonessential?: boo
   const c = code(version);
   if (c >= 200 && c < 300) return writeSkel21(json, { nonessential: opts.nonessential ?? true });
   if (!FULL[c]) throw new Error(`스파인 ${version} 바이너리는 쓸 수 없어요. ${SKEL_VERSIONS.join(', ')} 중에서 골라 주세요.`);
+  // 4.3 JSON keeps one constraint list; the writer works from the 4.2 shape and lays it out the 4.3 way.
+  if (c >= 403 && Array.isArray(json.constraints)) json = { ...importJson(json).doc, skeleton: { ...json.skeleton } };
   return new SkelWriter(json, c, opts.nonessential ?? true).write();
 }
 
@@ -875,6 +877,7 @@ class SkelWriter {
   physics = new Map<string, number>();
   skinIndex = new Map<string, number>();
   events = new Map<string, { i: number; audio: boolean; data: any }>();
+  curSlot = 0;
 
   constructor(private j: any, private c: Code, private ne: boolean) {}
 
@@ -888,8 +891,9 @@ class SkelWriter {
   write(): Uint8Array {
     const { j, c } = this;
     // The body goes first because it fills the string table, which the header carries.
-    this.writeBones(); this.writeSlots(); this.writeIk(); this.writeTransform(); this.writePath();
-    if (c >= 402) this.writePhysics();
+    this.writeBones(); this.writeSlots();
+    if (c >= 403) this.writeConstraints43();
+    else { this.writeIk(); this.writeTransform(); this.writePath(); if (c >= 402) this.writePhysics(); }
     this.writeSkins(); this.writeEvents();
     const anims = ent<any>(j.animations);
     this.o.varint(anims.length);
@@ -926,13 +930,15 @@ class SkelWriter {
       o.str(b.name);
       if (i > 0) o.varint(this.idx(this.bones, b.parent, '부모 뼈'));
       o.f32(b.rotation); o.f32(b.x); o.f32(b.y); o.f32(num(b.scaleX, 1)); o.f32(num(b.scaleY, 1));
-      o.f32(b.shearX); o.f32(b.shearY); o.f32(b.length);
+      o.f32(b.shearX); o.f32(b.shearY);
+      if (c < 403) o.f32(b.length);
       const mode = Math.max(0, INHERIT.indexOf(b.inherit ?? b.transform ?? 'normal'));
       if (c >= 402) o.byte(mode); else o.varint(mode);
+      if (c >= 403) o.f32(b.length);
       if (c >= 308) o.bool(b.skin);
       if (this.ne) {
         o.i32(fromHex(b.color, 0x989898ff | 0));
-        if (c >= 402) { o.str(b.icon ?? null); o.bool(b.visible !== false); }
+        if (c >= 402) { o.str(b.icon ?? null); if (c >= 403) { o.f32(1); o.f32(0); } o.bool(b.visible !== false); }
       }
     });
   }
@@ -1055,6 +1061,73 @@ class SkelWriter {
     });
   }
 
+  /** Spine 4.3: every constraint in one list, in the order they run. Indices in skins and timelines count in it. */
+  private writeConstraints43() {
+    const { j, o } = this;
+    const all: { type: 'ik' | 'transform' | 'path' | 'physics'; c: any; i: number }[] = [];
+    for (const type of ['ik', 'transform', 'path', 'physics'] as const) for (const c of j[type] ?? []) all.push({ type, c, i: all.length });
+    all.sort((a, b) => num(a.c.order) - num(b.c.order) || a.i - b.i);
+    o.varint(all.length);
+    all.forEach(({ type, c: k }, index) => {
+      this[type].set(k.name, index);
+      o.str(k.name);
+      if (type === 'ik') {
+        o.byte(0);
+        this.boneList(k.bones); o.varint(this.idx(this.bones, k.target, 'IK 대상 뼈'));
+        const mix = num(k.mix, 1), soft = num(k.softness);
+        let f = (k.skin ? 1 : 0) | (k.uniform ? 2 : 0) | (k.bendPositive === false ? 4 : 0) | (k.compress ? 8 : 0) | (k.stretch ? 16 : 0);
+        if (mix !== 0) f |= mix !== 1 ? 96 : 32;
+        if (soft) f |= 128;
+        o.byte(f);
+        if (f & 2) o.byte(1); // uniform scaleY
+        if (f & 64) o.f32(mix);
+        if (f & 128) o.f32(soft);
+      } else if (type === 'transform') {
+        o.byte(2);
+        this.boneList(k.bones); o.varint(this.idx(this.bones, k.target, '변형 대상 뼈'));
+        // Each of the six properties drives itself, which is what a 4.2 transform constraint does.
+        o.byte((k.skin ? 1 : 0) | (k.local ? 6 : 0) | (k.relative ? 8 : 0) | (6 << 5));
+        for (let p = 0; p < 6; p++) { o.byte(p); o.f32(0); o.byte(1); o.byte(p); o.f32(0); o.f32(1); o.f32(1); }
+        const offs = ['rotation', 'x', 'y', 'scaleX', 'scaleY', 'shearY'].map((n) => num(k[n]));
+        let g = 0; offs.forEach((v, q) => { if (v) g |= 1 << q; });
+        o.byte(g); for (const v of offs) if (v) o.f32(v);
+        const mixX = num(k.mixX, 1), mixScaleX = num(k.mixScaleX, 1);
+        o.byte(63);
+        for (const v of [num(k.mixRotate, 1), mixX, num(k.mixY, mixX), mixScaleX, num(k.mixScaleY, mixScaleX), num(k.mixShearY, 1)]) o.f32(v);
+      } else if (type === 'path') {
+        o.byte(1);
+        this.boneList(k.bones); o.varint(this.idx(this.slots, k.target, '패스 대상 슬롯'));
+        const pm = Math.max(0, POSITION.indexOf(k.positionMode ?? 'percent'));
+        const sm = Math.max(0, SPACING.indexOf(k.spacingMode ?? 'length'));
+        const rm = Math.max(0, ROTATE.indexOf(k.rotateMode ?? 'tangent'));
+        const rot = num(k.rotation);
+        o.byte((k.skin ? 1 : 0) | (pm << 1) | (sm << 2) | (rm << 4) | (rot ? 128 : 0)); if (rot) o.f32(rot);
+        const mx = num(k.mixX, 1);
+        o.f32(k.position); o.f32(k.spacing); o.f32(num(k.mixRotate, 1)); o.f32(mx); o.f32(num(k.mixY, mx));
+      } else {
+        o.byte(3);
+        o.varint(this.idx(this.bones, k.bone, '물리 뼈'));
+        const opt = [num(k.x), num(k.y), num(k.rotate), num(k.scaleX), num(k.shearX)];
+        const limit = num(k.limit, 5000), mass = num(k.mass, 1);
+        let f = k.skin ? 1 : 0;
+        opt.forEach((v, q) => { if (v) f |= 2 << q; });
+        if (limit !== 5000) f |= 64;
+        if (mass !== 1) f |= 128;
+        o.byte(f); for (const v of opt) if (v) o.f32(v);
+        if (f & 64) o.f32(limit);
+        o.byte(Math.max(1, Math.min(255, Math.round(num(k.fps, 60)))));
+        o.f32(num(k.inertia, 1)); o.f32(num(k.strength, 100)); o.f32(num(k.damping, 1));
+        if (f & 128) o.f32(1 / (mass || 1));
+        o.f32(k.wind); o.f32(k.gravity);
+        let g = 0;
+        PHYS_GLOBAL.forEach((n, q) => { if (k[n + 'Global']) g |= 1 << q; });
+        const mix = num(k.mix, 1);
+        if (mix !== 1) g |= 128;
+        o.byte(g); if (g & 128) o.f32(mix);
+      }
+    });
+  }
+
   private writeSkins() {
     const { j, c, o } = this;
     const skins: any[] = Array.isArray(j.skins) ? j.skins : ent<any>(j.skins).map(([name, attachments]) => ({ name, attachments }));
@@ -1076,8 +1149,15 @@ class SkelWriter {
         const list = (names: string[] | undefined, m: Map<string, number>, what: string) => {
           o.varint(names?.length ?? 0); for (const nm of names ?? []) o.varint(this.idx(m, nm, what));
         };
-        list(s.bones, this.bones, '뼈'); list(s.ik, this.ik, 'IK'); list(s.transform, this.transform, '변형 제약'); list(s.path, this.path, '패스 제약');
-        if (c >= 402) list(s.physics, this.physics, '물리 제약');
+        list(s.bones, this.bones, '뼈');
+        if (c >= 403) {
+          const cons = [...(s.ik ?? []).map((n: string) => this.idx(this.ik, n, 'IK')), ...(s.transform ?? []).map((n: string) => this.idx(this.transform, n, '변형 제약')),
+            ...(s.path ?? []).map((n: string) => this.idx(this.path, n, '패스 제약')), ...(s.physics ?? []).map((n: string) => this.idx(this.physics, n, '물리 제약'))].sort((p, q) => p - q);
+          o.varint(cons.length); for (const x of cons) o.varint(x);
+        } else {
+          list(s.ik, this.ik, 'IK'); list(s.transform, this.transform, '변형 제약'); list(s.path, this.path, '패스 제약');
+          if (c >= 402) list(s.physics, this.physics, '물리 제약');
+        }
       }
       const slots = usable(s);
       o.varint(slots.length);
@@ -1088,7 +1168,7 @@ class SkelWriter {
   private writeSkinSlots(slots: [string, any][]) {
     const { o } = this;
     for (const [slot, atts] of slots) {
-      o.varint(this.slots.get(slot)!);
+      o.varint(this.curSlot = this.slots.get(slot)!);
       const list = ent<any>(atts);
       o.varint(list.length);
       for (const [key, a] of list) { this.ref(key); this.writeAttachment(key, a); }
@@ -1104,6 +1184,7 @@ class SkelWriter {
     if (writeCount) o.varint(vertexCount);
     if (!flagged) o.bool(weighted);
     if (!weighted) { for (let i = 0; i < vertexCount * 2; i++) o.f32(v[i]); return; }
+    if (this.c >= 403) { let n = 0; for (let i = 0; i < v.length; i += 1 + v[i] * 4) n += 1 + v[i]; o.varint(n); }
     for (let i = 0; i < v.length;) {
       const bc = v[i++]; o.varint(bc);
       for (let k = 0; k < bc; k++) { o.varint(v[i++]); o.f32(v[i++]); o.f32(v[i++]); o.f32(v[i++]); }
@@ -1156,12 +1237,14 @@ class SkelWriter {
           this.vertices(v, vcount, true, true);
           for (const u of a.uvs ?? []) o.f32(u);
           this.shorts(tris, false);
+          if (c >= 403) o.varint(0); // no other slots' deform timelines
           if (ne) { this.shorts(a.edges ?? [], true); o.f32(a.width); o.f32(a.height); }
           return;
         }
         case 'linkedmesh':
           head((path ? 16 : 0) | (color !== -1 ? 32 : 0) | (a.sequence ? 64 : 0) | (inherit ? 128 : 0));
           if (path) o.ref(path); if (color !== -1) o.i32(color); if (a.sequence) this.sequence(a.sequence);
+          if (c >= 403) o.varint(this.curSlot); // source mesh is in the same slot
           o.varint(this.skinIndex.get(a.skin ?? 'default') ?? 0);
           o.ref(a.parent);
           if (ne) { o.f32(a.width); o.f32(a.height); }
@@ -1401,6 +1484,8 @@ class SkelWriter {
       }
     }
 
+    if (c >= 403) o.varint(0); // slider timelines
+
     type Entry = { att: string; type: number; keys: any[] };
     const bySkin = new Map<string, Map<string, Entry[]>>();
     const src = c >= 401 ? a.attachments : a.deform;
@@ -1451,6 +1536,8 @@ class SkelWriter {
       for (const x of offs) { o.varint(this.slots.get(x.slot)!); o.varint(num(x.offset)); }
     }
 
+    if (c >= 403) o.varint(0); // draw order folder timelines
+
     const evs: any[] = (a.events ?? []).filter((k: any) => this.events.has(k.name));
     o.varint(evs.length); if (evs.length) count++;
     for (const k of evs) {
@@ -1463,6 +1550,7 @@ class SkelWriter {
       if (e.audio) { o.f32(num(k.volume, num(e.data.volume, 1))); o.f32(num(k.balance, num(e.data.balance))); }
     }
 
+    if (c >= 403 && this.ne) o.i32(-1); // colour in the editor
     this.o = saved;
     if (c >= 400) saved.varint(count);
     saved.append(o);
