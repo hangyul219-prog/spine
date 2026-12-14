@@ -8,7 +8,8 @@ import { refreshPathLengths, vertexCountOf } from '../model/shapes';
 import { distToSegment, shapeGeometry, slotGeometry, uvAt, type Geo } from './geometry';
 import { GLRenderer, type View } from './gl';
 import { compensator } from './compensate';
-import { addVertexAt, featherAt } from './meshtools';
+import { addVertexAt, featherAt, sculptPoints } from './meshtools';
+import { neighbours } from '../model/weights';
 import { round, type Editor } from './state';
 import { moveSlotToBone } from './tree';
 
@@ -194,6 +195,7 @@ export class Viewport {
       if (b) { const [x, y] = this.toScreen(b.worldX, b.worldY); c.strokeStyle = 'rgba(95,179,255,0.35)'; c.beginPath(); c.arc(x, y, 42, 0, 7); c.stroke(); }
     }
     if (ed.tool === 'mesh' && g && ed.softRadius > 0) { c.strokeStyle = 'rgba(255,200,80,0.5)'; c.setLineDash([4, 4]); c.beginPath(); c.arc(this.mouse.x, this.mouse.y, ed.softRadius, 0, 7); c.stroke(); c.setLineDash([]); }
+    if (ed.tool === 'mesh' && g && ed.sculpt) { c.strokeStyle = 'rgba(120,220,255,0.7)'; c.beginPath(); c.arc(this.mouse.x, this.mouse.y, this.brush.size, 0, 7); c.stroke(); }
     if (ed.tool === 'weights' && g) { c.strokeStyle = 'rgba(255,255,255,0.6)'; c.beginPath(); c.arc(this.mouse.x, this.mouse.y, this.brush.size, 0, 7); c.stroke(); }
     if (this.drag?.kind === 'create' || (this.pendingBone && ed.tool === 'create')) {
       const d = this.drag?.data ?? this.pendingBone!;
@@ -441,6 +443,12 @@ export class Viewport {
     if ((tool === 'mesh' || tool === 'weights') && this.selectedMeshGeo() && !(tool === 'weights' && this.selectedMeshGeo()!.shape)) {
       const g = this.selectedMeshGeo()!;
       if (tool === 'weights') { this.drag = { kind: 'paint', sx, sy, wx, wy, data: { g } }; ed.begin(); this.paint(g, sx, sy, e.altKey); return; }
+      if (tool === 'mesh' && ed.sculpt) {
+        this.drag = { kind: 'sculpt', sx, sy, wx, wy, data: { g, verts: Float32Array.from(g.verts), cur: Float32Array.from(g.verts), deform: g.slot.deform?.slice() ?? null, nb: neighbours(Array.from(g.tris), g.verts.length / 2).map((s) => [...s]), lx: wx, ly: wy, pinch: e.altKey } };
+        ed.begin();
+        this.sculptStep(this.drag, wx, wy, e.altKey);
+        return;
+      }
       let hit = -1, hd = 8;
       for (let i = 0; i < g.verts.length / 2; i++) { const [x, y] = this.toScreen(g.verts[i * 2], g.verts[i * 2 + 1]); const d = Math.hypot(x - sx, y - sy); if (d < hd) { hd = d; hit = i; } }
       if (hit >= 0) {
@@ -524,6 +532,7 @@ export class Viewport {
     if (d.kind === 'create' || d.kind === 'box') return;
     if (d.kind === 'paint') { this.paint(d.data.g, sx, sy, e.altKey); return; }
     if (d.kind === 'verts') { this.moveVerts(d, wx, wy); return; }
+    if (d.kind === 'sculpt') { this.sculptStep(d, wx, wy, e.altKey); return; }
     if (d.kind === 'point-move' || d.kind === 'point-rotate') {
       const slot = ed.sk.slotByName.get(d.data.slot), p = slot && (ed.sk.attachment(slot) as any);
       if (!p) return;
@@ -626,26 +635,42 @@ export class Viewport {
   }
 
   private moveVerts(d: NonNullable<Viewport['drag']>, wx: number, wy: number) {
+    const dx = wx - d.wx, dy = wy - d.wy;
+    this.offsetVerts(d, (d.data.moving as [number, number][]).map(([i, f]) => [i, dx * f, dy * f]));
+  }
+
+  /** One brush step: moves the drag's working copy of the points (world space), then writes the total change. */
+  private sculptStep(d: NonNullable<Viewport['drag']>, wx: number, wy: number, alt: boolean) {
+    const ed = this.ed, cur: Float32Array = d.data.cur, n = cur.length / 2;
+    const r = this.brush.size / this.cam.zoom, str = this.brush.strength;
+    const sdx = wx - d.data.lx, sdy = wy - d.data.ly;
+    d.data.lx = wx; d.data.ly = wy;
+    if (ed.sculpt) sculptPoints(cur, ed.sculpt, wx, wy, sdx, sdy, r, str, alt, d.data.nb);
+    const start: Float32Array = d.data.verts, out: [number, number, number][] = [];
+    for (let i = 0; i < n; i++) { const ox = cur[i * 2] - start[i * 2], oy = cur[i * 2 + 1] - start[i * 2 + 1]; if (ox || oy) out.push([i, ox, oy]); }
+    if (out.length) this.offsetVerts(d, out);
+  }
+
+  /** Writes points moved by a world offset each, counted from the drag's start: setup mesh points, or a deform key. */
+  private offsetVerts(d: NonNullable<Viewport['drag']>, moved: [number, number, number][]) {
     const ed = this.ed, g: Geo = d.data.g;
     const slot = ed.sk.slotByName.get(g.slot.data.name)!;
     const m = ed.sk.attachment(slot) as MeshAttachment;
     const nv = vertexCountOf(m), weighted = isWeighted(m, nv);
-    const dx = wx - d.wx, dy = wy - d.wy;
     const start: Float32Array = d.data.verts;
-    const moving: [number, number][] = d.data.moving;
     if (ed.mode === 'setup') {
       if (!weighted) {
-        for (const [i, f] of moving) {
-          const [lx, ly] = slot.bone.worldToLocal(start[i * 2] + dx * f, start[i * 2 + 1] + dy * f);
+        for (const [i, ox, oy] of moved) {
+          const [lx, ly] = slot.bone.worldToLocal(start[i * 2] + ox, start[i * 2 + 1] + oy);
           m.vertices[i * 2] = round(lx); m.vertices[i * 2 + 1] = round(ly);
         }
       } else {
         const ws = readWeights(m, nv);
         d.data.ws0 ??= readWeights(m, nv).map((l) => l.map((q) => ({ ...q })));
-        for (const [i, f] of moving) ws[i] = d.data.ws0[i].map((q: any) => {
+        for (const [i, ox, oy] of moved) ws[i] = d.data.ws0[i].map((q: any) => {
           const b = ed.sk.bones[q.bone];
           const [bx, by] = b.localToWorld(q.x, q.y);
-          const [lx, ly] = b.worldToLocal(bx + dx * f, by + dy * f);
+          const [lx, ly] = b.worldToLocal(bx + ox, by + oy);
           return { ...q, x: lx, y: ly };
         });
         m.vertices = writeWeights(ws);
@@ -658,23 +683,23 @@ export class Viewport {
       const base: number[] = d.data.deform?.length === len ? d.data.deform : new Array(len).fill(0);
       const def = base.slice();
       if (!weighted) {
-        for (const [i, f] of moving) {
+        for (const [i, ox, oy] of moved) {
           const bx = m.vertices[i * 2] + base[i * 2], by = m.vertices[i * 2 + 1] + base[i * 2 + 1];
           const [wx0, wy0] = slot.bone.localToWorld(bx, by);
-          const [lx, ly] = slot.bone.worldToLocal(wx0 + dx * f, wy0 + dy * f);
+          const [lx, ly] = slot.bone.worldToLocal(wx0 + ox, wy0 + oy);
           def[i * 2] = round(lx - m.vertices[i * 2]); def[i * 2 + 1] = round(ly - m.vertices[i * 2 + 1]);
         }
       } else {
         const ws = readWeights(m, nv);
         let f = 0;
-        const factor = new Map(moving);
+        const offset = new Map(moved.map(([i, ox, oy]) => [i, [ox, oy]]));
         ws.forEach((inf, i) => {
-          const k = factor.get(i) ?? 0;
+          const k = offset.get(i);
           for (const q of inf) {
             if (k) {
               const b = ed.sk.bones[q.bone];
               // Move each influence by the same world delta in its bone's frame.
-              const [ox, oy] = b.localToWorld(0, 0), [px, py] = b.worldToLocal(ox + dx * k, oy + dy * k);
+              const [ox, oy] = b.localToWorld(0, 0), [px, py] = b.worldToLocal(ox + k[0], oy + k[1]);
               def[f] = round(base[f] + px); def[f + 1] = round(base[f + 1] + py);
             }
             f += 2;
@@ -783,7 +808,7 @@ export class Viewport {
       });
       return;
     }
-    const labels: Record<string, string> = { rotate: '회전', translate: '이동', scale: '크기', shear: '기울기', length: '뼈 길이', pose: '포즈', verts: '정점 이동', paint: '가중치 칠하기' };
+    const labels: Record<string, string> = { rotate: '회전', translate: '이동', scale: '크기', shear: '기울기', length: '뼈 길이', pose: '포즈', verts: '정점 이동', paint: '가중치 칠하기', sculpt: '메시 붓' };
     ed.commit(labels[d.kind] ?? labels[d.kind.slice(4)] ?? '편집');
   }
 }
@@ -802,3 +827,4 @@ function parseColorSafe(hex: string | undefined, def: number[]): number[] {
   if (!hex || hex.length < 6) return def;
   return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
 }
+

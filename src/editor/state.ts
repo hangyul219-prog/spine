@@ -38,6 +38,8 @@ export class Editor {
   multi: string[] = [];
   /** Soft vertex dragging: points within this many screen pixels of the dragged ones follow with a smooth falloff (0 = off). */
   softRadius = 0;
+  /** Mesh sculpt brush: drag over a mesh to push its points along, puff them out from the brush (Alt pulls in) or even them out. */
+  sculpt: '' | 'push' | 'inflate' | 'smooth' = '';
   mode: Mode = 'setup';
   tool: Tool = 'rotate';
   anim: string | null = null;

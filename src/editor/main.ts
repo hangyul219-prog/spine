@@ -100,10 +100,12 @@ function renderToolbar() {
       h('span', { class: 'muted' }, '보정'),
       button('뼈', () => { ed.compBones = !ed.compBones; ed.emit('ui'); }, { class: ed.compBones ? 'on' : '', title: '자식 뼈를 제자리에 둬요' }),
       button('이미지', () => { ed.compImages = !ed.compImages; ed.emit('ui'); }, { class: ed.compImages ? 'on' : '', title: '이 뼈의 이미지와 메시 점을 제자리에 둬요' })) : '',
-    ed.tool === 'mesh' ? h('div', { class: 'tools comp', title: '부드럽게 끌기: 점을 끌면 주변 점도 거리에 따라 조금씩 따라와요 (셋업 메시 다듬기와 애니메이션 변형 키 모두)' },
-      h('span', { class: 'muted' }, '부드럽게'),
-      ...([[0, '끔'], [40, '좁게'], [90, '중간'], [180, '넓게']] as [number, string][]).map(([r, label]) =>
-        button(label, () => { ed.softRadius = r; ed.emit('ui'); }, { class: ed.softRadius === r ? 'on' : '' }))) : '',
+    // Mesh options as two small menus, so the toolbar stays one line.
+    ed.tool === 'mesh' ? h('div', { class: 'tools comp' },
+      toolSelect('부드럽게', String(ed.softRadius), [['0', '끔'], ['40', '좁게'], ['90', '중간'], ['180', '넓게']],
+        (v) => { ed.softRadius = +v; ed.emit('ui'); }, '부드럽게 끌기: 점을 끌면 주변 점도 거리에 따라 조금씩 따라와요 (셋업 메시 다듬기와 애니메이션 변형 키 모두)'),
+      toolSelect('붓', ed.sculpt, [['', '끔'], ['push', '밀기'], ['inflate', '부풀리기'], ['smooth', '고르게']],
+        (v) => { ed.sculpt = v as typeof ed.sculpt; ed.emit('ui'); }, '메시 붓: 켜면 점을 고르지 않고 붓 안의 점을 한꺼번에 다듬어요. 밀기는 끄는 쪽으로, 부풀리기는 바깥으로(Alt는 오므리기), 고르게는 울퉁불퉁한 점을 펴요. 크기·세기는 속성의 붓 크기·세기')) : '',
     h('span', { class: 'grow' }),
     button('↶', () => ed.doUndo(), { disabled: !ed.canUndo(), title: '되돌리기 (Ctrl+Z)' }),
     button('↷', () => ed.doRedo(), { disabled: !ed.canRedo(), title: '다시 하기 (Ctrl+Y)' }),
@@ -165,6 +167,11 @@ window.addEventListener('keydown', (e) => {
   if (e.key === '.') { ed.setTime(ed.time + 1 / ed.fps); return; }
   if (e.key === 'Home') { ed.setTime(0); return; }
   if (e.key === 'End') { ed.setTime(ed.duration); return; }
+  // [ and ] size the brush (weights, mesh sculpt), like in paint programs.
+  if ((e.key === '[' || e.key === ']') && (ed.tool === 'weights' || (ed.tool === 'mesh' && ed.sculpt))) {
+    vp.brush.size = Math.max(2, Math.min(400, Math.round(vp.brush.size * (e.key === ']' ? 1.2 : 1 / 1.2))));
+    toast(`붓 크기 ${vp.brush.size}`, 1200); ed.emit('ui'); return;
+  }
   if (e.key === 'Escape') { if (vp.pendingBone) { vp.pendingBone = null; return; } ed.select(null); vp.selVerts.clear(); return; }
 });
 
@@ -230,7 +237,7 @@ function help() {
       h('li', {}, '파일 > 내보내기에서 게임에 맞는 스파인 버전을 골라요. 다키스트 던전은 전용 메뉴를 써요.')),
     h('h4', {}, '단축키'),
     h('div', { class: 'kbd-list' },
-      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], [', .', '이전 / 다음 프레임'], ['K', '선택한 뼈 키 넣기'], ['F / 더블클릭', '화면 맞추기'], ['Shift+클릭', '여러 개 고르기'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
+      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], [', .', '이전 / 다음 프레임'], ['K', '선택한 뼈 키 넣기'], ['F / 더블클릭', '화면 맞추기'], ['Shift+클릭', '여러 개 고르기'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['[ ]', '붓 크기 (가중치·메시 붓)'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
     [['닫기', () => {}]]);
 }
 function versions() {
@@ -270,3 +277,9 @@ ed.on((why) => {
     sect?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 });
+
+function toolSelect(label: string, value: string, options: [string, string][], onSet: (v: string) => void, title: string) {
+  const sel = h('select', { title }, options.map(([v, t]) => h('option', { value: v, selected: v === value }, t))) as HTMLSelectElement;
+  sel.addEventListener('change', () => { onSet(sel.value); sel.blur(); });
+  return h('label', { class: 'tool-select', title }, h('span', { class: 'muted' }, label), sel);
+}

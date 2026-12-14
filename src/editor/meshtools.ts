@@ -112,3 +112,40 @@ export function featherAt(ed: Editor, m: MeshAttachment, hits: { i: number; amou
   for (const { i, amount } of hits) featherVertex(ws, nb, i, amount, local);
   m.vertices = writeWeights(ws);
 }
+
+/**
+ * One step of the mesh sculpt brush on world points (x, y pairs), in place. The brush sits at (cx, cy) with
+ * radius r and a smooth falloff to its edge. push: points under the brush follow the mouse's last step
+ * (sdx, sdy). inflate: points move away from the centre (pinch with alt, never past it). smooth: points move
+ * toward the average of their triangle neighbours (nb). strength is the brush's 0..1 setting.
+ */
+export function sculptPoints(p: Float32Array, mode: 'push' | 'inflate' | 'smooth', cx: number, cy: number, sdx: number, sdy: number,
+  r: number, strength: number, alt: boolean, nb: number[][]) {
+  const n = p.length / 2;
+  const fall = (i: number) => { const d = Math.hypot(p[i * 2] - cx, p[i * 2 + 1] - cy); if (d >= r) return 0; const t = 1 - d / r; return t * t * (3 - 2 * t); };
+  if (mode === 'push') {
+    // At the default strength the centre follows the mouse fully; lower strength drags behind.
+    const k = Math.min(1, strength * 12.5);
+    const f = Array.from({ length: n }, (_, i) => fall(i) * k);
+    for (let i = 0; i < n; i++) if (f[i]) { p[i * 2] += sdx * f[i]; p[i * 2 + 1] += sdy * f[i]; }
+  } else if (mode === 'inflate') {
+    const amt = r * strength * 0.6 * (alt ? -1 : 1);
+    for (let i = 0; i < n; i++) {
+      const f = fall(i); if (!f) continue;
+      const ox = p[i * 2] - cx, oy = p[i * 2 + 1] - cy, len = Math.hypot(ox, oy);
+      if (len < 1e-6) continue;
+      // A point right at the centre has no clear "outward", so it barely moves; pulling in never crosses the centre.
+      const step = Math.max(-len * 0.5, amt * f * Math.min(1, len / (r * 0.2)));
+      p[i * 2] += (ox / len) * step; p[i * 2 + 1] += (oy / len) * step;
+    }
+  } else {
+    const prev = Float32Array.from(p), k = Math.min(1, strength * 4);
+    for (let i = 0; i < n; i++) {
+      const f = fall(i) * k; if (!f || !nb[i]?.length) continue;
+      let ax = 0, ay = 0;
+      for (const j of nb[i]) { ax += prev[j * 2]; ay += prev[j * 2 + 1]; }
+      ax /= nb[i].length; ay /= nb[i].length;
+      p[i * 2] += (ax - prev[i * 2]) * f; p[i * 2 + 1] += (ay - prev[i * 2 + 1]) * f;
+    }
+  }
+}

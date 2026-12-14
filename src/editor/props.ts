@@ -404,7 +404,7 @@ export class PropsPanel {
       this.body.append(this.section('메시',
         h('div', { class: 'info' }, `점 ${n}개 · 삼각형 ${m.triangles.length / 3}개 · 외곽 ${m.hull}개 · ${weighted ? '가중치 있음' : '가중치 없음'}`),
         colorField('색', m.color, (v) => ed.edit('색', () => { if (v === 'ffffffff') delete m.color; else m.color = v; })),
-        h('div', { class: 'info' }, 'M 도구: 점을 끌어 모양을 고쳐요(드래그로 여러 개 선택). W 도구: 가중치 붓(Alt는 빼기).'),
+        h('div', { class: 'info' }, 'M 도구: 점을 끌어 모양을 고쳐요(드래그로 여러 개 선택). 위 막대의 붓(밀기·부풀리기·고르게)을 켜면 붓 안의 점을 한꺼번에 다듬어요. W 도구: 가중치 붓(Alt는 빼기).'),
         h('div', { class: 'row' },
           button('자동 가중치', () => this.bindWeights(skin.name, slot, key), { class: 'primary', title: 'Shift로 고른 뼈들(없으면 슬롯 뼈와 그 자식들)에 거리로 가중치를 줘요' }),
           weighted ? button('가중치 없애기', () => this.unbind(skin.name, slot, key)) : null),

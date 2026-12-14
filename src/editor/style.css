@@ -172,3 +172,6 @@ button.on.preview { background: #1f5a3c; border-color: #3fbf7f; }
 .info.warn { color: #ffb44c; }
 .toolbar .proj { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 220px; }
 .panel-head { white-space: nowrap; } .panel-head button { padding: 1px 4px; }
+
+.tool-select { display: inline-flex; align-items: center; gap: 4px; margin-right: 6px; }
+.tool-select select { height: 24px; }
