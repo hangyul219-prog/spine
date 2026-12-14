@@ -1,5 +1,6 @@
 // Timeline: animation list, playback, dopesheet (select / move / delete keys) and the curve editor.
 
+import { josa } from '../model/korean';
 import { GraphView } from './graph';
 import { uniqueName, type Key } from '../model/doc';
 import { cleanUpAnimation, curveAt, deleteKeys, EPS, moveKeys, PRESETS, reverseKeys, scaleKeys, setCurve, timelines, type Norm, type TimelineRef } from '../model/keys';
@@ -175,7 +176,7 @@ export class TimelinePanel {
   }
   private async deleteAnim() {
     const ed = this.ed, a = ed.anim!;
-    await dialog('애니메이션 삭제', h('div', {}, `"${a}"을(를) 지울까요? Ctrl+Z로 되돌릴 수 있어요.`), [['삭제', () => {
+    await dialog('애니메이션 삭제', h('div', {}, `"${a}"${josa(a, '을', '를')} 지울까요? Ctrl+Z로 되돌릴 수 있어요.`), [['삭제', () => {
       ed.edit('애니메이션 삭제', () => { delete ed.doc.animations![a]; });
       ed.anim = Object.keys(ed.doc.animations ?? {})[0] ?? null; ed.emit('anim');
     }], ['취소', () => {}]]);

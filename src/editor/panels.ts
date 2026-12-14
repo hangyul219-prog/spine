@@ -1,5 +1,6 @@
 // Images panel (drag onto the stage to make a slot) and the draw order panel.
 
+import { josa } from '../model/korean';
 import { addImageSlot, moveSlot } from '../model/ops';
 import { offsetsFromDrawOrder } from '../pose/skeleton';
 import type { Editor } from './state';
@@ -33,7 +34,7 @@ export class ImagesPanel {
     let slot = '';
     ed.edit('이미지 배치', () => { slot = addImageSlot(ed.doc, ed.sk, bone, name, img.w, img.h, world); });
     ed.select({ kind: 'slot', name: slot });
-    toast(`"${bone}" 뼈에 슬롯 "${slot}"을 만들었어요.`);
+    toast(`"${bone}" 뼈에 슬롯 "${slot}"${josa(slot, '을', '를')} 만들었어요.`);
   }
 
   render() {

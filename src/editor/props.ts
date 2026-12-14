@@ -1,5 +1,6 @@
 // Properties panel: edits whatever is selected. In animate mode, pose values write keys at the current time.
 
+import { josa } from '../model/korean';
 import { colorHex, defaultSkin, findSkin, imagePath, isMesh, isRegion, isWeighted, uniqueName, type Inherit, type MeshAttachment, type RegionAttachment, type SpineDoc } from '../model/doc';
 import { autoWeights, gridMesh, outlineMesh, unweight, type BoneLike } from '../model/mesh';
 import { setKey } from '../model/keys';
@@ -510,7 +511,7 @@ export class PropsPanel {
       ed.rebuild();
       if (comp) { comp(ed.sk); ed.rebuild(); }
     });
-    toast(`뼈 "${name}"을 그림 축으로 ${delta.toFixed(1)}° 돌렸어요. 그림과 자식 뼈는 제자리예요.`);
+    toast(`뼈 "${name}"${josa(name, '을', '를')} 그림 축으로 ${delta.toFixed(1)}° 돌렸어요. 그림과 자식 뼈는 제자리예요.`);
   }
 
   private toMesh(skin: string, slot: string, key: string, make: () => MeshAttachment) {
@@ -541,8 +542,23 @@ export class PropsPanel {
     const sd = ed.doc.slots!.find((s) => s.name === slot)!;
     let chosen = ed.multi.filter((n) => ed.doc.bones.some((b) => b.name === n));
     if (chosen.length < 1) {
-      // Slot bone and its direct children.
+      // Slot bone, its direct children, and any other bone that runs through the image (like a chain drawn over it).
       chosen = [sd.bone, ...ed.doc.bones.filter((b) => b.parent === sd.bone).map((b) => b.name)];
+      this.setupWorld(() => {
+        const sk = ed.sk, slotObj = sk.slotByName.get(slot)!;
+        const w = meshWorld(sk, slotObj, findSkin(ed.doc, skin)!.attachments![slot][key] as MeshAttachment, null);
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (let i = 0; i < w.length; i += 2) { x0 = Math.min(x0, w[i]); x1 = Math.max(x1, w[i]); y0 = Math.min(y0, w[i + 1]); y1 = Math.max(y1, w[i + 1]); }
+        const pad = 0.05 * Math.hypot(x1 - x0, y1 - y0);
+        const inside = (x: number, y: number) => x >= x0 - pad && x <= x1 + pad && y >= y0 - pad && y <= y1 + pad;
+        for (const b of sk.bones) {
+          if (chosen.includes(b.data.name) || !b.parent) continue;
+          const len = b.data.length ?? 0;
+          // Sample along the bone; a bone counts when a good part of it lies over the image.
+          let hits = 0; for (let t = 0; t <= 1; t += 0.25) if (inside(b.worldX + b.a * len * t, b.worldY + b.c * len * t)) hits++;
+          if (hits >= 2 || (len === 0 && hits)) chosen.push(b.data.name);
+        }
+      });
     }
     ed.edit('자동 가중치', () => this.setupWorld(() => {
       const sk = ed.sk, slotObj = sk.slotByName.get(slot)!;
@@ -552,7 +568,7 @@ export class PropsPanel {
       m.vertices = autoWeights(m, (i) => [world[i * 2], world[i * 2 + 1]], bones, 2);
       dropDeforms(ed.doc, skin, slot, key);
     }));
-    toast(`뼈 ${chosen.length}개(${chosen.join(', ')})에 가중치를 줬어요. 변형 키가 있었다면 지웠어요.`);
+    toast(`뼈 ${chosen.length}개(${chosen.join(', ')})에 가중치를 줬어요. 다른 뼈를 쓰려면 뼈들을 Shift로 고르고 마지막에 이 이미지를 Shift로 누른 뒤 다시 누르세요. 변형 키가 있었다면 지웠어요.`, 6000);
   }
 
   private unbind(skin: string, slot: string, key: string) {

@@ -288,6 +288,8 @@ export class Editor {
     if (this.mode === m) return;
     this.mode = m;
     if (m === 'animate' && !this.anim) this.ensureAnimation();
+    // Bones and meshes are drawn in setup; in animate those tools would do nothing, so switch to rotating.
+    if (m !== 'setup' && (this.tool === 'create' || this.tool === 'length')) this.tool = 'rotate';
     if (m === 'setup') this.playing = false;
     if (m === 'preview') {
       const first = this.previewTracks[0];

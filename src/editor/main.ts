@@ -29,13 +29,13 @@ const order = new DrawOrderPanel(ed);
 
 // ---------- toolbar ----------
 const TOOLS: [Tool, string, string, string][] = [
-  ['rotate', '회전', 'R', '뼈를 돌려요'],
-  ['translate', '이동', 'T', '뼈나 이미지를 옮겨요'],
-  ['scale', '크기', 'S', '크기를 바꿔요 (Alt: 한 축만)'],
+  ['rotate', '회전', 'R', '뼈를 돌려요 (스파인처럼 C도 돼요)'],
+  ['translate', '이동', 'T', '뼈나 이미지를 옮겨요 (V도 돼요)'],
+  ['scale', '크기', 'S', '크기를 바꿔요 (Alt: 한 축만, X도 돼요)'],
   ['shear', '기울기', 'H', '좌우로 끌면 X 기울기, Alt를 누르고 끌면 Y 기울기'],
   ['length', '뼈 길이', 'L', '셋업에서 뼈 끝을 끌어 길이를 바꿔요'],
   ['pose', '포즈', 'P', '뼈 끝을 마우스로 끌어요. IK 목표는 옮겨져요'],
-  ['create', '뼈 만들기', 'B', '부모 뼈를 고르고 화면에서 끌어서 새 뼈를 만들어요'],
+  ['create', '뼈 만들기', 'B', '부모 뼈를 고르고 끌어서 새 뼈를 만들어요. 이미지를 고르고 만들면 이미지가 새 뼈에 붙어요 (N도 돼요)'],
   ['mesh', '메시', 'M', '메시 점을 고르고 끌어요 (애니메이션에서는 변형 키)'],
   ['weights', '가중치', 'W', '고른 뼈의 가중치를 붓으로 칠해요 (Alt는 빼기)'],
 ];
@@ -142,7 +142,7 @@ window.addEventListener('keydown', (e) => {
   if (mod && k === 'v') { e.preventDefault(); timeline.pasteKeys(); return; }
   if (mod && k === 'h') { e.preventDefault(); ed.showAll(); return; }
   if (mod) return;
-  const tool: Record<string, Tool> = { r: 'rotate', t: 'translate', s: 'scale', h: 'shear', l: 'length', p: 'pose', b: 'create', m: 'mesh', w: 'weights' };
+  const tool: Record<string, Tool> = { r: 'rotate', t: 'translate', s: 'scale', h: 'shear', l: 'length', p: 'pose', b: 'create', m: 'mesh', w: 'weights', c: 'rotate', v: 'translate', x: 'scale', n: 'create' };
   if (tool[k]) { ed.tool = tool[k]; ed.emit('tool'); return; }
   if (k === 'f') { fit(); return; }
   if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); ed.setMode(ed.mode === 'preview' ? 'animate' : 'preview'); return; }
@@ -248,3 +248,16 @@ function versions() {
   pngSequence: (anim: string, fps = 30, scale = 1) => pngSequence(ed, anim, { fps, scale }),
   gif: (anim: string, fps = 30, scale = 1, background?: string) => gifAnimation(ed, anim, { fps, scale, background, physics: true }),
 };
+
+// The mesh tool works on meshes; when a plain image is selected, point to where it can become one.
+ed.on((why) => {
+  if (why !== 'tool' || ed.tool !== 'mesh' || ed.mode !== 'setup') return;
+  const s = ed.sel;
+  if (s?.kind !== 'attachment') return;
+  const a = ed.doc.skins?.map((k) => k.attachments?.[s.slot]?.[s.name]).find(Boolean) as { type?: string } | undefined;
+  if (a && (!a.type || a.type === 'region')) {
+    toast('이 이미지는 아직 메시가 아니에요. 오른쪽의 "메시로 바꾸기"에서 바꾸면 점을 다듬을 수 있어요.', 5000);
+    const sect = [...document.querySelectorAll('.sect-title')].find((t) => t.textContent === '메시로 바꾸기');
+    sect?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+});

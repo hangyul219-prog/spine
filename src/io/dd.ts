@@ -1,6 +1,7 @@
 // Darkest Dungeon (DD1) packaging: one Spine 2.1.27 .skel + .atlas + .png per animation.
 // Image pixels are drawn by the editor; this module decides names, layout, atlas and skeleton bytes.
 
+import { josa } from '../model/korean';
 import { seqImages, type SequenceData } from '../model/sequence';
 import { hasImage, imagePath, isMesh, isRegion, type SpineDoc } from '../model/doc';
 import { Skeleton, applyAnimation, animationDuration, meshWorld, regionWorld } from '../pose/skeleton';
@@ -12,7 +13,7 @@ import { exportJson, importJson } from './versions';
 export const DD_HERO_ANIMS = ['idle', 'walk', 'combat', 'afflicted', 'defend', 'investigate', 'riposte', 'heroic', 'camp'];
 
 /** Bounds of every visible attachment over the setup pose and each animation (sampled). */
-export function skeletonBounds(doc: SpineDoc, samples = 12) {
+export function skeletonBounds(doc: SpineDoc, samples = 12, animations = true) {
   const sk = new Skeleton(doc);
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   const grow = (v: ArrayLike<number>) => { for (let i = 0; i < v.length; i += 2) { x0 = Math.min(x0, v[i]); x1 = Math.max(x1, v[i]); y0 = Math.min(y0, v[i + 1]); y1 = Math.max(y1, v[i + 1]); } };
@@ -25,7 +26,7 @@ export function skeletonBounds(doc: SpineDoc, samples = 12) {
     }
   };
   sk.setToSetup(); measure();
-  for (const anim of Object.values(doc.animations ?? {})) {
+  for (const anim of animations ? Object.values(doc.animations ?? {}) : []) {
     const dur = animationDuration(anim);
     for (let i = 0; i <= samples; i++) { sk.setToSetup(); applyAnimation(sk, anim, (dur * i) / samples); measure(); }
   }
@@ -48,7 +49,7 @@ export function ddChecks(doc: SpineDoc): string[] {
   for (const [n, a] of Object.entries(doc.animations ?? {})) {
     for (const [bn, tls] of Object.entries(a.bones ?? {})) for (const k of [...(tls.scale ?? []), ...(tls.scalex ?? [])])
       if (((k.x as number) ?? (k.value as number) ?? 1) < 0 || ((k.y as number) ?? 1) < 0) { out.push(`${n}: 뼈 ${bn}에 음수 스케일 키가 있어요.`); break; }
-    if (/[^a-z0-9_]/.test(n)) out.push(`애니메이션 이름 "${n}"은 영어 소문자, 숫자, 밑줄만 쓰는 게 안전해요.`);
+    if (/[^a-z0-9_]/.test(n)) out.push(`애니메이션 이름 "${n}"${josa(n, '은', '는')} 영어 소문자, 숫자, 밑줄만 쓰는 게 안전해요.`);
   }
   if (!Object.keys(doc.animations ?? {}).length) out.push('애니메이션이 하나도 없어요. 다키스트 던전은 애니메이션마다 파일을 하나씩 만들어요.');
   return out;
@@ -71,7 +72,7 @@ export interface DDPlan {
 export function planDD(doc: SpineDoc, className: string, sizes: Map<string, { w: number; h: number }>, opts: { palettes?: string[]; folder?: 'heroes' | 'monsters' } = {}): DDPlan {
   const cls = className.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_') || 'hero';
   const warnings = ddChecks(doc);
-  const names = usedImages(doc).filter((n) => { if (!sizes.has(n)) { warnings.push(`이미지 ${n}이 없어서 아틀라스에서 뺐어요.`); return false; } return true; });
+  const names = usedImages(doc).filter((n) => { if (!sizes.has(n)) { warnings.push(`이미지 ${n}${josa(n, '이', '가')} 없어서 아틀라스에서 뺐어요.`); return false; } return true; });
   const packed = pack(names.map((n) => ({ name: n, w: sizes.get(n)!.w, h: sizes.get(n)!.h })), { max: 4096, padding: 2 });
   if (packed.pages.length > 1) throw new Error('이미지가 4096×4096 한 장에 다 안 들어가요. 이미지 크기를 줄여 주세요.');
 

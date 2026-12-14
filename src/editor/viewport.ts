@@ -10,6 +10,7 @@ import { GLRenderer, type View } from './gl';
 import { compensator } from './compensate';
 import { addVertexAt, featherAt } from './meshtools';
 import { round, type Editor } from './state';
+import { moveSlotToBone } from './tree';
 
 const RAD = Math.PI / 180;
 
@@ -29,7 +30,9 @@ export class Viewport {
   /** Selected mesh vertices (indices) while the mesh tool is on. */
   selVerts = new Set<number>();
   /** Start of a bone made by two clicks, waiting for the tip. */
-  pendingBone: { parent: string; wx: number; wy: number } | null = null;
+  /** Set when a press on empty space began a drag of the selected bone; a click without moving clears the selection instead. */
+  private clearOnClick = false;
+  pendingBone: { parent: string; wx: number; wy: number; adopt?: string | null } | null = null;
   brush = { size: 40, strength: 0.08, add: true, mode: 'paint' as 'paint' | 'feather' };
   hint = '';
   private last = performance.now();
@@ -76,7 +79,8 @@ export class Viewport {
     const grow = (x: number, y: number) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); };
     for (const s of sk.slots) { const g = slotGeometry(sk, s); if (g) for (let i = 0; i < g.verts.length; i += 2) grow(g.verts[i], g.verts[i + 1]); }
     for (const b of sk.bones) { grow(b.worldX, b.worldY); grow(...b.tip()); }
-    if (!isFinite(x0)) { this.cam = { x: 0, y: 150, zoom: 1 }; return; }
+    // Nothing to frame but a bone or two at one spot: keep 100% there rather than zooming in on a point.
+    if (!isFinite(x0) || (x1 - x0 < 40 && y1 - y0 < 40)) { this.cam = { x: isFinite(x0) ? (x0 + x1) / 2 : 0, y: isFinite(y0) ? (y0 + y1) / 2 + 150 : 150, zoom: 1 }; return; }
     const pad = 80;
     this.cam.x = (x0 + x1) / 2; this.cam.y = (y0 + y1) / 2;
     this.cam.zoom = Math.max(0.05, Math.min(8, Math.min((this.w - pad) / Math.max(1, x1 - x0), (this.h - pad) / Math.max(1, y1 - y0))));
@@ -458,9 +462,12 @@ export class Viewport {
 
     if (tool === 'create') {
       if (ed.mode !== 'setup') { this.hint = '뼈는 셋업 모드에서 만들어요.'; return; }
-      const parentName = ed.sel?.kind === 'bone' ? ed.sel.name : ed.doc.bones[0].name;
+      // Like Spine: images selected before drawing a bone go onto the new bone, which grows from their bone.
+      const adopt = ed.sel?.kind === 'slot' ? ed.sel.name : ed.sel?.kind === 'attachment' ? ed.sel.slot : null;
+      const adoptBone = adopt ? ed.doc.slots?.find((s) => s.name === adopt)?.bone : undefined;
+      const parentName = ed.sel?.kind === 'bone' ? ed.sel.name : adoptBone ?? ed.doc.bones[0].name;
       const p = this.pendingBone;
-      this.drag = p ? { kind: 'create', sx, sy, wx: p.wx, wy: p.wy, data: { parent: p.parent, wx: p.wx, wy: p.wy, second: true } } : { kind: 'create', sx, sy, wx, wy, data: { parent: parentName, wx, wy } };
+      this.drag = p ? { kind: 'create', sx, sy, wx: p.wx, wy: p.wy, data: { parent: p.parent, wx: p.wx, wy: p.wy, second: true, adopt: p.adopt } } : { kind: 'create', sx, sy, wx, wy, data: { parent: parentName, wx, wy, adopt } };
       return;
     }
 
@@ -474,7 +481,11 @@ export class Viewport {
       if (g) {
         if (ed.mode === 'animate') ed.select({ kind: 'bone', name: g.slot.bone.data.name });
         else ed.select({ kind: 'attachment', slot: g.slot.data.name, name: g.key });
-      } else if (!e.shiftKey) { ed.select(null); }
+      } else if (!e.shiftKey) {
+        // Like Spine: dragging on empty space still turns, moves or sizes the selected bone; a plain click there clears the selection.
+        if (curBone && (tool === 'rotate' || tool === 'translate' || tool === 'scale' || tool === 'shear')) this.clearOnClick = true;
+        else ed.select(null);
+      }
     }
     if (e.shiftKey) return;
     const s = ed.sel;
@@ -712,10 +723,12 @@ export class Viewport {
   private up(e: PointerEvent) {
     const d = this.drag;
     this.drag = null;
+    const clear = this.clearOnClick; this.clearOnClick = false;
     if (!d) return;
     const ed = this.ed;
     const [wx, wy] = this.toWorld(e.offsetX, e.offsetY);
     if (d.kind === 'pan') return;
+    if (clear && Math.hypot(e.offsetX - d.sx, e.offsetY - d.sy) < 4) { ed.cancel(); ed.select(null); return; }
     if (d.kind === 'box') {
       const g: Geo = d.data.g;
       const [x0, y0, x1, y1] = [Math.min(d.sx, e.offsetX), Math.min(d.sy, e.offsetY), Math.max(d.sx, e.offsetX), Math.max(d.sy, e.offsetY)];
@@ -727,7 +740,7 @@ export class Viewport {
       const parent = ed.sk.boneByName.get(d.data.parent)!;
       const len = Math.hypot(wx - d.wx, wy - d.wy);
       // A click without dragging starts a bone; the next click sets its tip (Spine's click, click).
-      if (!d.data.second && Math.hypot(e.offsetX - d.sx, e.offsetY - d.sy) < 4) { this.pendingBone = { parent: d.data.parent, wx: d.wx, wy: d.wy }; this.hint = '뼈 끝을 클릭하세요 (Esc로 취소).'; return; }
+      if (!d.data.second && Math.hypot(e.offsetX - d.sx, e.offsetY - d.sy) < 4) { this.pendingBone = { parent: d.data.parent, wx: d.wx, wy: d.wy, adopt: d.data.adopt }; this.hint = '뼈 끝을 클릭하세요 (Esc로 취소).'; return; }
       this.pendingBone = null;
       ed.edit('뼈 만들기', () => {
         const name = uniqueName('bone', (n) => ed.doc.bones.some((b) => b.name === n));
@@ -744,6 +757,7 @@ export class Viewport {
         if (len > 2) bd.length = round(len / scale);
         for (const k of ['x', 'y', 'rotation']) if (!bd[k]) delete bd[k];
         ed.doc.bones.splice(at, 0, bd);
+        if (d.data.adopt) { ed.rebuild(); moveSlotToBone(ed, d.data.adopt, name); }
         ed.sel = { kind: 'bone', name }; ed.multi = [name];
       });
       return;

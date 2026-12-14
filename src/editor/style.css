@@ -5,6 +5,9 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; overflow: hidden; }
+/* An app, not a page: dragging across panels must not select text. Fields, notes and dialogs keep selection. */
+body { user-select: none; -webkit-user-select: none; }
+input, textarea, select, .notes, .modal .info, .help, .toast { user-select: text; -webkit-user-select: text; }
 #app { display: flex; flex-direction: column; height: 100vh; }
 button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; padding: 3px 8px; font: inherit; cursor: pointer; white-space: nowrap; }
 button:hover:not(:disabled) { border-color: #4a5060; background: #2c303a; }

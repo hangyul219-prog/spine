@@ -1,9 +1,10 @@
 // File menu: new, open/import, save project, export (any Spine version, JSON or binary, atlas) and Darkest Dungeon.
 
+import { ro } from '../model/korean';
 import { EXPORT_VERSIONS, exportJson, type ExportVersion } from '../io/versions';
 import { writeSkel, SKEL_VERSIONS } from '../io/binary';
 import { atlasText, pack, trimBox } from '../io/atlas';
-import { DD_HERO_ANIMS, ddChecks, planDD, usedImages } from '../io/dd';
+import { DD_HERO_ANIMS, ddChecks, planDD, usedImages, skeletonBounds } from '../io/dd';
 import { zip } from '../io/zip';
 import { hasImage, imagePath, isRegion, newDoc } from '../model/doc';
 import { seqImages } from '../model/sequence';
@@ -143,7 +144,10 @@ export async function exportDialog(ed: Editor) {
     h('div', { class: 'info' }, '낮은 버전으로 내보내면 그 버전에 없는 물리와 제약은 프레임마다 뼈 키로 구워서 움직임을 그대로 남기고, 그 밖에 빠진 것은 내보낸 다음 알려 드려요. 바이너리(.skel)는 2.1, 3.7, 3.8, 4.0, 4.1, 4.2, 4.3으로 쓸 수 있고, 3.0~3.6은 JSON으로 내보내요.'));
   await dialog('내보내기', body, [['내보내기', async () => {
     try {
-      const { json, warnings } = exportJson(ed.doc, st.version, { bake: st.bake });
+      // Like Spine's own export, the header carries the setup pose's bounds, which some engines use to size the character.
+      const b = skeletonBounds(ed.doc, 0, false), r2 = (v: number) => Math.round(v * 100) / 100;
+      const doc = { ...ed.doc, skeleton: { ...ed.doc.skeleton, x: r2(b.x), y: r2(b.y), width: r2(b.width), height: r2(b.height) } };
+      const { json, warnings } = exportJson(doc, st.version, { bake: st.bake });
       const files: Record<string, Uint8Array | string> = {};
       let atlasInfo = '';
       if (st.format === 'binary') {
@@ -160,8 +164,8 @@ export async function exportDialog(ed: Editor) {
       const names = Object.keys(files);
       if (names.length === 1) download(names[0], files[names[0]]);
       else download(`${st.name}-spine${st.version}.zip`, zip(files), 'application/zip');
-      if (warnings.length) showNotes(`스파인 ${st.version}로 내보내며 바뀐 점`, atlasInfo ? [...warnings, atlasInfo.trim()] : warnings);
-      else toast(`스파인 ${st.version}로 내보냈어요.${atlasInfo}`, 6000);
+      if (warnings.length) showNotes(`스파인 ${st.version}${ro(st.version)} 내보내며 바뀐 점`, atlasInfo ? [...warnings, atlasInfo.trim()] : warnings);
+      else toast(`스파인 ${st.version}${ro(st.version)} 내보냈어요.${atlasInfo}`, 6000);
     } catch (e) { console.error(e); toast('내보내지 못했어요: ' + (e as Error).message, 6000); return false; }
   }], ['취소', () => {}]]);
 }

@@ -1,5 +1,6 @@
 // Project files (.spinestudio zip), autosave in the browser, and importing any Spine file set.
 
+import { josa } from '../model/korean';
 import { AUDIO_RE, addSound, soundBytes, soundNames } from './audio';
 import { importJson } from '../io/versions';
 import { isSkel21 } from '../io/binary21';
@@ -103,7 +104,7 @@ export async function importFiles(input: Record<string, Uint8Array>, current?: {
       // Page files may sit in another folder (Darkest Dungeon keeps pngs per palette).
       const hit = pngs.find((p) => p === pg.name) ?? pngs.find((p) => base(p) === base(pg.name));
       if (hit) { used.add(hit); pages.push(await decodeImage(files[hit])); }
-      else { pages.push(undefined); notes.push(`아틀라스 그림 ${pg.name}이 없어요.`); }
+      else { pages.push(undefined); notes.push(`아틀라스 그림 ${pg.name}${josa(pg.name, '이', '가')} 없어요.`); }
     }
     for (const [n, e] of cutAtlas(atlas, pages)) if (!images.has(n)) images.set(n, e);
   }

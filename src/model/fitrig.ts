@@ -6,6 +6,8 @@
 // toes, shoulders, elbows, wrists, neck), builds the human rig with its bones on those joints, then moves every part
 // onto its bone without moving it on screen. After that the automatic motions drive the drawn character.
 
+import { josa } from './korean';
+export { josa } from './korean';
 import type { Attachment, MeshAttachment, PhysicsData, RegionAttachment, SpineDoc } from './doc';
 import { Skeleton } from '../pose/skeleton';
 import { addHumanRig, WEAPON_RE } from './humanoid';
@@ -437,11 +439,6 @@ function segDist(p: P, a: P, b: P) {
   return dist(p, add(a, mul(ab, t)));
 }
 /** Korean particle after a word: 은/는, 이/가, 을/를 by whether its last syllable ends in a consonant. */
-export function josa(word: string, withFinal: string, without: string) {
-  const ch = word.trim().slice(-1), c = ch.charCodeAt(0);
-  if (c >= 0xac00 && c <= 0xd7a3) return (c - 0xac00) % 28 ? withFinal : without;
-  return /[a-z]/i.test(ch) ? (/[lmnr]/i.test(ch) ? withFinal : without) : /[0-9]/.test(ch) ? ('013678'.includes(ch) ? withFinal : without) : without;
-}
 
 function sideOf(name: string): 'front' | 'back' | undefined {
   const n = name.toLowerCase();
