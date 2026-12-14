@@ -170,7 +170,11 @@ function assignSides(doc: SpineDoc, limbs: Limb[]): Limb[] {
 
 export type MotionKind = 'idle' | 'blink' | 'walk' | 'run' | 'combat' | 'attack' | 'hit' | 'jump' | 'defend' | 'sit' | 'death';
 type ActKind = 'combat' | 'attack' | 'hit' | 'jump' | 'defend' | 'sit' | 'death';
-export interface MotionOptions { name?: string; duration?: number; stride?: number; energy?: number }
+export interface MotionOptions {
+  name?: string; duration?: number; stride?: number; energy?: number;
+  /** Walk and run only: 0 = flat side view, 1 = turned three-quarters toward the viewer (far foot plants higher, hips and shoulders counter-twist). */
+  view?: number;
+}
 export const MOTION_NAMES: Record<MotionKind, string> = { idle: 'idle', blink: 'blink', walk: 'walk', run: 'run', combat: 'combat', attack: 'attack', hit: 'hit', jump: 'jump', defend: 'defend', sit: 'sit', death: 'death' };
 
 /** Writes (replacing) a looping animation for a human-shaped skeleton. Returns the animation name and notes on what it could not do. */
@@ -290,6 +294,11 @@ function gait(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: 'walk' | 'ru
     return up;
   };
   const phaseOf = (l: Limb) => (l.side === 'front' ? 0 : 0.5);
+  // Three-quarter view: the far foot lands a little up the screen (farther away), and the far limbs swing a little less.
+  const view = Math.max(0, Math.min(1, o.view ?? 0));
+  const depthOf = (l: Limb) => (l.side === 'back' ? 0.07 * L * view : 0);
+  const twist = 0.05 * L * view * e * (run ? 1.3 : 1);
+  const hipSlide = (l: Limb, p: number) => f * (l.side === 'front' ? twist : -twist) * Math.cos(2 * Math.PI * p);
 
   // Body: pelvis dips just after each contact and rises at passing (in a run, it rises in the flight). It never rises so high
   // that a planted foot can't be reached with a slightly bent knee: that's what keeps the feet glued to the ground.
@@ -300,7 +309,7 @@ function gait(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: 'walk' | 'ru
     let y = -sink - bob * Math.cos(4 * Math.PI * (p - (run ? 0.1 : 0.05)));
     for (const g of reach) {
       const q = ((p - phaseOf(g.leg)) % 1 + 1) % 1;
-      const dx = g.dx + f * footX(q) - hipX(p), lift = footY(q);
+      const dx = g.dx + f * footX(q) - hipX(p) - hipSlide(g.leg, p), lift = footY(q) + depthOf(g.leg);
       const room = g.reach * (run ? 0.97 : 0.985);
       const most = dx * dx < room * room ? Math.sqrt(room * room - dx * dx) - g.down + lift : -g.down + lift;
       y = Math.min(y, most);
@@ -320,14 +329,27 @@ function gait(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: 'walk' | 'ru
   // Arms swing against the legs: the front arm is back when the front foot lands. Forearms and hands trail behind.
   const swing = (run ? 34 : 18) * e;
   for (const arm of R.arms) {
-    const s = arm.side === 'front' ? 1 : -1;
+    const s = arm.side === 'front' ? 1 : -1, far = arm.side === 'back' ? 1 - 0.2 * view : 1;
     const g = (p: number) => -s * Math.cos(2 * Math.PI * p); // +1 = arm forward
-    cyc(a, arm.upper, 'rotate', d, 8, (p) => f * swing * g(p - 0.03));
+    cyc(a, arm.upper, 'rotate', d, 8, (p) => f * swing * far * g(p - 0.03));
     const bend0 = run ? 70 : 6, bend = run ? 22 : 16;
     cyc(a, arm.lower, 'rotate', d, 8, (p) => f * (bend0 + bend * (0.5 + 0.5 * g(p - 0.1))));
     if (arm.end) cyc(a, arm.end, 'rotate', d, 8, (p) => f * 4 * g(p - 0.18));
   }
   if (!R.arms.length) notes.push('팔 뼈를 찾지 못해 팔 흔들기는 빠졌어요.');
+  if (view > 0) {
+    // Seen three-quarters, the pelvis turns with the forward leg and the shoulders turn against it: the hip joints and
+    // shoulder joints slide forward and back along the facing. Offsets are world units turned into each parent's space.
+    const sk = new Skeleton(doc); sk.setToSetup(); sk.updateWorld();
+    const slide = (bone: string, amp: number, phase: number) => {
+      const b = doc.bones.find((x) => x.name === bone)!, par = b.parent ? sk.findBone(b.parent) : null;
+      const loc = (dx: number): [number, number] => { if (!par) return [dx, 0]; const [x0, y0] = par.worldToLocal(0, 0), [x1, y1] = par.worldToLocal(dx, 0); return [x1 - x0, y1 - y0]; };
+      const w = (p: number) => f * amp * Math.cos(2 * Math.PI * (p - phase));
+      cyc(a, bone, 'translate', d, 8, (p) => loc(w(p))[0], (p) => loc(w(p))[1]);
+    };
+    for (const leg of R.legs) slide(leg.upper, leg.side === 'front' ? twist : -twist, 0);
+    for (const arm of R.arms) slide(arm.upper, arm.side === 'front' ? -twist * 0.8 : twist * 0.8, 0.03);
+  }
 
   // Legs.
   if (!R.legs.length) { notes.push('다리 뼈(허벅지, 정강이)를 찾지 못해 다리는 움직이지 않아요.'); return; }
@@ -339,12 +361,13 @@ function gait(doc: SpineDoc, a: AnimationData, R: HumanRoles, kind: 'walk' | 'ru
     const sk = new Skeleton(doc); sk.setToSetup(); sk.updateWorld();
     const parent = t.parent ? sk.findBone(t.parent) : null;
     const toLocal = (dx: number, dy: number): [number, number] => { if (!parent) return [dx, dy]; const [x0, y0] = parent.worldToLocal(0, 0), [x1, y1] = parent.worldToLocal(dx, dy); return [x1 - x0, y1 - y0]; };
-    cyc(a, leg.target!, 'translate', d, N, (p) => toLocal(f * footX(p - q0), footY(p - q0))[0], (p) => toLocal(f * footX(p - q0), footY(p - q0))[1]);
+    const dz = depthOf(leg);
+    cyc(a, leg.target!, 'translate', d, N, (p) => toLocal(f * footX(p - q0), footY(p - q0) + dz)[0], (p) => toLocal(f * footX(p - q0), footY(p - q0) + dz)[1]);
     if (leg.level) cyc(a, leg.target!, 'rotate', d, N, (p) => f * footRot(p - q0));
     else if (leg.end) cyc(a, leg.end, 'rotate', d, N, (p) => f * footRot(p - q0));
   }
   const fkLegs = R.legs.filter((l) => !l.target);
-  if (fkLegs.length) bakeFkLegs(doc, a, R, fkLegs, d, N, (l, p) => [f * footX(p - phaseOf(l)), footY(p - phaseOf(l))], (l, p) => f * footRot(p - phaseOf(l)));
+  if (fkLegs.length) bakeFkLegs(doc, a, R, fkLegs, d, N, (l, p) => [f * footX(p - phaseOf(l)), footY(p - phaseOf(l)) + depthOf(l)], (l, p) => f * footRot(p - phaseOf(l)));
   a.events = [{ name: 'footstep' }, { time: r(d / 2), name: 'footstep' }];
   ensureEvent(doc, 'footstep');
 }
@@ -550,7 +573,7 @@ function ensureEvent(doc: SpineDoc, name: string) { (doc.events ??= {})[name] ??
 /** Legs without IK: solve thigh and shin angles at each sample so the ankle follows the path, then key them. */
 function bakeFkLegs(doc: SpineDoc, a: AnimationData, R: HumanRoles, legs: Limb[], d: number, n: number, path: (l: Limb, p: number) => [number, number], rot: (l: Limb, p: number) => number, loop = true) {
   const draft: AnimationData = { ...a, bones: { ...(a.bones ?? {}) } };
-  for (const l of legs) { delete draft.bones![l.upper]; delete draft.bones![l.lower]; if (l.end) delete draft.bones![l.end]; }
+  for (const l of legs) for (const b of [l.upper, l.lower, l.end]) { if (!b || !draft.bones![b]) continue; const { rotate: _r, ...rest } = draft.bones![b]!; void _r; draft.bones![b] = rest; }
   const sk = new Skeleton(doc);
   sk.setToSetup(); sk.updateWorld();
   const setup = new Map(legs.map((l) => {

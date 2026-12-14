@@ -100,3 +100,24 @@ describe('posed actions', () => {
     });
   }
 });
+
+describe('three-quarter view', () => {
+  it('turns the walk: the far foot plants higher and the hips twist, with IK and FK feet agreeing', () => {
+    const flat = newDoc(); addHumanRig(flat); makeMotion(flat, 'walk');
+    const ik = newDoc(); addHumanRig(ik); makeMotion(ik, 'walk', { view: 1 });
+    const fk = newDoc(); addHumanRig(fk); fk.ik = []; fk.transform = []; fk.bones = fk.bones.filter((b) => !b.name.endsWith('-target'));
+    makeMotion(fk, 'walk', { view: 1 });
+    // The flat walk is untouched by the option's existence.
+    expect(flat.animations!.walk.bones!['front-thigh']?.translate).toBeUndefined();
+    expect(ik.animations!.walk.bones!['front-thigh']!.translate!.length).toBeGreaterThan(2);
+    const d = 1.05;
+    let worst = 0, farLow = Infinity, nearLow = Infinity;
+    for (let i = 0; i <= 40; i++) for (const foot of ['front-foot', 'back-foot']) {
+      const a = ankleAt(ik, 'walk', (d * i) / 40, foot), b = ankleAt(fk, 'walk', (d * i) / 40, foot);
+      worst = Math.max(worst, Math.hypot(a[0] - b[0], a[1] - b[1]));
+      if (foot === 'back-foot') farLow = Math.min(farLow, a[1]); else nearLow = Math.min(nearLow, a[1]);
+    }
+    expect(worst).toBeLessThan(3.5);
+    expect(farLow - nearLow).toBeGreaterThan(5);
+  });
+});
