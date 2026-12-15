@@ -15,6 +15,7 @@ import { autosave, loadAutosave } from './project';
 import { button, dialog, h, readFiles, toast } from './ui';
 import { deleteVertices } from './meshtools';
 import { mirrorSkeleton } from '../model/mirror';
+import { webPlayerDialog, webPlayerPage } from './webplayer';
 import { findReplaceDialog, renameInEditor, swapSides } from './findreplace';
 import { planRename } from '../model/findreplace';
 import { metricsDialog, setupMetrics, poseMetrics, animationMetrics } from './metrics';
@@ -66,6 +67,7 @@ function renderToolbar() {
       ['내보내기 (스파인 2.1~4.3)…', () => exportDialog(ed), 'Ctrl+E'],
       ['다키스트 던전으로 내보내기…', () => ddDialog(ed)],
       ['그림·영상으로 내보내기 (PNG, GIF, MOV, WebM)…', () => mediaDialog(ed)],
+      ['웹 페이지로 내보내기 (HTML 한 파일 플레이어)…', () => webPlayerDialog(ed)],
     ]),
     menu('편집', [
       ['되돌리기', () => ed.doUndo(), 'Ctrl+Z'],
@@ -308,6 +310,7 @@ function versions() {
   addTrail: (o: TrailOptions) => applyTrail(ed, o),
   findReplace: (o: any) => { const items = planRename(ed.doc, o); const r = renameInEditor(ed, items); return { items, renamed: r.renamed, images: [...r.images] }; },
   swapSides: (kinds: any) => swapSides(ed, kinds),
+  webPlayer: (o?: any) => webPlayerPage(ed, o),
   metrics: (anim?: string) => ({ setup: setupMetrics(ed.doc), anim: anim ? animationMetrics(ed.doc, ed.skin, anim) : null }),
   poseMetrics: () => poseMetrics(ed.sk),
   /** The atlas export as files (name → bytes or text), with the same options as the export dialog. */

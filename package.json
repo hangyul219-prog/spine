@@ -4,10 +4,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port 8850 --strictPort",
-    "build": "vite build",
+    "build": "vite build -c vite.player.config.ts && vite build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "example": "vite-node scripts/build-example.ts"
+    "example": "vite-node scripts/build-example.ts",
+    "build:player": "vite build -c vite.player.config.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
