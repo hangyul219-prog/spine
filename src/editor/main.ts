@@ -15,6 +15,8 @@ import { autosave, loadAutosave } from './project';
 import { button, dialog, h, readFiles, toast } from './ui';
 import { deleteVertices } from './meshtools';
 import { mirrorSkeleton } from '../model/mirror';
+import { findReplaceDialog, renameInEditor, swapSides } from './findreplace';
+import { planRename } from '../model/findreplace';
 import { metricsDialog, setupMetrics, poseMetrics, animationMetrics } from './metrics';
 import { gifAnimation, pngSequence, renderFrame, type FrameView } from './render';
 import { addImageData, cleanPins, cutSheet, imagePngBase64, placeOnReference, referenceDialog, setReference } from './sheet';
@@ -83,6 +85,8 @@ function renderToolbar() {
         ed.edit('좌우 뒤집기', () => { notes = mirrorSkeleton(ed.doc).notes; });
         toast(['캐릭터를 좌우로 뒤집었어요. 모든 동작이 같이 뒤집혔어요.', ...notes].join(' '), 5000);
       }],
+      ['이름 찾아 바꾸기…', () => findReplaceDialog(ed), 'Ctrl+F'],
+      ['이름의 왼쪽 ↔ 오른쪽 맞바꾸기', () => { const n = swapSides(ed, ['bone', 'slot', 'attachment', 'constraint']); toast(n ? `뼈·슬롯·부착물·제약 이름 ${n}개의 왼쪽과 오른쪽을 맞바꿨어요.` : '왼쪽·오른쪽 이름이 없어요.'); }],
       ['선택한 것 삭제', () => del(), 'Delete'],
     ]),
     menu('보기', [
@@ -154,6 +158,7 @@ window.addEventListener('keydown', (e) => {
   if (mod && k === 's') { e.preventDefault(); saveProjectFile(ed); return; }
   if (mod && k === 'o') { e.preventDefault(); openDialog(ed, fit); return; }
   if (mod && k === 'e') { e.preventDefault(); exportDialog(ed); return; }
+  if (mod && k === 'f') { e.preventDefault(); findReplaceDialog(ed); return; }
   if (mod && k === 'n') { e.preventDefault(); newProject(ed); return; }
   if (mod && k === 'c') { if (ed.selKeys.size) { e.preventDefault(); timeline.copyKeys(); } return; }
   if (mod && k === 'v') { e.preventDefault(); timeline.pasteKeys(e.shiftKey); return; }
@@ -301,6 +306,8 @@ function versions() {
   setReference: (name: string | null, opts?: object) => setReference(ed, name, opts),
   placeOnReference: (opts?: { slots?: string[]; near?: boolean; maxTurn?: number }) => placeOnReference(ed, opts),
   addTrail: (o: TrailOptions) => applyTrail(ed, o),
+  findReplace: (o: any) => { const items = planRename(ed.doc, o); const r = renameInEditor(ed, items); return { items, renamed: r.renamed, images: [...r.images] }; },
+  swapSides: (kinds: any) => swapSides(ed, kinds),
   metrics: (anim?: string) => ({ setup: setupMetrics(ed.doc), anim: anim ? animationMetrics(ed.doc, ed.skin, anim) : null }),
   poseMetrics: () => poseMetrics(ed.sk),
   /** The atlas export as files (name → bytes or text), with the same options as the export dialog. */
