@@ -10,7 +10,7 @@ import { applyTrail, fitArtDialog, humanRigDialog, motionDialog, trailDialog } f
 import { fastestBone, swingBones, type TrailOptions } from '../model/trail';
 import { DrawOrderPanel, ImagesPanel } from './panels';
 import { PreviewPanel } from './preview';
-import { ddDialog, mediaDialog, exportDialog, importFromFiles, newProject, openDialog, saveProjectFile } from './files';
+import { ddDialog, mediaDialog, exportDialog, importFromFiles, buildAtlas, newProject, openDialog, saveProjectFile } from './files';
 import { autosave, loadAutosave } from './project';
 import { button, dialog, h, readFiles, toast } from './ui';
 import { deleteVertices } from './meshtools';
@@ -299,6 +299,8 @@ function versions() {
   setReference: (name: string | null, opts?: object) => setReference(ed, name, opts),
   placeOnReference: (opts?: { slots?: string[]; near?: boolean; maxTurn?: number }) => placeOnReference(ed, opts),
   addTrail: (o: TrailOptions) => applyTrail(ed, o),
+  /** The atlas export as files (name → bytes or text), with the same options as the export dialog. */
+  exportAtlas: (base: string, style: '4' | '2' = '4', o: object = {}) => buildAtlas(ed, base, style, { max: 2048, padding: 2, pot: false, scale: 1, trim: true, pma: false, filter: 'Linear', rotate: true, alias: true, bleed: true, ...o } as any),
   swingBones: () => swingBones(ed.doc),
   fastestBone: (anim: string, bones?: string[]) => fastestBone(ed.doc, anim, bones ?? swingBones(ed.doc)),
   /** A clean frame (no grid or bones) as a PNG data URL. */

@@ -3,7 +3,8 @@
 import { ro } from '../model/korean';
 import { EXPORT_VERSIONS, exportJson, type ExportVersion } from '../io/versions';
 import { writeSkel, SKEL_VERSIONS } from '../io/binary';
-import { atlasText, pack, trimBox } from '../io/atlas';
+import { atlasText, bleed, pack, placeTransform, trimBox, withAliases } from '../io/atlas';
+import { encodePng } from '../io/png';
 import { DD_HERO_ANIMS, ddChecks, planDD, usedImages, skeletonBounds } from '../io/dd';
 import { zip } from '../io/zip';
 import { hasImage, imagePath, isRegion, newDoc } from '../model/doc';
@@ -12,7 +13,7 @@ import { mirrorSkeleton } from '../model/mirror';
 import { scaleSkeleton } from '../model/scaledoc';
 import { mergeAnimations, type MergeResult } from '../model/merge';
 import { fillDDMotions } from '../model/humanoid';
-import { canvasToPng, drawPages, entryFromCanvas } from './images';
+import { canvasToPng, drawPages, entryFromCanvas, sameImages } from './images';
 import { importFiles, saveProject } from './project';
 import type { Editor } from './state';
 import { button, checkField, dialog, download, h, numField, pickFiles, readFiles, selectField, textField, toast } from './ui';
@@ -90,14 +91,31 @@ function showNotes(title: string, notes: string[]) {
   return dialog(title, h('ul', { class: 'notes' }, notes.map((n) => h('li', {}, n))), [['확인', () => {}]]);
 }
 
-export interface AtlasOptions { max: number; padding: number; pot: boolean; scale: number; trim: boolean; pma: boolean; filter: 'Linear' | 'Nearest' | 'MipMapLinearLinear' }
+export interface AtlasOptions { max: number; padding: number; pot: boolean; scale: number; trim: boolean; pma: boolean; filter: 'Linear' | 'Nearest' | 'MipMapLinearLinear'; rotate?: boolean; alias?: boolean; bleed?: boolean }
 
 /**
  * Builds atlas pages for the images the skeleton uses: scaled, with transparent edges stripped from
  * images that only region attachments use (meshes keep theirs so every runtime version maps UVs the same),
  * optionally premultiplied, split over as many pages as the max size needs.
  */
-async function buildAtlas(ed: Editor, base: string, style: '4' | '2', o: AtlasOptions) {
+/** A page as PNG, written from raw pixels so bleed colours under clear pixels survive. PMA multiplies colour by alpha first. */
+export async function pagePng(c: HTMLCanvasElement, o: { pma?: boolean; bleed?: boolean }): Promise<Uint8Array> {
+  if (!o.pma && !o.bleed) return canvasToPng(c);
+  const px = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+  if (o.bleed) bleed(px, c.width, c.height);
+  if (o.pma) for (let q = 0; q < px.length; q += 4) { const a = px[q + 3] / 255; px[q] = Math.round(px[q] * a); px[q + 1] = Math.round(px[q + 1] * a); px[q + 2] = Math.round(px[q + 2] * a); }
+  return encodePng(px, c.width, c.height);
+}
+
+/** Pixels followed by the trim offsets, so two pictures only match when they also sit the same in their frames. */
+function concatPixels(a: Uint8ClampedArray, extra: (number | undefined)[]) {
+  const out = new Uint8ClampedArray(a.length + extra.length * 2);
+  out.set(a);
+  extra.forEach((v, i) => { out[a.length + i * 2] = (v ?? 0) & 255; out[a.length + i * 2 + 1] = ((v ?? 0) >> 8) & 255; });
+  return out;
+}
+
+export async function buildAtlas(ed: Editor, base: string, style: '4' | '2', o: AtlasOptions) {
   const names = usedImages(ed.doc).filter((n) => ed.images.has(n));
   const missing = usedImages(ed.doc).filter((n) => !ed.images.has(n));
   const meshImages = new Set<string>();
@@ -123,29 +141,33 @@ async function buildAtlas(ed: Editor, base: string, style: '4' | '2', o: AtlasOp
     src.set(n, { canvas, sx: 0, sy: 0 });
     return { name: n, w, h: hh };
   });
-  const res = pack(items, o);
+  // Pictures that are the same pixels (after trimming, at the same offsets) are packed once and listed under every name.
+  const byName = new Map(items.map((it) => [it.name, it]));
+  const aliases = o.alias ? sameImages(names, (n) => {
+    const it: any = byName.get(n)!, s0 = src.get(n)!;
+    const data = s0.canvas.getContext('2d')!.getImageData(s0.sx, s0.sy, it.w, it.h).data;
+    return { w: it.w, h: it.h, data: concatPixels(data, [it.ox, it.oy, it.ow, it.oh]) };
+  }) : new Map<string, string>();
+  const packed = pack(items.filter((it) => !aliases.has(it.name)), o);
+  const res = withAliases(packed, aliases);
   const pageNames = res.pages.map((_, i) => (res.pages.length > 1 ? `${base}_${i + 1}.png` : `${base}.png`));
   const canvases = res.pages.map((p, i) => {
     const c = document.createElement('canvas');
     c.width = p.w; c.height = p.h;
     const g = c.getContext('2d')!;
-    for (const r of res.rects) if (r.page === i) { const s = src.get(r.name)!; g.drawImage(s.canvas, s.sx, s.sy, r.w, r.h, r.x, r.y, r.w, r.h); }
-    if (o.pma) {
-      const d = g.getImageData(0, 0, p.w, p.h), px = d.data;
-      for (let q = 0; q < px.length; q += 4) { const a = px[q + 3] / 255; px[q] = Math.round(px[q] * a); px[q + 1] = Math.round(px[q + 1] * a); px[q + 2] = Math.round(px[q + 2] * a); }
-      g.putImageData(d, 0, 0);
-    }
+    for (const r of packed.rects) if (r.page === i) { const s = src.get(r.name)!; g.setTransform(...placeTransform(r)); g.drawImage(s.canvas, s.sx, s.sy, r.w, r.h, 0, 0, r.w, r.h); }
+    g.setTransform(1, 0, 0, 1, 0, 0);
     return c;
   });
   const files: Record<string, Uint8Array | string> = {};
   files[`${base}.atlas`] = atlasText(pageNames, res, style, { pma: o.pma && style === '4', filter: o.filter });
-  for (let i = 0; i < canvases.length; i++) files[pageNames[i]] = await canvasToPng(canvases[i]);
-  return { files, missing, pages: res.pages.length, trimmed: trimmedCount, sizes: res.pages.map((p) => `${p.w}×${p.h}`) };
+  for (let i = 0; i < canvases.length; i++) files[pageNames[i]] = await pagePng(canvases[i], { pma: o.pma, bleed: !!o.bleed && !o.pma });
+  return { files, missing, pages: res.pages.length, trimmed: trimmedCount, aliased: aliases.size, rotated: packed.rects.filter((r) => r.rotated).length, sizes: res.pages.map((p) => `${p.w}×${p.h}`) };
 }
 
 export async function exportDialog(ed: Editor) {
   const st = { version: '4.2' as ExportVersion, format: 'json', pretty: true, atlas: true, max: 2048, padding: 2, pot: false, bake: true, name: safe(ed.projectName),
-    scale: 1, trim: true, pma: false, filter: 'Linear' as AtlasOptions['filter'] };
+    scale: 1, trim: true, pma: false, filter: 'Linear' as AtlasOptions['filter'], rotate: true, alias: true, bleed: true };
   const binaryOk = (v: string) => (SKEL_VERSIONS as readonly string[]).includes(v);
   const fmtRow = h('div');
   const renderFmt = () => {
@@ -169,6 +191,9 @@ export async function exportDialog(ed: Editor) {
     checkField('투명한 테두리 잘라내기 (메시가 쓰는 이미지는 그대로)', st.trim, (v) => { st.trim = v; }),
     checkField('미리 곱한 알파 (PMA, 4.x)', st.pma, (v) => { st.pma = v; }),
     checkField('2의 거듭제곱 크기', st.pot, (v) => { st.pot = v; }),
+    checkField('돌려 넣기 (빈자리가 줄면 90도 돌려서)', st.rotate, (v) => { st.rotate = v; }),
+    checkField('똑같은 그림은 한 번만', st.alias, (v) => { st.alias = v; }),
+    checkField('가장자리 색 채우기 (확대할 때 테두리가 검거나 희게 번지지 않게, PMA가 아닐 때)', st.bleed, (v) => { st.bleed = v; }),
     h('div', { class: 'info' }, '낮은 버전으로 내보내면 그 버전에 없는 물리와 제약은 프레임마다 뼈 키로 구워서 움직임을 그대로 남기고, 그 밖에 빠진 것은 내보낸 다음 알려 드려요. 바이너리(.skel)는 2.1, 3.7, 3.8, 4.0, 4.1, 4.2, 4.3으로 쓸 수 있고, 3.0~3.6은 JSON으로 내보내요.'));
   await dialog('내보내기', body, [['내보내기', async () => {
     try {
@@ -183,9 +208,9 @@ export async function exportDialog(ed: Editor) {
       } else files[`${st.name}.json`] = JSON.stringify(json, null, st.pretty ? 2 : undefined);
       if (st.atlas) {
         const style = st.version.startsWith('4') ? '4' : '2';
-        const a = await buildAtlas(ed, st.name, style, { max: st.max, padding: st.padding, pot: st.pot, scale: st.scale, trim: st.trim, pma: st.pma && style === '4', filter: st.filter });
+        const a = await buildAtlas(ed, st.name, style, { max: st.max, padding: st.padding, pot: st.pot, scale: st.scale, trim: st.trim, pma: st.pma && style === '4', filter: st.filter, rotate: st.rotate, alias: st.alias, bleed: st.bleed });
         Object.assign(files, a.files);
-        atlasInfo = ` 아틀라스 ${a.pages}장 (${a.sizes.join(', ')})${a.trimmed ? `, 테두리 잘라낸 이미지 ${a.trimmed}개` : ''}${st.scale !== 1 ? `, 배율 ${st.scale * 100}%` : ''}.`;
+        atlasInfo = ` 아틀라스 ${a.pages}장 (${a.sizes.join(', ')})${a.trimmed ? `, 테두리 잘라낸 이미지 ${a.trimmed}개` : ''}${a.rotated ? `, 돌려 넣은 이미지 ${a.rotated}개` : ''}${a.aliased ? `, 한 번만 넣은 같은 그림 ${a.aliased}개` : ''}${st.scale !== 1 ? `, 배율 ${st.scale * 100}%` : ''}.`;
         if (st.pma && style !== '4') warnings.push('PMA 표시는 4.x 아틀라스에만 들어가요. 이 버전에서는 PMA를 쓰지 않았어요.');
         if (a.missing.length) warnings.push(`그림이 없는 이미지 ${a.missing.length}개는 아틀라스에서 뺐어요: ${a.missing.slice(0, 5).join(', ')}${a.missing.length > 5 ? ' …' : ''}`);
       }
@@ -250,9 +275,12 @@ export async function ddDialog(ed: Editor, keep?: object) {
       const doc = st.flip || k !== 1 ? structuredClone(ed.doc) : ed.doc;
       if (k !== 1) scaleSkeleton(doc, k);
       if (st.flip) mirrorSkeleton(doc);
-      const plan = planDD(doc, st.cls, sizes, { palettes: palettes.length ? palettes : ['A'], folder: st.folder });
-      const [page] = drawPages(plan.packed, images);
-      const png = page ? await canvasToPng(page) : new Uint8Array();
+      const pixelsOf = (n: string) => { const e = images.get(n); if (!e) return null; try { return { w: e.w, h: e.h, data: e.canvas.getContext('2d')!.getImageData(0, 0, e.w, e.h).data }; } catch { return null; } };
+      const aliases = sameImages(usedImages(doc).filter((n) => images.has(n)), pixelsOf);
+      const plan = planDD(doc, st.cls, sizes, { palettes: palettes.length ? palettes : ['A'], folder: st.folder, aliases });
+      // Draw each place once (aliases share it), then fill clear pixels with edge colour: the game filters without PMA.
+      const [page] = drawPages({ pages: plan.packed.pages, rects: plan.packed.rects.filter((r) => !aliases.has(r.name)) }, images);
+      const png = page ? await pagePng(page, { bleed: true }) : new Uint8Array();
       const files = { ...plan.files };
       for (const p of plan.pngPaths) files[p] = png;
       download(`${plan.className}-darkest-dungeon.zip`, zip(files), 'application/zip');

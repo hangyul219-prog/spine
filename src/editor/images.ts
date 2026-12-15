@@ -4,7 +4,8 @@ import { readPsd, type Layer } from 'ag-psd';
 import { defaultSkin, findSkin, isMesh, uniqueName, type SpineDoc } from '../model/doc';
 import { planPsd, type PsdLayer } from '../model/psdtags';
 import { outlineMesh } from '../model/mesh';
-import { regionDraw, type AtlasData, type PackResult } from '../io/atlas';
+import { placeTransform, regionDraw, type AtlasData, type PackResult } from '../io/atlas';
+import { crc32 } from '../io/zip';
 import type { ImageEntry } from './state';
 
 let versionCounter = 1;
@@ -36,9 +37,22 @@ export function drawPages(res: PackResult, images: Map<string, ImageEntry>): HTM
     const c = document.createElement('canvas');
     c.width = p.w; c.height = p.h;
     const x = c.getContext('2d')!;
-    for (const r of res.rects) if (r.page === i) { const img = images.get(r.name); if (img) x.drawImage(img.canvas, r.x, r.y); }
+    for (const r of res.rects) if (r.page === i) { const img = images.get(r.name); if (img) { x.setTransform(...placeTransform(r)); x.drawImage(img.canvas, 0, 0); } }
+    x.setTransform(1, 0, 0, 1, 0, 0);
     return c;
   });
+}
+
+/** Pictures that are pixel for pixel the same as an earlier one: alias → the picture it copies. */
+export function sameImages(names: string[], pixels: (n: string) => { w: number; h: number; data: ArrayLike<number> } | null): Map<string, string> {
+  const seen = new Map<string, { name: string; data: ArrayLike<number> }>(), out = new Map<string, string>();
+  for (const n of names) {
+    const p = pixels(n); if (!p) continue;
+    const key = `${p.w}x${p.h}:${crc32(p.data as Uint8Array)}`, hit = seen.get(key);
+    if (hit && hit.data.length === p.data.length && Array.prototype.every.call(p.data, (v: number, i: number) => v === hit.data[i])) out.set(n, hit.name);
+    else if (!hit) seen.set(key, { name: n, data: p.data });
+  }
+  return out;
 }
 
 /** Cuts every region of an atlas into its own image (restoring trimmed whitespace and rotation). */

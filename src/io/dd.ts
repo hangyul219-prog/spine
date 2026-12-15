@@ -5,7 +5,7 @@ import { josa } from '../model/korean';
 import { seqImages, type SequenceData } from '../model/sequence';
 import { hasImage, imagePath, isMesh, isRegion, type SpineDoc } from '../model/doc';
 import { Skeleton, applyAnimation, animationDuration, meshWorld, regionWorld } from '../pose/skeleton';
-import { atlasText, pack, type PackResult } from './atlas';
+import { atlasText, pack, withAliases, type PackResult } from './atlas';
 import { readSkel21, writeSkel21 } from './binary21';
 import { exportJson, importJson } from './versions';
 
@@ -69,12 +69,22 @@ export interface DDPlan {
  * Builds the files for a Darkest Dungeon hero (or monster) folder.
  * `sizes` gives each image's pixel size. Palettes copy the same png into <class>_A.._D.
  */
-export function planDD(doc: SpineDoc, className: string, sizes: Map<string, { w: number; h: number }>, opts: { palettes?: string[]; folder?: 'heroes' | 'monsters' } = {}): DDPlan {
+export function planDD(doc: SpineDoc, className: string, sizes: Map<string, { w: number; h: number }>, opts: { palettes?: string[]; folder?: 'heroes' | 'monsters'; aliases?: Map<string, string> } = {}): DDPlan {
   const cls = className.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_') || 'hero';
   const warnings = ddChecks(doc);
   const names = usedImages(doc).filter((n) => { if (!sizes.has(n)) { warnings.push(`이미지 ${n}${josa(n, '이', '가')} 없어서 아틀라스에서 뺐어요.`); return false; } return true; });
-  const packed = pack(names.map((n) => ({ name: n, w: sizes.get(n)!.w, h: sizes.get(n)!.h })), { max: 4096, padding: 2 });
-  if (packed.pages.length > 1) throw new Error('이미지가 4096×4096 한 장에 다 안 들어가요. 이미지 크기를 줄여 주세요.');
+  // A picture identical to another takes its place on the page; the rest are packed upright, and turned only when
+  // that is what makes them fit the one 4096 page the game loads.
+  const aliases = new Map([...(opts.aliases ?? [])].filter(([a, of]) => names.includes(a) && names.includes(of) && a !== of));
+  const items = names.filter((n) => !aliases.has(n)).map((n) => ({ name: n, w: sizes.get(n)!.w, h: sizes.get(n)!.h }));
+  let packed = pack(items, { max: 4096, padding: 2 });
+  if (packed.pages.length > 1) {
+    packed = pack(items, { max: 4096, padding: 2, rotate: true });
+    if (packed.pages.length > 1) throw new Error('이미지가 4096×4096 한 장에 다 안 들어가요. 이미지 크기를 줄여 주세요.');
+    warnings.push('그림을 한 장에 담으려고 몇 개를 90도 돌려 넣었어요.');
+  }
+  packed = withAliases(packed, aliases);
+  if (aliases.size) warnings.push(`똑같은 그림 ${aliases.size}개는 한 번만 넣었어요.`);
 
   const b = skeletonBounds(doc);
   const full = structuredClone(doc);
