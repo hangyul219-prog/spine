@@ -12,7 +12,7 @@ import { DrawOrderPanel, ImagesPanel } from './panels';
 import { PreviewPanel } from './preview';
 import { ddDialog, mediaDialog, exportDialog, importFromFiles, buildAtlas, looseImages, unpackDialog, newProject, openDialog, saveProjectFile } from './files';
 import { autosave, loadAutosave } from './project';
-import { button, dialog, h, readFiles, toast } from './ui';
+import { button, dialog, h, nameOptions, readFiles, toast } from './ui';
 import { deleteVertices } from './meshtools';
 import { mirrorSkeleton } from '../model/mirror';
 import { webPlayerDialog, webPlayerPage } from './webplayer';
@@ -120,7 +120,7 @@ function renderToolbar() {
     h('span', { class: 'grow' }),
     // Quick skin switch, as in Spine's tree: the viewport, tree and new images follow the chosen skin.
     (ed.doc.skins?.length ?? 0) > 1 ? toolSelect('스킨', ed.skin ?? 'default', ed.doc.skins!.map((k) => [k.name, k.name] as [string, string]),
-      (v) => { ed.skin = v === 'default' ? null : v; ed.rebuild(); ed.emit('skin'); }, '보이는 스킨을 바꿔요. 고른 스킨에 넣는 이미지는 그 스킨에만 들어가요.') : '',
+      (v) => { ed.skin = v === 'default' ? null : v; ed.rebuild(); ed.emit('skin'); }, '보이는 스킨을 바꿔요. 고른 스킨에 넣는 이미지는 그 스킨에만 들어가요.', true) : '',
     button('↶', () => ed.doUndo(), { disabled: !ed.canUndo(), title: '되돌리기 (Ctrl+Z)' }),
     button('↷', () => ed.doRedo(), { disabled: !ed.canRedo(), title: '다시 하기 (Ctrl+Y)' }),
     h('span', { class: 'proj' + (ed.dirty ? ' dirty' : '') }, ed.projectName + (ed.dirty ? ' •' : '')));
@@ -340,8 +340,9 @@ ed.on((why) => {
   }
 });
 
-function toolSelect(label: string, value: string, options: [string, string][], onSet: (v: string) => void, title: string) {
-  const sel = h('select', { title }, options.map(([v, t]) => h('option', { value: v, selected: v === value }, t))) as HTMLSelectElement;
+function toolSelect(label: string, value: string, options: [string, string][], onSet: (v: string) => void, title: string, folders = false) {
+  const sel = (folders ? h('select', { title }, ...nameOptions(options.map(([v]) => v), value))
+    : h('select', { title }, options.map(([v, t]) => h('option', { value: v, selected: v === value }, t)))) as HTMLSelectElement;
   sel.addEventListener('change', () => { onSet(sel.value); sel.blur(); });
   return h('label', { class: 'tool-select', title }, h('span', { class: 'muted' }, label), sel);
 }

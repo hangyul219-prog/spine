@@ -1,4 +1,5 @@
 import { evalNumber } from '../model/expr';
+import { folderGroups } from '../model/folders';
 // Tiny DOM helpers.
 
 type Attrs = Record<string, unknown> & { class?: string; style?: string };
@@ -136,4 +137,12 @@ export async function readFiles(files: File[]): Promise<Record<string, Uint8Arra
   const out: Record<string, Uint8Array> = {};
   for (const f of files) out[(f as any).webkitRelativePath || f.name] = new Uint8Array(await f.arrayBuffer());
   return out;
+}
+
+/** Options for a list of names, grouped into folders the way Spine names them ("combat/attack"). */
+export function nameOptions(names: string[], selected: string | null | undefined): HTMLElement[] {
+  return folderGroups(names).flatMap(({ folder, items }) => {
+    const opts = items.map(({ name, leaf }) => h('option', { value: name, selected: name === selected, title: name }, folder ? leaf : name));
+    return folder ? [h('optgroup', { label: `📁 ${folder}` }, ...opts)] : opts;
+  });
 }

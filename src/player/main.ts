@@ -3,6 +3,7 @@
 // attachment or any web host. Drawing and motion are the studio's own, so it looks exactly like the editor's preview.
 
 import type { SpineDoc } from '../model/doc';
+import { folderGroups } from '../model/folders';
 import { Skeleton, applyAnimation, animationDuration } from '../pose/skeleton';
 import { AnimationState, AnimationStateData, type TrackEntry } from '../pose/state';
 import { buildAnimations, type SpineEvent } from '../pose/animation';
@@ -104,16 +105,23 @@ export function startPlayer(data: PlayerData, root: HTMLElement = document.body)
   };
 
   // Controls.
-  const select = (items: string[], value: string, on: (v: string) => void, title: string) => {
-    const s = el('select', { title }, ...items.map((n) => el('option', { value: n, selected: n === value }, n)));
+  const select = (items: string[], value: string, on: (v: string) => void, title: string, folders = false) => {
+    // Animation and skin names may hold Spine folders ("combat/attack"): those show grouped, by their own part.
+    const opts = folders
+      ? folderGroups(items).flatMap(({ folder, items: its }) => {
+          const o = its.map(({ name, leaf }) => el('option', { value: name, selected: name === value }, folder ? leaf : name));
+          return folder ? [el('optgroup', { label: folder }, ...o)] : o;
+        })
+      : items.map((n) => el('option', { value: n, selected: n === value }, n));
+    const s = el('select', { title }, ...opts);
     s.addEventListener('change', () => on(s.value));
     return s;
   };
   const btn = (text: string, on: () => void, title = '') => { const b = el('button', { textContent: text, title }); b.addEventListener('click', on); return b; };
   const play = btn('일시정지', () => { playing = !playing; play.textContent = playing ? '일시정지' : '재생'; }, '스페이스');
   const time = el('span', { id: 'time' });
-  if (anims.length) bar.append(select(anims, anim, (v) => { anim = v; state.setAnimation(0, v, loop); fit(); }, '애니메이션'));
-  if (skins.length > 1) bar.append(select(skins, sk.skin ?? 'default', (v) => { sk.skin = v; sk.setToSetup(); }, '스킨'));
+  if (anims.length) bar.append(select(anims, anim, (v) => { anim = v; state.setAnimation(0, v, loop); fit(); }, '애니메이션', true));
+  if (skins.length > 1) bar.append(select(skins, sk.skin ?? 'default', (v) => { sk.skin = v; sk.setToSetup(); }, '스킨', true));
   const loopBtn = btn('반복', () => { loop = !loop; loopBtn.classList.toggle('on', loop); const e = state.getCurrent(0); if (e) e.loop = loop; }, '한 번만 재생하거나 반복');
   loopBtn.classList.add('on');
   const speedSel = select(['0.25', '0.5', '1', '1.5', '2'], '1', (v) => { speed = +v; }, '속도');

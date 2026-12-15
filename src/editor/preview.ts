@@ -4,7 +4,7 @@
 
 import type { TrackEntry } from '../pose/state';
 import type { Editor, PreviewTrack } from './state';
-import { button, clear, h } from './ui';
+import { button, clear, h, nameOptions } from './ui';
 
 const MAX_TRACKS = 6;
 const pct = (v: number) => `${Math.round(v * 100)}%`;
@@ -61,7 +61,7 @@ export class PreviewPanel {
     const t: PreviewTrack = { ...(ed.previewTracks[i] ?? { anim: names[0], loop: i === 0, alpha: 1, additive: false, mix: null, fadeOut: i > 0 }) };
     if (!names.includes(t.anim)) t.anim = names[0];
     const keep = () => { if (ed.previewTracks[i]) ed.previewTracks[i] = { ...t }; };
-    const sel = h('select', { title: '재생할 애니메이션' }, names.map((n) => h('option', { value: n, selected: n === t.anim }, n))) as HTMLSelectElement;
+    const sel = h('select', { title: '재생할 애니메이션' }, ...nameOptions(names, t.anim)) as HTMLSelectElement;
     sel.addEventListener('change', () => { t.anim = sel.value; });
     const loop = h('input', { type: 'checkbox', checked: t.loop }) as HTMLInputElement;
     loop.addEventListener('change', () => { t.loop = loop.checked; keep(); });
@@ -178,7 +178,7 @@ function numInput(value: number, step: number, onSet: (v: number) => void, place
 }
 
 function pick(names: string[], value: string, onSet: (v: string) => void) {
-  const sel = h('select', {}, names.map((n) => h('option', { value: n, selected: n === value }, n))) as HTMLSelectElement;
+  const sel = h('select', {}, ...nameOptions(names, value)) as HTMLSelectElement;
   sel.addEventListener('change', () => onSet(sel.value));
   return sel;
 }

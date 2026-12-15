@@ -6,11 +6,12 @@ import { GraphView } from './graph';
 import { uniqueName, type Key } from '../model/doc';
 import { cleanUpAnimation, curveAt, deleteKeys, EPS, moveKeys, PRESETS, reverseKeys, scaleKeys, setCurve, staggerKeys, timelines, type Norm, type TimelineRef } from '../model/keys';
 import type { Editor } from './state';
-import { button, checkField, clear, colorField, dialog, h, numField, toast } from './ui';
+import { button, checkField, clear, colorField, dialog, h, nameOptions, numField, toast } from './ui';
 import { ask } from './props';
 import { soundPeaks } from './audio';
 import { onset, peakBetween } from '../model/waveform';
 import { deleteAnimation, renameAnimation } from '../model/ops';
+import { inFolder, splitFolder } from '../model/folders';
 
 const NAMES: Record<string, string> = {
   rotate: '회전', translate: '이동', translatex: '이동 X', translatey: '이동 Y', scale: '크기', scalex: '크기 X', scaley: '크기 Y', shear: '기울기', shearx: '기울기 X', sheary: '기울기 Y',
@@ -58,7 +59,7 @@ export class TimelinePanel {
     const ed = this.ed, doc = ed.doc;
     clear(this.bar);
     const anims = Object.keys(doc.animations ?? {});
-    const sel = h('select', { title: '애니메이션' }, anims.map((n) => h('option', { value: n, selected: n === ed.anim }, n))) as HTMLSelectElement;
+    const sel = h('select', { title: '애니메이션' }, ...nameOptions(anims, ed.anim)) as HTMLSelectElement;
     sel.addEventListener('change', () => { ed.anim = sel.value; ed.time = 0; ed.selKeys.clear(); ed.sk.resetPhysics(); ed.pose(); ed.emit('anim'); });
     const frame = Math.round(ed.time * ed.fps), total = Math.round(ed.duration * ed.fps);
     this.bar.append(
@@ -67,6 +68,7 @@ export class TimelinePanel {
       button('+', () => this.newAnim(), { title: '새 애니메이션' }),
       button('복제', () => this.dupAnim(), { disabled: !ed.anim }),
       button('이름', () => this.renameAnim(), { disabled: !ed.anim }),
+      button('폴더', () => this.folderAnim(), { disabled: !ed.anim, title: '이 애니메이션을 폴더에 넣어요 (스파인처럼 이름이 "폴더/이름"이 돼요). 비우면 맨 위로 나와요.' }),
       button('삭제', () => this.deleteAnim(), { disabled: !ed.anim }),
       h('span', { class: 'sep' }),
       button('⏮', () => ed.setTime(0), { title: '처음으로 (Home)' }),
@@ -174,6 +176,16 @@ export class TimelinePanel {
     const n = await ask('애니메이션 이름 바꾸기', a);
     if (!n || n === a || ed.doc.animations?.[n]) return;
     ed.edit('애니메이션 이름', () => { renameAnimation(ed.doc, a, n); });
+    ed.anim = n; ed.emit('anim');
+  }
+  private async folderAnim() {
+    const ed = this.ed, a = ed.anim!;
+    const f = await ask('폴더 (비우면 맨 위로, 폴더 안 폴더는 combat/melee처럼)', splitFolder(a).folder);
+    if (f === null || f === undefined) return;
+    const n = inFolder(a, f);
+    if (n === a) return;
+    if (ed.doc.animations?.[n]) { toast(`"${n}" 애니메이션이 이미 있어요.`); return; }
+    ed.edit('애니메이션 폴더', () => { renameAnimation(ed.doc, a, n); });
     ed.anim = n; ed.emit('anim');
   }
   private async deleteAnim() {
@@ -632,7 +644,7 @@ export class TimelinePanel {
     if (!keys.length) return;
     const k0 = keys[0], ev = doc.events?.[k0.name ?? ''] ?? {};
     const names = Object.keys(doc.events ?? {});
-    const sel = h('select', {}, names.map((n) => h('option', { value: n, selected: n === k0.name }, n))) as HTMLSelectElement;
+    const sel = h('select', {}, ...nameOptions(names, k0.name)) as HTMLSelectElement;
     sel.addEventListener('change', () => ed.edit('이벤트 키', () => { for (const k of keys) k.name = sel.value; }));
     // A blank box means "use the event's own value"; the event's value shows greyed as the hint.
     const over = (label: string, field: 'int' | 'float' | 'string' | 'volume' | 'balance', kind: 'int' | 'num' | 'text', def: unknown) => {
