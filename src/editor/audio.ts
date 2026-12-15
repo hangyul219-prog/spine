@@ -2,6 +2,7 @@
 // at the event's volume and balance (left -1 .. right 1), like Spine's editor does.
 
 import type { EventData, EventKey } from '../model/doc';
+import type { Pcm } from '../model/soundtrack';
 
 const sounds = new Map<string, Uint8Array>();
 const decoded = new Map<string, AudioBuffer>();
@@ -44,4 +45,18 @@ export function eventsBetween(keys: EventKey[] | undefined, from: number, to: nu
   const t = (k: EventKey) => k.time ?? 0;
   if (to >= from) return keys.filter((k) => t(k) > from && t(k) <= to);
   return keys.filter((k) => t(k) > from && t(k) <= duration).concat(keys.filter((k) => t(k) >= 0 && t(k) <= to));
+}
+
+/** Every loaded sound decoded at `rate`, keyed by file name in lower case. A file the browser cannot decode is left out. */
+export async function decodeSounds(rate = 48000): Promise<Map<string, Pcm>> {
+  const out = new Map<string, Pcm>();
+  if (typeof OfflineAudioContext === 'undefined') return out;
+  const c = new OfflineAudioContext(2, 1, rate);
+  for (const [k, bytes] of sounds) {
+    try {
+      const b = await c.decodeAudioData(bytes.slice().buffer);
+      out.set(k, { sampleRate: b.sampleRate, channels: Array.from({ length: b.numberOfChannels }, (_, i) => b.getChannelData(i)) });
+    } catch { /* stays silent, as in playback */ }
+  }
+  return out;
 }

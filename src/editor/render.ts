@@ -7,6 +7,8 @@ import { GLRenderer } from './gl';
 import { canvasToPng } from './images';
 import { encodeGif, type GifFrame } from '../io/gif';
 import type { Editor } from './state';
+import { decodeSounds } from './audio';
+import { mixSoundtrack, soundCues } from '../model/soundtrack';
 
 export interface FrameView { x: number; y: number; zoom: number; w: number; h: number }
 
@@ -111,8 +113,18 @@ export async function gifAnimation(ed: Editor, animName: string, o: { fps: numbe
 }
 const same = (a: ArrayLike<number>, b: ArrayLike<number>) => { if (a.length !== b.length) return false; for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 2) return false; return true; };
 
-/** A WebM video of an animation, recorded from a canvas in real time. */
-export async function webmVideo(ed: Editor, animName: string, o: { fps: number; scale: number; background: string; loops: number }): Promise<Uint8Array | null> {
+/** The animation's event sounds mixed to stereo, `seconds` long, with the animation repeating every `period` seconds.
+ *  Null when no event in it has a sound; `missing` names sound files the project does not have. */
+export async function soundtrack(ed: Editor, animName: string, period: number, seconds: number, rate = 48000) {
+  const anim = ed.doc.animations?.[animName];
+  const cues = soundCues(ed.doc, anim, period, Math.ceil(seconds / Math.max(period, 1e-6)) || 1).filter((c) => c.time < seconds);
+  if (!cues.length) return null;
+  const mix = mixSoundtrack(cues, await decodeSounds(rate), rate, seconds);
+  return { ...mix, rate, cues: cues.length };
+}
+
+/** A WebM video of an animation, recorded from a canvas in real time, with the event sounds when `sound` is set. */
+export async function webmVideo(ed: Editor, animName: string, o: { fps: number; scale: number; background: string; loops: number; sound?: boolean }): Promise<Uint8Array | null> {
   const anim = ed.doc.animations?.[animName];
   if (!anim || typeof MediaRecorder === 'undefined') return null;
   const dur = Math.max(1 / o.fps, ...durationsOf(anim)), n = Math.round(dur * o.fps);
@@ -124,11 +136,24 @@ export async function webmVideo(ed: Editor, animName: string, o: { fps: number; 
   cv.width = w; cv.height = h;
   const c = cv.getContext('2d')!;
   const stream = cv.captureStream(o.fps);
-  const rec = new MediaRecorder(stream, { mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm' });
+  // The sound plays into the recording from the moment it starts, at the same pace as the frames.
+  const track = o.sound ? await soundtrack(ed, animName, n / o.fps, (n * o.loops) / o.fps) : null;
+  let actx: AudioContext | null = null, src: AudioBufferSourceNode | null = null;
+  if (track) {
+    actx = new AudioContext({ sampleRate: track.rate });
+    const buf = actx.createBuffer(2, track.left.length, track.rate);
+    buf.copyToChannel(track.left as Float32Array<ArrayBuffer>, 0); buf.copyToChannel(track.right as Float32Array<ArrayBuffer>, 1);
+    const dest = actx.createMediaStreamDestination();
+    src = actx.createBufferSource(); src.buffer = buf; src.connect(dest);
+    for (const t of dest.stream.getAudioTracks()) stream.addTrack(t);
+  }
+  const types = track ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'] : ['video/webm;codecs=vp9', 'video/webm'];
+  const rec = new MediaRecorder(stream, { mimeType: types.find((t) => MediaRecorder.isTypeSupported(t)) ?? 'video/webm' });
   const chunks: Blob[] = [];
   rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
   const done = new Promise<void>((res) => { rec.onstop = () => res(); });
   rec.start();
+  src?.start();
   const sk = new Skeleton(ed.doc);
   sk.skin = ed.skin;
   for (let loop = 0; loop < o.loops; loop++) for (let i = 0; i < n; i++) {
@@ -138,6 +163,7 @@ export async function webmVideo(ed: Editor, animName: string, o: { fps: number; 
   }
   rec.stop();
   await done;
+  void actx?.close();
   return new Uint8Array(await new Blob(chunks, { type: 'video/webm' }).arrayBuffer());
 }
 

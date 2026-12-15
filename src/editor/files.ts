@@ -290,12 +290,19 @@ export async function ddDialog(ed: Editor, keep?: object) {
   }], ['취소', () => {}]]);
 }
 
+/** A note for sounds the events name but the project does not have. */
+function soundNote(track: { missing: string[] } | null) {
+  return track?.missing.length ? ` 소리 파일 ${track.missing.slice(0, 3).join(', ')}${track.missing.length > 3 ? ' 등' : ''}이 없어서 그 소리는 빠졌어요. 파일을 가져오면 들어가요.` : '';
+}
+
 /** Exports an animation as pictures or video: a PNG sequence in a zip, or a WebM, like Spine's image and video export. */
 export async function mediaDialog(ed: Editor) {
   const anims = Object.keys(ed.doc.animations ?? {});
   if (!anims.length) { toast('애니메이션이 없어요. 먼저 애니메이션을 만드세요.'); return; }
-  const { pngSequence, webmVideo, gifAnimation } = await import('./render');
-  const st = { anim: ed.anim && anims.includes(ed.anim) ? ed.anim : anims[0], kind: 'png' as 'png' | 'gif' | 'webm' | 'mov', fps: 30, scale: 1, bg: false, color: '#202020', physics: true, loops: 1 };
+  const { pngSequence, webmVideo, gifAnimation, soundtrack } = await import('./render');
+  const { wav, pcm16 } = await import('../model/soundtrack');
+  const st = { anim: ed.anim && anims.includes(ed.anim) ? ed.anim : anims[0], kind: 'png' as 'png' | 'gif' | 'webm' | 'mov', fps: 30, scale: 1, bg: false, color: '#202020', physics: true, loops: 1,
+    sound: Object.values(ed.doc.animations ?? {}).some((a: any) => (a.events ?? []).some((k: any) => (ed.doc.events as any)?.[k.name]?.audio)) };
   const body = h('div', { class: 'form' },
     selectField('애니메이션', st.anim, anims.map((a) => [a, a]), (v) => { st.anim = v; }),
     selectField('형식', st.kind, [['png', 'PNG 그림 묶음 (.zip, 투명 배경)'], ['gif', '움직이는 GIF (계속 반복)'], ['mov', 'MOV 영상 (PNG 코덱, 투명 배경, 영상 편집기용)'], ['webm', 'WebM 영상']], (v) => { st.kind = v as 'png' | 'gif' | 'webm' | 'mov'; }),
@@ -306,13 +313,17 @@ export async function mediaDialog(ed: Editor) {
     textField('배경색', st.color, (v) => { st.color = v; }),
     checkField('물리를 프레임마다 움직이기', st.physics, (v) => { st.physics = v; }),
     numField('영상 반복 횟수', st.loops, (v) => { st.loops = v; }, { min: 1, max: 10, digits: 0 }),
+    checkField('이벤트 소리 넣기 (MOV·WebM에 넣고, PNG 묶음에는 .wav로)', st.sound, (v) => { st.sound = v; }),
     h('div', { class: 'info' }, '움직임 전체가 들어가게 크기를 맞춰요. 뼈와 손잡이는 빼고 그림만 그려요. GIF는 256색이라 배경색을 깔면 가장자리가 더 매끄러워요. WebM은 실제 시간만큼 걸리고, MOV는 프레임을 그대로 담아 바로 만들어져요.'));
   await dialog('그림·영상으로 내보내기', body, [['내보내기', async () => {
     try {
       if (st.kind === 'png') {
         const files = await pngSequence(ed, st.anim, { fps: st.fps, scale: st.scale, background: st.bg ? st.color : undefined, physics: st.physics });
+        const n = Object.keys(files).length;
+        const track = st.sound ? await soundtrack(ed, st.anim, n / st.fps, n / st.fps) : null;
+        if (track) files[`${st.anim}_sound.wav`] = wav(track.left, track.right, track.rate);
         download(`${safe(st.anim)}-png.zip`, zip(files), 'application/zip');
-        toast(`PNG ${Object.keys(files).length}장을 묶었어요.`);
+        toast(`PNG ${n}장을 묶었어요.${track ? ` 이벤트 소리 ${track.cues}번을 .wav 하나로 넣었어요.` : ''}${soundNote(track)}`, 5000);
       } else if (st.kind === 'gif') {
         const g = await gifAnimation(ed, st.anim, { fps: Math.min(st.fps, 50), scale: st.scale, background: st.bg ? st.color : undefined, physics: st.physics });
         if (!g) return false;
@@ -322,12 +333,14 @@ export async function mediaDialog(ed: Editor) {
         const files = await pngSequence(ed, st.anim, { fps: st.fps, scale: st.scale, background: st.bg ? st.color : undefined, physics: st.physics });
         const names = Object.keys(files).sort();
         const { movFromPngs } = await import('../model/mov');
-        const mov = movFromPngs(names.map((n) => files[n]), st.fps, st.loops);
+        const period = names.length / st.fps;
+        const track = st.sound ? await soundtrack(ed, st.anim, period, period * st.loops) : null;
+        const mov = movFromPngs(names.map((n) => files[n]), st.fps, st.loops, track ? { rate: track.rate, pcm: pcm16(track.left, track.right) } : undefined);
         download(`${safe(st.anim)}.mov`, mov, 'video/quicktime');
-        toast(`MOV 영상을 만들었어요 (${names.length * st.loops}프레임, ${(mov.length / 1048576).toFixed(1)}MB). 투명 배경 그대로 영상 편집기에 넣을 수 있어요.`, 6000);
+        toast(`MOV 영상을 만들었어요 (${names.length * st.loops}프레임, ${(mov.length / 1048576).toFixed(1)}MB${track ? `, 이벤트 소리 ${track.cues}번` : ''}). 투명 배경 그대로 영상 편집기에 넣을 수 있어요.${soundNote(track)}`, 6000);
       } else {
         toast('영상을 녹화하고 있어요…', 3000);
-        const v = await webmVideo(ed, st.anim, { fps: st.fps, scale: st.scale, background: st.color, loops: st.loops });
+        const v = await webmVideo(ed, st.anim, { fps: st.fps, scale: st.scale, background: st.color, loops: st.loops, sound: st.sound });
         if (!v) { toast('이 브라우저는 영상 녹화를 못 해요. PNG 묶음을 써 주세요.', 6000); return false; }
         download(`${safe(st.anim)}.webm`, v, 'video/webm');
       }

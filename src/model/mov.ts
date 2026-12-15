@@ -25,8 +25,12 @@ const full = (type: string, version: number, flags: number, ...body: Uint8Array[
 // Identity matrix in 16.16 / 2.30 fixed point.
 const MATRIX = cat([u32(0x10000), u32(0), u32(0), u32(0), u32(0x10000), u32(0), u32(0), u32(0), u32(0x40000000)]);
 
-/** Builds the .mov. `fps` may be fractional; time is kept in 1/1000 s steps when it is. */
-export function movFromPngs(frames: Uint8Array[], fps: number, loops = 1): Uint8Array {
+/** Sound for the video: interleaved stereo signed 16-bit little-endian samples at `rate`. */
+export interface MovAudio { rate: number; pcm: Uint8Array }
+
+/** Builds the .mov. `fps` may be fractional; time is kept in 1/1000 s steps when it is. With `audio`, a second
+ *  track carries the sound uncompressed, which every video editor reads. */
+export function movFromPngs(frames: Uint8Array[], fps: number, loops = 1, audio?: MovAudio): Uint8Array {
   if (!frames.length) throw new Error('프레임이 없어요');
   const [w, h] = pngSize(frames[0]);
   for (const f of frames) { const [fw, fh] = pngSize(f); if (fw !== w || fh !== h) throw new Error('프레임 크기가 서로 달라요'); }
@@ -41,11 +45,13 @@ export function movFromPngs(frames: Uint8Array[], fps: number, loops = 1): Uint8
   const offsets: number[] = [];
   let at = head;
   for (const f of frames) { offsets.push(at); at += f.length; }
+  const audioAt = at;
+  if (audio) at += audio.pcm.length;
   if (at > 0xffffffff) throw new Error('영상이 너무 커요 (4GB 넘음). 배율이나 프레임 수를 줄여 주세요.');
-  const mdat = cat([u32(at - ftyp.length), fourcc('mdat'), ...frames]);
+  const mdat = cat([u32(at - ftyp.length), fourcc('mdat'), ...frames, ...(audio ? [audio.pcm] : [])]);
 
   const mvhd = full('mvhd', 0, 0, u32(0), u32(0), u32(movieScale), u32(movieDur), u32(0x10000), u16(0x100), zeros(10), MATRIX,
-    u32(0), u32(0), u32(0), u32(0), u32(0), u32(0), u32(2));
+    u32(0), u32(0), u32(0), u32(0), u32(0), u32(0), u32(audio ? 3 : 2));
   const tkhd = full('tkhd', 0, 0xf, u32(0), u32(0), u32(1), zeros(4), u32(movieDur), zeros(8), u16(0), u16(0), u16(0), zeros(2), MATRIX,
     u32(w * 0x10000), u32(h * 0x10000));
   const mdhd = full('mdhd', 0, 0, u32(0), u32(0), u32(scale), u32(duration), u16(0), u16(0));
@@ -68,7 +74,19 @@ export function movFromPngs(frames: Uint8Array[], fps: number, loops = 1): Uint8
   const minf = box('minf', vmhd, hdlr('dhlr', 'alis'), dinf, stbl);
   const mdia = box('mdia', mdhd, hdlr('mhlr', 'vide'), minf);
   const trak = box('trak', tkhd, mdia);
-  const moov = box('moov', mvhd, trak);
+  const tracks = [trak];
+  if (audio) {
+    const n = Math.floor(audio.pcm.length / 4), aDur = Math.round(n * movieScale / audio.rate);
+    const atkhd = full('tkhd', 0, 0xf, u32(0), u32(0), u32(2), zeros(4), u32(aDur), zeros(8), u16(0), u16(0), u16(0x100), zeros(2), MATRIX, u32(0), u32(0));
+    const amdhd = full('mdhd', 0, 0, u32(0), u32(0), u32(audio.rate), u32(n), u16(0), u16(0));
+    // 'sowt': uncompressed 16-bit little-endian, 2 channels; one sample is one stereo frame of 4 bytes.
+    const sowt = box('sowt', zeros(6), u16(1), u16(0), u16(0), u32(0), u16(2), u16(16), u16(0), u16(0), u32(audio.rate * 0x10000));
+    const astbl = box('stbl', full('stsd', 0, 0, u32(1), sowt), full('stts', 0, 0, u32(1), u32(n), u32(1)),
+      full('stsc', 0, 0, u32(1), u32(1), u32(n), u32(1)), full('stsz', 0, 0, u32(1), u32(n)), full('stco', 0, 0, u32(1), u32(audioAt)));
+    const aminf = box('minf', full('smhd', 0, 0, u16(0), u16(0)), hdlr('dhlr', 'alis'), dinf, astbl);
+    tracks.push(box('trak', atkhd, box('mdia', amdhd, hdlr('mhlr', 'soun'), aminf)));
+  }
+  const moov = box('moov', mvhd, ...tracks);
   const out = new Out();
   out.push(ftyp); out.push(mdat); out.push(moov);
   return cat(out.parts);
