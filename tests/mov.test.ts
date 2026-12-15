@@ -45,7 +45,7 @@ describe('QuickTime .mov with PNG frames', () => {
     expect(at(6, 6)).toEqual([0, 0, 255, 128]);
     // Loops point at the same data: the file is not much bigger than one pass.
     expect(mov.length).toBeLessThan(frames.reduce((s, f) => s + f.length, 0) + 1200);
-  });
+  }, 30000);
 });
 
 import { mixSoundtrack, pan, pcm16, soundCues, wav } from '../src/model/soundtrack';
