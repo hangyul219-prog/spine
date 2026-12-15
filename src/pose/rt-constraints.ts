@@ -4,7 +4,7 @@
 /* eslint-disable */
 import { MathUtils, Utils, Vector2, Inherit, Physics, PositionMode, SpacingMode, RotateMode } from './rt';
 import type { Bone, Skeleton, Slot } from './skeleton';
-import type { RtIkData, RtTransformData, RtPathData, RtPhysicsData, RtPath } from './rt';
+import type { RtIkData, RtTransformData, RtPathData, RtPhysicsData, RtPath, Rt43Map } from './rt';
 
 export class IkConstraint {
 	/** The IK constraint's setup pose data. */
@@ -349,6 +349,7 @@ export class TransformConstraint {
 	update (physics: Physics) {
 		if (this.mixRotate == 0 && this.mixX == 0 && this.mixY == 0 && this.mixScaleX == 0 && this.mixScaleY == 0 && this.mixShearY == 0) return;
 
+		if (this.data.map43) { this.update43(this.data.map43); return; }
 		if (this.data.local) {
 			if (this.data.relative)
 				this.applyRelativeLocal();
@@ -359,6 +360,132 @@ export class TransformConstraint {
 				this.applyRelativeWorld();
 			else
 				this.applyAbsoluteWorld();
+		}
+	}
+
+	/** Spine 4.3's TransformConstraint.update with its From and To properties (TransformConstraintData.ts), ported. */
+	update43 (m: Rt43Map) {
+		const target = this.target, sk = target.skeleton, sx = sk.scaleX, sy = sk.scaleY;
+		const d = this.data;
+		const offsets = [d.offsetRotation, d.offsetX, d.offsetY, d.offsetScaleX, d.offsetScaleY, d.offsetShearY];
+		const mixes = [this.mixRotate, this.mixX, this.mixY, this.mixScaleX, this.mixScaleY, this.mixShearY];
+		const { localSource, localTarget, additive, clamp } = m;
+		for (const bone of this.bones) {
+			// Local target: work on the bone's applied local pose, then pose it once.
+			const L = [bone.arotation, bone.ax, bone.ay, bone.ascaleX, bone.ascaleY, bone.ashearY];
+			for (const from of m.from) {
+				const value = this.from43(from.prop, target, localSource, offsets) - from.offset;
+				for (const to of from.to) {
+					const mix = mixes[to.prop];
+					if (mix === 0) continue;
+					let v = to.offset + value * to.scale;
+					if (clamp) v = to.offset < to.max ? MathUtils.clamp(v, to.offset, to.max) : MathUtils.clamp(v, to.max, to.offset);
+					if (localTarget) this.toLocal43(to.prop, L, v, mix, additive);
+					else this.toWorld43(to.prop, bone, v, mix, additive, sx, sy);
+				}
+			}
+			if (localTarget) bone.updateWorldTransformWith(L[1], L[2], L[0], L[3], L[4], bone.ashearX, L[5]);
+			else bone.updateAppliedTransform();
+		}
+	}
+
+	from43 (prop: number, s: Bone, local: boolean, o: number[]): number {
+		const sk = s.skeleton, sx = sk.scaleX, sy = sk.scaleY;
+		switch (prop) {
+			case 0: {
+				if (local) return s.arotation + o[0];
+				let v = Math.atan2(s.c / sy, s.a / sx) * MathUtils.radDeg + ((s.a * s.d - s.b * s.c) * sx * sy > 0 ? o[0] : -o[0]);
+				if (v < 0) v += 360;
+				return v;
+			}
+			case 1: return local ? s.ax + o[1] : (o[1] * s.a + o[2] * s.b + s.worldX) / sx;
+			case 2: return local ? s.ay + o[2] : (o[1] * s.c + o[2] * s.d + s.worldY) / sy;
+			case 3: {
+				if (local) return s.ascaleX + o[3];
+				const a = s.a / sx, c = s.c / sy;
+				return Math.sqrt(a * a + c * c) + o[3];
+			}
+			case 4: {
+				if (local) return s.ascaleY + o[4];
+				const b = s.b / sx, d = s.d / sy;
+				return Math.sqrt(b * b + d * d) + o[4];
+			}
+			default: {
+				if (local) return s.ashearY + o[5];
+				const ix = 1 / sx, iy = 1 / sy;
+				return (Math.atan2(s.d * iy, s.b * ix) - Math.atan2(s.c * iy, s.a * ix)) * MathUtils.radDeg - 90 + o[5];
+			}
+		}
+	}
+
+	toLocal43 (prop: number, L: number[], value: number, mix: number, additive: boolean) {
+		switch (prop) {
+			case 0: L[0] += (additive ? value : value - L[0]) * mix; break;
+			case 1: L[1] += (additive ? value : value - L[1]) * mix; break;
+			case 2: L[2] += (additive ? value : value - L[2]) * mix; break;
+			case 3: case 4:
+				if (additive) L[prop] *= 1 + (value - 1) * mix;
+				else if (L[prop] !== 0) L[prop] += (value - L[prop]) * mix;
+				break;
+			default:
+				if (!additive) value -= L[5];
+				L[5] += value * mix;
+		}
+	}
+
+	toWorld43 (prop: number, bone: Bone, value: number, mix: number, additive: boolean, sx: number, sy: number) {
+		switch (prop) {
+			case 0: {
+				const ix = 1 / sx, iy = 1 / sy;
+				const a = bone.a * ix, b = bone.b * ix, c = bone.c * iy, d = bone.d * iy;
+				value *= MathUtils.degRad;
+				if (!additive) value -= Math.atan2(c, a);
+				if (value > MathUtils.PI) value -= MathUtils.PI2;
+				else if (value < -MathUtils.PI) value += MathUtils.PI2;
+				value *= mix;
+				const cos = Math.cos(value), sin = Math.sin(value);
+				bone.a = (cos * a - sin * c) * sx;
+				bone.b = (cos * b - sin * d) * sx;
+				bone.c = (sin * a + cos * c) * sy;
+				bone.d = (sin * b + cos * d) * sy;
+				break;
+			}
+			case 1:
+				if (!additive) value -= bone.worldX / sx;
+				bone.worldX += value * mix * sx;
+				break;
+			case 2:
+				if (!additive) value -= bone.worldY / sy;
+				bone.worldY += value * mix * sy;
+				break;
+			case 3: {
+				if (additive) { const s = 1 + (value - 1) * mix; bone.a *= s; bone.c *= s; break; }
+				const a = bone.a / sx, c = bone.c / sy;
+				let s = Math.sqrt(a * a + c * c);
+				if (s !== 0) { s = 1 + (value - s) * mix / s; bone.a *= s; bone.c *= s; }
+				break;
+			}
+			case 4: {
+				if (additive) { const s = 1 + (value - 1) * mix; bone.b *= s; bone.d *= s; break; }
+				const b = bone.b / sx, d = bone.d / sy;
+				let s = Math.sqrt(b * b + d * d);
+				if (s !== 0) { s = 1 + (value - s) * mix / s; bone.b *= s; bone.d *= s; }
+				break;
+			}
+			default: {
+				const b = bone.b / sx, d = bone.d / sy, by = Math.atan2(d, b);
+				value = (value + 90) * MathUtils.degRad;
+				if (additive) value -= MathUtils.PI / 2;
+				else {
+					value -= by - Math.atan2(bone.c / sy, bone.a / sx);
+					if (value > MathUtils.PI) value -= MathUtils.PI2;
+					else if (value < -MathUtils.PI) value += MathUtils.PI2;
+				}
+				value = by + value * mix;
+				const s = Math.sqrt(b * b + d * d);
+				bone.b = Math.cos(value) * s * sx;
+				bone.d = Math.sin(value) * s * sy;
+			}
 		}
 	}
 

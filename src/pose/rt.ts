@@ -7,6 +7,7 @@ export class MathUtils {
   static PI2 = MathUtils.PI * 2;
   static invPI2 = 1 / MathUtils.PI2;
   static radiansToDegrees = 180 / MathUtils.PI;
+  static clamp(value: number, min: number, max: number) { return value < min ? min : value > max ? max : value; }
   static radDeg = MathUtils.radiansToDegrees;
   static degreesToRadians = MathUtils.PI / 180;
   static degRad = MathUtils.degreesToRadians;
@@ -57,6 +58,32 @@ export interface RtTransformData {
   name: string; order: number; skinRequired: boolean; bones: Named[]; target: Named; local: boolean; relative: boolean;
   offsetRotation: number; offsetX: number; offsetY: number; offsetScaleX: number; offsetScaleY: number; offsetShearY: number;
   mixRotate: number; mixX: number; mixY: number; mixScaleX: number; mixScaleY: number; mixShearY: number;
+  /** Spine 4.3 property mappings (one property driving others, with offset, scale and clamp), when the constraint has them. */
+  map43?: Rt43Map;
+}
+/** Property order of 4.3's TransformConstraintData: rotate, x, y, scaleX, scaleY, shearY. */
+export const PROPS43 = ['rotate', 'x', 'y', 'scaleX', 'scaleY', 'shearY'] as const;
+export interface Rt43To { prop: number; offset: number; max: number; scale: number }
+export interface Rt43From { prop: number; offset: number; to: Rt43To[] }
+export interface Rt43Map { localSource: boolean; localTarget: boolean; additive: boolean; clamp: boolean; from: Rt43From[] }
+
+/** Reads a document's `map43` (4.3 JSON's properties and flags) as the 4.3 SkeletonJson does, at scale 1. */
+export function map43Data(m: any): Rt43Map | undefined {
+  if (!m || typeof m !== 'object') return undefined;
+  const idx = (n: string) => (PROPS43 as readonly string[]).indexOf(n);
+  const from: Rt43From[] = [];
+  for (const [fn, fe] of Object.entries(m.properties ?? {}) as [string, any][]) {
+    const fp = idx(fn);
+    if (fp < 0) continue;
+    const to: Rt43To[] = [];
+    for (const [tn, te] of Object.entries(fe?.to ?? {}) as [string, any][]) {
+      const tp = idx(tn);
+      if (tp < 0) continue;
+      to.push({ prop: tp, offset: Number(te?.offset ?? 0), max: Number(te?.max ?? 1), scale: Number(te?.scale ?? 1) });
+    }
+    if (to.length) from.push({ prop: fp, offset: Number(fe?.offset ?? 0), to });
+  }
+  return { localSource: !!m.localSource, localTarget: !!m.localTarget, additive: !!m.additive, clamp: !!m.clamp, from };
 }
 export interface RtPathData {
   name: string; order: number; skinRequired: boolean; bones: Named[]; target: Named;
@@ -94,6 +121,7 @@ export function transformData(d: any): RtTransformData {
     offsetRotation: num(d, 'rotation', 0), offsetX: num(d, 'x', 0), offsetY: num(d, 'y', 0),
     offsetScaleX: num(d, 'scaleX', 0), offsetScaleY: num(d, 'scaleY', 0), offsetShearY: num(d, 'shearY', 0),
     mixRotate: num(d, 'mixRotate', 1), mixX, mixY: num(d, 'mixY', mixX), mixScaleX, mixScaleY: num(d, 'mixScaleY', mixScaleX), mixShearY: num(d, 'mixShearY', 1),
+    map43: map43Data(d.map43),
   };
 }
 

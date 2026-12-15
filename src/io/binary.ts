@@ -1112,9 +1112,22 @@ class SkelWriter {
       } else if (type === 'transform') {
         o.byte(2);
         this.boneList(k.bones); o.varint(this.idx(this.bones, k.target, '변형 대상 뼈'));
-        // Each of the six properties drives itself, which is what a 4.2 transform constraint does.
-        o.byte((k.skin ? 1 : 0) | (k.local ? 6 : 0) | (k.relative ? 8 : 0) | (6 << 5));
-        for (let p = 0; p < 6; p++) { o.byte(p); o.f32(0); o.byte(1); o.byte(p); o.f32(0); o.f32(1); o.f32(1); }
+        const PROPS = ['rotate', 'x', 'y', 'scaleX', 'scaleY', 'shearY'];
+        const m = k.map43;
+        if (m) {
+          // A mapping kept from a 4.3 file goes back as it came: each property and the ones it drives.
+          const from = Object.entries(m.properties ?? {}).filter(([n, e]: [string, any]) => PROPS.includes(n) && Object.keys(e?.to ?? {}).some((t) => PROPS.includes(t))) as [string, any][];
+          o.byte((k.skin ? 1 : 0) | (m.localSource ? 2 : 0) | (m.localTarget ? 4 : 0) | (m.additive ? 8 : 0) | (m.clamp ? 16 : 0) | (from.length << 5));
+          for (const [n, e] of from) {
+            const to = Object.entries(e.to).filter(([t]) => PROPS.includes(t)) as [string, any][];
+            o.byte(PROPS.indexOf(n)); o.f32(num(e.offset)); o.byte(to.length);
+            for (const [t, te] of to) { o.byte(PROPS.indexOf(t)); o.f32(num(te?.offset)); o.f32(num(te?.max, 1)); o.f32(num(te?.scale, 1)); }
+          }
+        } else {
+          // Each of the six properties drives itself, which is what a 4.2 transform constraint does.
+          o.byte((k.skin ? 1 : 0) | (k.local ? 6 : 0) | (k.relative ? 8 : 0) | (6 << 5));
+          for (let p = 0; p < 6; p++) { o.byte(p); o.f32(0); o.byte(1); o.byte(p); o.f32(0); o.f32(1); o.f32(1); }
+        }
         const offs = ['rotation', 'x', 'y', 'scaleX', 'scaleY', 'shearY'].map((n) => num(k[n]));
         let g = 0; offs.forEach((v, q) => { if (v) g |= 1 << q; });
         o.byte(g); for (const v of offs) if (v) o.f32(v);

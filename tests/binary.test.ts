@@ -52,7 +52,7 @@ describe.skipIf(!samples.length)('binary .skel against the official examples', (
         expectSameDoc(ref, back, target.startsWith('3') ? 3 : 0.05, `${s.name} → ${target}`);
       }
     }
-  });
+  }, 30000); // about 6 s alone, more under the full suite's load
 });
 
 describe('binary versions', () => {

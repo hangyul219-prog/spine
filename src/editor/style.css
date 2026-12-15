@@ -215,3 +215,7 @@ button.on.preview { background: #1f5a3c; border-color: #3fbf7f; }
 .fr-kind { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fr-from, .fr-to { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fr-why { color: #e8a25c; font-size: 11px; }
+
+/* 4.3 property mapping rows in the transform constraint panel */
+.m43-row { border-left: 2px solid var(--accent, #6aa0ff); padding: 4px 0 4px 8px; margin: 6px 0; }
+.m43-row .m43-del { margin-top: 2px; font-size: 11px; opacity: .8; }

@@ -182,11 +182,19 @@ function from43(d: any, warn: Set<string>) {
       c.target = c.source; delete c.source;
       const props = (c.properties ?? {}) as Record<string, any>;
       delete c.properties;
-      // Only a property driving itself (scale 1, no offsets) exists in 4.2; its mix then works as before.
+      // A property driving itself (scale 1, no offsets) is what 4.2 does. Anything else (one property driving
+      // another, offsets, scale, clamp, a local source with a world target, local scale) keeps its 4.3 mapping
+      // as `map43`, which the pose engine runs as the 4.3 runtime does and the 4.3 export writes back.
       const on = new Set<string>();
+      let exact = !c.clamp && !!c.localSource === !!c.localTarget;
       for (const [from, entry] of Object.entries(props)) for (const [to, t] of Object.entries((entry as any)?.to ?? {}) as [string, any][]) {
-        if (from === to && (t?.scale ?? 1) === 1 && !t?.offset && !(entry as any)?.offset) on.add(to);
-        else mapped++;
+        on.add(to);
+        if (!(from === to && (t?.scale ?? 1) === 1 && !t?.offset && !(entry as any)?.offset)) exact = false;
+        if ((to === 'scaleX' || to === 'scaleY') && c.localTarget && !c.additive) exact = false;
+      }
+      if (!exact && on.size) {
+        c.map43 = { properties: props, localSource: !!c.localSource, localTarget: !!c.localTarget, additive: !!c.additive, clamp: !!c.clamp };
+        mapped++;
       }
       for (const p of PROPS) if (!on.has(p)) c[MIX[p]] = 0; else c['_on_' + p] = true;
       if (c.mixY === undefined && on.has('y') && c.mixX !== undefined) c.mixY = c.mixX;
@@ -210,12 +218,12 @@ function from43(d: any, warn: Set<string>) {
   for (const a of Object.values(d.animations ?? {}) as any[]) {
     for (const [name, keys] of Object.entries(a?.transform ?? {}) as [string, any[]][]) {
       const off = unmapped.get(name) ?? [];
-      for (const k of keys) for (const m of off) k[m] = 0;
+      // 4.3 keys default mixScaleY to 1, where 4.2 takes it from mixScaleX; mixY follows the key's own mixX before that is zeroed.
+      for (const k of keys) { k.mixScaleY ??= 1; k.mixY ??= k.mixX ?? 1; for (const m of off) k[m] = 0; }
     }
   }
   for (const c of d.transform ?? []) for (const p of PROPS) delete c['_on_' + p];
-  void sliders;
-  if (mapped) warn.add(`4.3 변환 제약에서 다른 속성으로 넘기는 연결 ${mapped}개는 4.2 방식으로 바꿀 수 없어 뺐어요.`);
+  void sliders; void mapped;
   if (scaleYMode) warn.add('4.3 제약의 scaleY 모드는 4.2에 없어서 기본 동작으로 바꿨어요.');
 }
 
@@ -361,10 +369,20 @@ function to43(d: any) {
       c.source = c.target; delete c.target;
       // Every 4.2 mix, with 4.2's defaults written out, drives its own property.
       c.mixRotate ??= 1; c.mixX ??= 1; c.mixY ??= c.mixX; c.mixScaleX ??= 1; c.mixScaleY ??= c.mixScaleX; c.mixShearY ??= 1;
-      c.properties = Object.fromEntries(PROPS.map((p) => [p, { to: { [p]: {} } }]));
-      if (c.local) { c.localSource = true; c.localTarget = true; }
-      if (c.relative) c.additive = true;
-      delete c.local; delete c.relative;
+      if (c.map43) {
+        // Kept from a 4.3 file: write its own mapping and flags back unchanged.
+        const m = c.map43;
+        c.properties = clone(m.properties ?? {});
+        if (m.localSource) c.localSource = true;
+        if (m.localTarget) c.localTarget = true;
+        if (m.additive) c.additive = true;
+        if (m.clamp) c.clamp = true;
+      } else {
+        c.properties = Object.fromEntries(PROPS.map((p) => [p, { to: { [p]: {} } }]));
+        if (c.local) { c.localSource = true; c.localTarget = true; }
+        if (c.relative) c.additive = true;
+      }
+      delete c.local; delete c.relative; delete c.map43;
     }
     return { type, ...c };
   });
@@ -380,11 +398,14 @@ export function exportJson(doc: SpineDoc, target: ExportVersion, opts: ExportOpt
   let slidersBaked = !!opts.slidersBaked;
   if (target !== '4.3' && opts.bake !== false) {
     const older = target !== '4.2';
-    const res = bakeConstraints(doc, { physics: older, transform: older && lt(tv, 3, 0), path: older && lt(tv, 3, 4), slider: true, fps: opts.bakeFps, shear: !lt(tv, 3, 0) });
+    const allTransform = older && lt(tv, 3, 0);
+    const res = bakeConstraints(doc, { physics: older, transform: allTransform, mapped43: true, path: older && lt(tv, 3, 4), slider: true, fps: opts.bakeFps, shear: !lt(tv, 3, 0) });
     const label: Record<string, string> = { physics: '물리 제약', transform: 'transform 제약', path: 'path 제약', slider: '슬라이더' };
     for (const kind of ['physics', 'transform', 'path', 'slider']) {
       const list = res.baked.filter((b) => b.kind === kind);
-      if (list.length) warn.add(`${label[kind]} ${list.length}개는 ${target}에 없어서, 움직임을 키로 구워 넣었어요.`);
+      if (!list.length) continue;
+      if (kind === 'transform' && !allTransform) warn.add(`4.3식 속성 연결이 있는 변형 제약 ${list.length}개는 ${target}에 없어서, 움직임을 키로 구워 넣었어요.`);
+      else warn.add(`${label[kind]} ${list.length}개는 ${target}에 없어서, 움직임을 키로 구워 넣었어요.`);
     }
     if (res.baked.some((b) => b.kind === 'slider')) {
       slidersBaked = true;
@@ -396,6 +417,10 @@ export function exportJson(doc: SpineDoc, target: ExportVersion, opts: ExportOpt
   const d: any = clone(doc);
   d.skeleton.spine = FULL[target];
   if (target !== '4.3') {
+    // Without the bake, a 4.3 property mapping falls back to the nearest 4.2 behaviour (each mix on its own property).
+    const kept = (d.transform ?? []).filter((c: any) => c.map43);
+    if (kept.length) warn.add(`변형 제약 ${kept.length}개의 4.3식 속성 연결은 ${target}에 없어서 같은 속성끼리 잇는 방식으로 바꿨어요.`);
+    for (const c of kept) delete c.map43;
     // Sliders arrived in 4.3. Their motion is baked into keys above for older versions; the constraint itself goes.
     if (d.slider?.length && !slidersBaked) warn.add(`슬라이더 ${d.slider.length}개는 ${target}에 없어서 뺐어요.`);
     delete d.slider;

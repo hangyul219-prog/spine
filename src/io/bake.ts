@@ -19,6 +19,8 @@ export interface BakeOptions {
   tolerance?: number;
   /** Whether the target can key shear (2.1 cannot). Without it the bake keeps to rotation, position and scale. */
   shear?: boolean;
+  /** Bake only the transform constraints that keep a 4.3 property mapping (`map43`), which no older version has. */
+  mapped43?: boolean;
 }
 
 export interface BakeResult { doc: SpineDoc; baked: { kind: string; name: string; bones: string[] }[]; /** What a bake could not keep, as notes for the person. */ lost?: string[] }
@@ -28,7 +30,10 @@ type Frame = [number, number, number, number, number, number, number]; // x y ro
 /** Returns a copy of `doc` with the chosen constraints removed and their effect written into bone keys. */
 export function bakeConstraints(doc: SpineDoc, opts: BakeOptions = {}): BakeResult {
   const fps = opts.fps ?? 30, settle = opts.settle ?? 2, tol = opts.tolerance ?? 0.05;
-  const kinds = (['physics', 'transform', 'path', 'slider'] as const).filter((k) => opts[k] && (doc as any)[k]?.length);
+  // With only `mapped43`, transform means just the constraints with a 4.3 mapping.
+  const pick = (kind: string, c: any) => kind !== 'transform' || !!opts.transform || !!c.map43;
+  const kinds = (['physics', 'transform', 'path', 'slider'] as const).filter((k) =>
+    (opts[k] || (k === 'transform' && opts.mapped43)) && ((doc as any)[k] ?? []).some((c: any) => pick(k, c)));
   const out: any = structuredClone(doc);
   if (!kinds.length) return { doc: out, baked: [], lost: [] };
 
@@ -43,7 +48,7 @@ export function bakeConstraints(doc: SpineDoc, opts: BakeOptions = {}): BakeResu
     if (sa && (sa.attachments || sa.deform || sa.ik || sa.transform || sa.path || sa.physics || sa.drawOrder || sa.draworder || sa.events))
       lost.add(`슬라이더 "${c.name}"의 애니메이션에 있는 변형·제약·순서·이벤트 키는 굽지 못했어요(뼈와 슬롯 색·이미지만 구웠어요).`);
   }
-  for (const kind of kinds) for (const c of (doc as any)[kind] as any[]) {
+  for (const kind of kinds) for (const c of ((doc as any)[kind] as any[]).filter((c) => pick(kind, c))) {
     // IK re-solves its own bones on playback, so those keep their keys and IK does the work.
     const own = kind === 'physics' ? [c.bone] : kind === 'slider' ? Object.keys((doc.animations?.[c.animation] as any)?.bones ?? {}) : c.bones as string[];
     const list = own.filter((b: string) => !ikBones.has(b));
@@ -196,8 +201,13 @@ export function bakeConstraints(doc: SpineDoc, opts: BakeOptions = {}): BakeResu
   }
 
   for (const kind of kinds) {
-    delete out[kind];
-    for (const s of out.skins ?? []) delete s[kind];
+    const gone = new Set(baked.filter((x) => x.kind === kind).map((x) => x.name));
+    out[kind] = (out[kind] ?? []).filter((c: any) => !gone.has(c.name));
+    if (!out[kind].length) delete out[kind];
+    for (const s of out.skins ?? []) {
+      if (Array.isArray(s[kind])) s[kind] = s[kind].filter((n: string) => !gone.has(n));
+      if (!s[kind]?.length) delete s[kind];
+    }
   }
   return { doc: out, baked, lost: [...lost] };
 }

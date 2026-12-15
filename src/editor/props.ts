@@ -1,6 +1,7 @@
 // Properties panel: edits whatever is selected. In animate mode, pose values write keys at the current time.
 
 import { josa } from '../model/korean';
+import { PROPS as PROPS43, PROP_LABEL as PROP_LABEL43, rows as map43Rows, editRow as editMap43Row, addRow as addMap43Row, removeRow as removeMap43Row, enableMap as enableMap43, disableMap as disableMap43 } from '../model/map43';
 import { colorHex, defaultSkin, findSkin, imagePath, isMesh, isRegion, isWeighted, uniqueName, type Inherit, type MeshAttachment, type RegionAttachment, type SpineDoc } from '../model/doc';
 import { autoWeights, gridMesh, outlineMesh, readWeights, unweight, type BoneLike } from '../model/mesh';
 import { weightTable } from '../model/weights';
@@ -881,9 +882,48 @@ export class PropsPanel {
       h('div', { class: 'pair' }, off('X', 'x'), off('Y', 'y')),
       h('div', { class: 'pair' }, off('회전', 'rotation'), off('기울기 Y', 'shearY')),
       h('div', { class: 'pair' }, off('크기 X', 'scaleX'), off('크기 Y', 'scaleY')),
-      checkField('부모 기준으로 (로컬)', !!c.local, (v) => ed.edit('변환', () => { c.local = v || undefined; if (!v) delete c.local; })),
-      checkField('더하기 (상대)', !!c.relative, (v) => ed.edit('변환', () => { c.relative = v || undefined; if (!v) delete c.relative; })),
+      c.map43 ? null : checkField('부모 기준으로 (로컬)', !!c.local, (v) => ed.edit('변환', () => { c.local = v || undefined; if (!v) delete c.local; })),
+      c.map43 ? null : checkField('더하기 (상대)', !!c.relative, (v) => ed.edit('변환', () => { c.relative = v || undefined; if (!v) delete c.relative; })),
       h('div', { class: 'info' }, '눈동자가 머리를 따라가거나, 망토 뼈가 몸통 회전을 절반만 따라가게 할 때 써요.')));
+    this.body.append(this.map43Section(c));
+  }
+
+  /** Spine 4.3 property mapping: one property of the target bone drives others, with offset, scale and a limit. */
+  private map43Section(c: any) {
+    const ed = this.ed;
+    const opts: [string, string][] = PROPS43.map((p) => [p, PROP_LABEL43[p]]);
+    if (!c.map43) return this.section('속성 연결 (스파인 4.3)',
+      h('div', { class: 'info' }, '기준 뼈의 한 속성으로 다른 속성을 움직여요. 예: 바퀴가 옆으로 간 만큼 굴러가게, 손잡이를 돌린 만큼 문이 열리게.'),
+      button('속성 연결 쓰기', () => ed.edit('속성 연결 쓰기', () => { enableMap43(c); })));
+    const m = c.map43;
+    const list = map43Rows(m);
+    const flag = (label: string, f: 'localSource' | 'localTarget' | 'additive' | 'clamp') =>
+      checkField(label, !!m[f], (v) => ed.edit('속성 연결', () => { if (v) m[f] = true; else delete m[f]; }));
+    const rowEls = list.map((r, i) => {
+      const set = (patch: any) => ed.edit('속성 연결', () => { if (!editMap43Row(m, i, patch)) toast('이미 같은 연결이 있어요.'); });
+      return h('div', { class: 'm43-row' },
+        h('div', { class: 'pair' },
+          selectField('기준', r.from, opts, (v) => set({ from: v })),
+          selectField('→', r.to, opts, (v) => set({ to: v }))),
+        h('div', { class: 'pair' },
+          numField('기준 빼기', r.fromOffset, (v) => set({ fromOffset: v })),
+          numField('배율', r.scale, (v) => set({ scale: v }), { step: 0.01, digits: 3 })),
+        h('div', { class: 'pair' },
+          numField('더하기', r.offset, (v) => set({ offset: v })),
+          m.clamp ? numField('최대', r.max, (v) => set({ max: v })) : null),
+        button('이 연결 빼기', () => ed.edit('속성 연결 빼기', () => { removeMap43Row(m, i); }), { class: 'm43-del' }));
+    });
+    return this.section('속성 연결 (스파인 4.3)',
+      h('div', { class: 'info' }, '바꿀 속성 = 더하기 + (기준 값 − 기준 빼기) × 배율. 섞기 값은 위의 같은 속성 칸을 써요.'),
+      ...rowEls,
+      h('div', { class: 'pair' },
+        button('연결 더하기', () => ed.edit('속성 연결 더하기', () => { if (addMap43Row(m) < 0) toast('더 이을 수 있는 조합이 없어요.'); })),
+        button('4.2 방식으로', () => ed.edit('속성 연결 끄기', () => { disableMap43(c); }), { title: '4.2처럼 각 속성이 같은 속성만 따라가게 돌아가요' })),
+      flag('기준 뼈를 부모 기준 값으로 읽기', 'localSource'),
+      flag('따라가는 뼈를 부모 기준으로 바꾸기', 'localTarget'),
+      flag('더하기 (상대)', 'additive'),
+      flag('더하기와 최대 사이로 묶기', 'clamp'),
+      h('div', { class: 'info' }, '4.3으로 내보내면 그대로 들어가고, 더 낮은 버전으로 내보내면 움직임을 키로 구워 넣어요.'));
   }
 
   private pathC(name: string) {
