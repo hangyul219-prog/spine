@@ -13,6 +13,7 @@ import { PreviewPanel } from './preview';
 import { ddDialog, mediaDialog, exportDialog, importFromFiles, buildAtlas, looseImages, unpackDialog, newProject, openDialog, saveProjectFile } from './files';
 import { autosave, loadAutosave } from './project';
 import { button, dialog, h, nameOptions, readFiles, toast } from './ui';
+import { AXES, type Axes } from '../model/axes';
 import { deleteVertices } from './meshtools';
 import { mirrorSkeleton } from '../model/mirror';
 import { webPlayerDialog, webPlayerPage } from './webplayer';
@@ -111,6 +112,10 @@ function renderToolbar() {
       h('span', { class: 'muted' }, '보정'),
       button('뼈', () => { ed.compBones = !ed.compBones; ed.emit('ui'); }, { class: ed.compBones ? 'on' : '', title: '자식 뼈를 제자리에 둬요' }),
       button('이미지', () => { ed.compImages = !ed.compImages; ed.emit('ui'); }, { class: ed.compImages ? 'on' : '', title: '이 뼈의 이미지와 메시 점을 제자리에 둬요' })) : '',
+    // Spine's axes: which way the move arrows point (drag an arrow to move along it, or a scale handle to size one way).
+    ed.mode !== 'preview' && (ed.tool === 'translate' || ed.tool === 'scale') ? h('div', { class: 'tools comp' },
+      toolSelect('축', ed.axes, AXES, (v) => { ed.axes = v as Axes; ed.emit('ui'); },
+        '이동 화살표가 가리키는 방향: 월드는 화면, 부모는 부모 뼈(속성 칸의 숫자 하나만 바뀌어요), 로컬은 뼈 자신. 고른 뼈의 빨간(X)·초록(Y) 화살표를 끌면 그 방향으로만 움직이고, 크기 도구의 네모를 끌면 그쪽으로만 커져요')) : '',
     // Mesh options as two small menus, so the toolbar stays one line.
     ed.tool === 'mesh' ? h('div', { class: 'tools comp' },
       toolSelect('부드럽게', String(ed.softRadius), [['0', '끔'], ['40', '좁게'], ['90', '중간'], ['180', '넓게']],

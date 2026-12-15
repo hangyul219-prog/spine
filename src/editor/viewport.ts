@@ -10,6 +10,7 @@ import { GLRenderer, type View } from './gl';
 import { compensator } from './compensate';
 import { addVertexAt, featherAt, lockedBones, sculptPoints } from './meshtools';
 import { neighbours } from '../model/weights';
+import { alongAxis, axisDirs, axisScale } from '../model/axes';
 import { round, type Editor } from './state';
 import { moveSlotToBone } from './tree';
 
@@ -36,6 +37,8 @@ export class Viewport {
   pendingBone: { parent: string; wx: number; wy: number; adopt?: string | null } | null = null;
   brush = { size: 40, strength: 0.08, add: true, mode: 'paint' as 'paint' | 'feather' };
   hint = '';
+  /** The move or scale arrow under the mouse (0 = X, 1 = Y), drawn brighter. */
+  private hoverAxis = -1;
   private last = performance.now();
 
   constructor(private ed: Editor) {
@@ -193,6 +196,22 @@ export class Viewport {
     if (sel?.kind === 'bone' && ed.tool === 'rotate') {
       const b = sk.boneByName.get(sel.name);
       if (b) { const [x, y] = this.toScreen(b.worldX, b.worldY); c.strokeStyle = 'rgba(95,179,255,0.35)'; c.beginPath(); c.arc(x, y, 42, 0, 7); c.stroke(); }
+    }
+    // Move arrows and scale handles, as in Spine: X red, Y green, in the chosen axes (scale always on the bone's own).
+    for (const ax of this.axisHandles()) {
+      const hot = this.hoverAxis === ax.i || (this.drag?.data?.axis?.i === ax.i && (this.drag.kind === 'translate' || this.drag.kind === 'scale'));
+      const col = ax.i === 0 ? (hot ? '#ff8a80' : '#e0544b') : (hot ? '#9dffb0' : '#3fbf7f');
+      c.strokeStyle = col; c.fillStyle = col; c.lineWidth = hot ? 3 : 2;
+      if (this.drag?.data?.axis?.i === ax.i) {
+        c.save(); c.globalAlpha = 0.35; c.lineWidth = 1; c.setLineDash([6, 4]); c.beginPath();
+        c.moveTo(ax.ox - ax.sx * 2000, ax.oy - ax.sy * 2000); c.lineTo(ax.ox + ax.sx * 2000, ax.oy + ax.sy * 2000); c.stroke(); c.restore();
+      }
+      c.beginPath(); c.moveTo(ax.ox + ax.sx * 12, ax.oy + ax.sy * 12); c.lineTo(ax.ex, ax.ey); c.stroke();
+      if (ax.kind === 'translate') {
+        const px = -ax.sy, py = ax.sx;
+        c.beginPath(); c.moveTo(ax.ex + ax.sx * 9, ax.ey + ax.sy * 9); c.lineTo(ax.ex + px * 5, ax.ey + py * 5); c.lineTo(ax.ex - px * 5, ax.ey - py * 5); c.closePath(); c.fill();
+      } else c.fillRect(ax.ex - 5, ax.ey - 5, 10, 10);
+      c.lineWidth = 1;
     }
     if (ed.tool === 'mesh' && g && ed.softRadius > 0) { c.strokeStyle = 'rgba(255,200,80,0.5)'; c.setLineDash([4, 4]); c.beginPath(); c.arc(this.mouse.x, this.mouse.y, ed.softRadius, 0, 7); c.stroke(); c.setLineDash([]); }
     if (ed.tool === 'mesh' && g && ed.sculpt) { c.strokeStyle = 'rgba(120,220,255,0.7)'; c.beginPath(); c.arc(this.mouse.x, this.mouse.y, this.brush.size, 0, 7); c.stroke(); }
@@ -365,6 +384,31 @@ export class Viewport {
 
   // ---------- picking ----------
 
+  /** The arrows (move tool) or handles (scale tool) of the selected bone on screen, with their world directions. */
+  axisHandles(): { i: number; kind: 'translate' | 'scale'; dir: [number, number]; ox: number; oy: number; sx: number; sy: number; ex: number; ey: number; len: number }[] {
+    const ed = this.ed, tool = ed.tool;
+    if ((tool !== 'translate' && tool !== 'scale') || ed.mode === 'preview' || !ed.showBones || ed.sel?.kind !== 'bone') return [];
+    const b = ed.sk.boneByName.get(ed.sel.name);
+    if (!b || ed.hiddenBones.has(b.data.name)) return [];
+    const dirs = axisDirs(b as any, tool === 'scale' ? 'local' : ed.axes);
+    const [ox, oy] = this.toScreen(b.worldX, b.worldY), L = 58;
+    return dirs.map((dir, i) => {
+      const [px, py] = this.toScreen(b.worldX + dir[0], b.worldY + dir[1]);
+      const l = Math.hypot(px - ox, py - oy) || 1, sx = (px - ox) / l, sy = (py - oy) / l;
+      return { i, kind: tool, dir, ox, oy, sx, sy, ex: ox + sx * L, ey: oy + sy * L, len: L / this.cam.zoom };
+    });
+  }
+
+  /** The arrow or handle at a screen point, if any. */
+  axisAt(sx: number, sy: number) {
+    let best: ReturnType<Viewport['axisHandles']>[number] | null = null, bd = 8;
+    for (const ax of this.axisHandles()) {
+      const d = distToSegment(sx, sy, ax.ox + ax.sx * 14, ax.oy + ax.sy * 14, ax.ex + ax.sx * 8, ax.ey + ax.sy * 8);
+      if (d < bd) { bd = d; best = ax; }
+    }
+    return best;
+  }
+
   pickBone(sx: number, sy: number): Bone | null {
     let best: Bone | null = null, bd = 8;
     for (const b of this.ed.sk.bones) {
@@ -489,7 +533,8 @@ export class Viewport {
     // Pick: bone first (if bones are shown), then attachments.
     const bone = ed.showBones ? this.pickBone(sx, sy) : null;
     const curBone = ed.sel?.kind === 'bone' ? ed.sk.boneByName.get(ed.sel.name) : null;
-    const nearSelected = curBone && (bone === curBone || (tool === 'rotate' && Math.hypot(...sub(this.toScreen(curBone.worldX, curBone.worldY), [sx, sy])) < 46));
+    const axisHit = curBone && !e.shiftKey ? this.axisAt(sx, sy) : null;
+    const nearSelected = curBone && (!!axisHit || bone === curBone || (tool === 'rotate' && Math.hypot(...sub(this.toScreen(curBone.worldX, curBone.worldY), [sx, sy])) < 46));
     if (bone && !nearSelected) ed.select({ kind: 'bone', name: bone.data.name }, e.shiftKey);
     else if (!bone && !nearSelected) {
       const g = this.pickShape(sx, sy) ?? this.pickSlot(wx, wy);
@@ -520,7 +565,7 @@ export class Viewport {
         while (up) { if (picked.has(up.data.name)) { under = true; break; } up = up.parent; }
         return { name: o.data.name, x: o.x, y: o.y, rotation: o.rotation, scaleX: o.scaleX, scaleY: o.scaleY, shearX: o.shearX, shearY: o.shearY, under, det: o.parent?.det ?? 1 };
       });
-      this.drag = { kind: tool === 'pose' ? (ikTarget ? 'translate' : 'pose') : tool, sx, sy, wx, wy, data: { bone: s.name, x: b.x, y: b.y, rotation: b.rotation, scaleX: b.scaleX, scaleY: b.scaleY, shearX: b.shearX, shearY: b.shearY, length: b.data.length ?? 0, ox: b.worldX, oy: b.worldY, parentDet: b.parent?.det ?? 1, tipLocal: b.worldToLocal(wx, wy), comp, others } };
+      this.drag = { kind: tool === 'pose' ? (ikTarget ? 'translate' : 'pose') : tool, sx, sy, wx, wy, data: { bone: s.name, x: b.x, y: b.y, rotation: b.rotation, scaleX: b.scaleX, scaleY: b.scaleY, shearX: b.shearX, shearY: b.shearY, length: b.data.length ?? 0, ox: b.worldX, oy: b.worldY, parentDet: b.parent?.det ?? 1, tipLocal: b.worldToLocal(wx, wy), comp, others, axis: axisHit && axisHit.kind === tool ? { i: axisHit.i, dir: axisHit.dir, len: axisHit.len } : null } };
       ed.begin();
     } else if (s?.kind === 'attachment' && ed.mode === 'setup') {
       const slot = ed.sk.slotByName.get(s.slot)!;
@@ -540,10 +585,17 @@ export class Viewport {
 
   private move(e: PointerEvent) {
     const sx = e.offsetX, sy = e.offsetY;
-    const [wx, wy] = this.toWorld(sx, sy);
+    let [wx, wy] = this.toWorld(sx, sy);
     this.mouse = { x: sx, y: sy, wx, wy };
     const d = this.drag;
-    if (!d) return;
+    if (!d) {
+      const ax = this.axisAt(sx, sy);
+      this.hoverAxis = ax ? ax.i : -1;
+      this.ov.style.cursor = ax ? 'pointer' : '';
+      return;
+    }
+    // Dragging a move arrow: only the part of the drag along the arrow counts.
+    if (d.kind === 'translate' && d.data?.axis) { const [ox, oy] = alongAxis(wx - d.wx, wy - d.wy, d.data.axis.dir); wx = d.wx + ox; wy = d.wy + oy; }
     const ed = this.ed;
     if (d.kind === 'pan') { this.cam.x = d.data.x - (sx - d.sx) / this.cam.zoom; this.cam.y = d.data.y + (sy - d.sy) / this.cam.zoom; return; }
     if (d.kind === 'create' || d.kind === 'box' || d.kind === 'bonebox') return;
@@ -591,7 +643,11 @@ export class Viewport {
       // Bone-local axes are already scaled; compare to the start position in the start frame.
       const r0 = Math.hypot(d.wx - v.ox, d.wy - v.oy) || 1, r1 = Math.hypot(wx - v.ox, wy - v.oy);
       let fx = 1 + (r1 / r0 - 1) * fine, fy = fx;
-      if (e.altKey && Math.abs(l0x) > 1e-3 && Math.abs(l0y) > 1e-3) {
+      if (v.axis) {
+        // A scale handle: size along that one axis of the bone.
+        const f = axisScale(v.axis.len, wx - d.wx, wy - d.wy, v.axis.dir, fine);
+        if (v.axis.i === 0) { fx = f; fy = 1; } else { fx = 1; fy = f; }
+      } else if (e.altKey && Math.abs(l0x) > 1e-3 && Math.abs(l0y) > 1e-3) {
         const [cx, cy] = [l1x * b.scaleX / v.scaleX, l1y * b.scaleY / v.scaleY];
         fx = cx / l0x; fy = cy / l0y;
         if (Math.abs(l0x) < Math.abs(l0y) * 0.3) fx = 1;

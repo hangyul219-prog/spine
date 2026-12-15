@@ -65,6 +65,8 @@ export class Editor {
   /** Bones that can't be picked in the viewport (still selectable in the tree). */
   lockedBones = new Set<string>();
   /** Setup mode: keep child bones / attachments in place while their bone is transformed. */
+  /** Spine's axes for the move tool's arrows: the stage, the parent bone or the bone itself. */
+  axes: import('../model/axes').Axes = 'world';
   compBones = false;
   compImages = false;
   /** A picture under the stage to line parts up on (a finished illustration). Only for the editor, never exported. */
