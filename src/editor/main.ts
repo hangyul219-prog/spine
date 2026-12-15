@@ -10,7 +10,7 @@ import { applyTrail, fitArtDialog, humanRigDialog, motionDialog, trailDialog } f
 import { fastestBone, swingBones, type TrailOptions } from '../model/trail';
 import { DrawOrderPanel, ImagesPanel } from './panels';
 import { PreviewPanel } from './preview';
-import { ddDialog, mediaDialog, exportDialog, importFromFiles, buildAtlas, newProject, openDialog, saveProjectFile } from './files';
+import { ddDialog, mediaDialog, exportDialog, importFromFiles, buildAtlas, looseImages, unpackDialog, newProject, openDialog, saveProjectFile } from './files';
 import { autosave, loadAutosave } from './project';
 import { button, dialog, h, readFiles, toast } from './ui';
 import { deleteVertices } from './meshtools';
@@ -68,6 +68,7 @@ function renderToolbar() {
       ['다키스트 던전으로 내보내기…', () => ddDialog(ed)],
       ['그림·영상으로 내보내기 (PNG, GIF, MOV, WebM)…', () => mediaDialog(ed)],
       ['웹 페이지로 내보내기 (HTML 한 파일 플레이어)…', () => webPlayerDialog(ed)],
+      ['그림 낱장으로 저장 (아틀라스 풀기)…', () => unpackDialog(ed)],
     ]),
     menu('편집', [
       ['되돌리기', () => ed.doUndo(), 'Ctrl+Z'],
@@ -296,6 +297,7 @@ function versions() {
 }
 
 // For automation and debugging from the browser console.
+const b64 = (v: Uint8Array) => { let s = ''; for (let i = 0; i < v.length; i += 0x8000) s += String.fromCharCode(...v.subarray(i, i + 0x8000)); return btoa(s); };
 (window as any).studio = {
   ed, vp, tree, props, timeline, preview, images, order,
   importFiles: (files: Record<string, Uint8Array>) => importFromFiles(ed, files, fit),
@@ -311,6 +313,7 @@ function versions() {
   findReplace: (o: any) => { const items = planRename(ed.doc, o); const r = renameInEditor(ed, items); return { items, renamed: r.renamed, images: [...r.images] }; },
   swapSides: (kinds: any) => swapSides(ed, kinds),
   webPlayer: (o?: any) => webPlayerPage(ed, o),
+  looseImages: async (o?: any) => { const r = await looseImages(ed, o); return { ...r, files: Object.fromEntries(Object.entries(r.files).map(([k, v]) => [k, b64(v)])) }; },
   metrics: (anim?: string) => ({ setup: setupMetrics(ed.doc), anim: anim ? animationMetrics(ed.doc, ed.skin, anim) : null }),
   poseMetrics: () => poseMetrics(ed.sk),
   /** The atlas export as files (name → bytes or text), with the same options as the export dialog. */

@@ -165,9 +165,42 @@ export async function buildAtlas(ed: Editor, base: string, style: '4' | '2', o: 
   return { files, missing, pages: res.pages.length, trimmed: trimmedCount, aliased: aliases.size, rotated: packed.rects.filter((r) => r.rotated).length, sizes: res.pages.map((p) => `${p.w}×${p.h}`) };
 }
 
+/** Every picture as its own PNG at its full size (trimmed atlas regions get their clear border back), under its own
+ *  name and folders: Spine's Texture Unpacker, and the "images folder" way of exporting without an atlas. */
+export async function looseImages(ed: Editor, o: { scale?: number; all?: boolean; folder?: string } = {}) {
+  const used = usedImages(ed.doc);
+  const names = o.all ? [...ed.images.keys()] : used.filter((n) => ed.images.has(n));
+  const missing = o.all ? [] : used.filter((n) => !ed.images.has(n));
+  const k = Math.min(1, Math.max(0.05, o.scale || 1)), files: Record<string, Uint8Array> = {};
+  for (const n of names) {
+    const e = ed.images.get(n)!;
+    let c = e.canvas;
+    if (k !== 1) {
+      c = document.createElement('canvas'); c.width = Math.max(1, Math.round(e.w * k)); c.height = Math.max(1, Math.round(e.h * k));
+      const g = c.getContext('2d')!; g.imageSmoothingQuality = 'high'; g.drawImage(e.canvas, 0, 0, c.width, c.height);
+    }
+    files[`${o.folder ?? ''}${n}.png`] = await canvasToPng(c);
+  }
+  return { files, count: names.length, missing };
+}
+
+export async function unpackDialog(ed: Editor) {
+  if (!ed.images.size) { toast('풀어낼 그림이 없어요. 아틀라스나 스파인 파일을 먼저 여세요.'); return; }
+  const st = { all: false };
+  const used = usedImages(ed.doc).filter((n) => ed.images.has(n)).length;
+  await dialog('그림 낱장으로 저장 (아틀라스 풀기)', h('div', { class: 'form' },
+    checkField(`캐릭터가 쓰지 않는 그림도 넣기 (모두 ${ed.images.size}개, 쓰는 그림 ${used}개)`, st.all, (v) => { st.all = v; }),
+    h('div', { class: 'info' }, '그림마다 PNG 한 장으로, 원래 크기 그대로(아틀라스에서 잘려 있던 투명한 테두리까지) 폴더 이름을 살려 zip에 담아요. 포토샵에서 고친 뒤 같은 이름으로 다시 넣으면 뼈와 메시는 그대로 두고 그림만 바뀌어요.')),
+  [['저장', async () => {
+    const r = await looseImages(ed, { all: st.all });
+    download(`${safe(ed.projectName)}-images.zip`, zip(r.files), 'application/zip');
+    toast(`그림 ${r.count}장을 낱장 PNG로 저장했어요.`);
+  }], ['닫기', () => {}]]);
+}
+
 export async function exportDialog(ed: Editor) {
   const st = { version: '4.2' as ExportVersion, format: 'json', pretty: true, atlas: true, max: 2048, padding: 2, pot: false, bake: true, name: safe(ed.projectName),
-    scale: 1, trim: true, pma: false, filter: 'Linear' as AtlasOptions['filter'], rotate: true, alias: true, bleed: true };
+    scale: 1, trim: true, pma: false, filter: 'Linear' as AtlasOptions['filter'], rotate: true, alias: true, bleed: true, loose: false };
   const binaryOk = (v: string) => (SKEL_VERSIONS as readonly string[]).includes(v);
   const fmtRow = h('div');
   const renderFmt = () => {
@@ -181,7 +214,7 @@ export async function exportDialog(ed: Editor) {
     fmtRow,
     checkField('JSON 보기 좋게 줄바꿈', st.pretty, (v) => { st.pretty = v; }),
     checkField('물리·제약·슬라이더를 키로 구워 움직임 남기기 (낮은 버전)', st.bake, (v) => { st.bake = v; }),
-    checkField('아틀라스(.atlas + .png)도 만들기', st.atlas, (v) => { st.atlas = v; }),
+    selectField('그림', 'atlas', [['atlas', '아틀라스로 묶기 (.atlas + .png)'], ['loose', '낱장 PNG로 (images 폴더, 스파인의 팩 없음)'], ['none', '그림은 빼기']], (v) => { st.atlas = v === 'atlas'; st.loose = v === 'loose'; }),
     h('div', { class: 'pair' },
       selectField('아틀라스 최대 크기', String(st.max), [['1024', '1024'], ['2048', '2048'], ['4096', '4096'], ['8192', '8192']], (v) => { st.max = +v; }),
       numField('간격', st.padding, (v) => { st.padding = v; }, { min: 0, max: 16, digits: 0 })),
@@ -199,7 +232,7 @@ export async function exportDialog(ed: Editor) {
     try {
       // Like Spine's own export, the header carries the setup pose's bounds, which some engines use to size the character.
       const b = skeletonBounds(ed.doc, 0, false), r2 = (v: number) => Math.round(v * 100) / 100;
-      const doc = { ...ed.doc, skeleton: { ...ed.doc.skeleton, x: r2(b.x), y: r2(b.y), width: r2(b.width), height: r2(b.height) } };
+      const doc = { ...ed.doc, skeleton: { ...ed.doc.skeleton, x: r2(b.x), y: r2(b.y), width: r2(b.width), height: r2(b.height), ...(st.loose ? { images: './images/' } : {}) } };
       const { json, warnings } = exportJson(doc, st.version, { bake: st.bake });
       const files: Record<string, Uint8Array | string> = {};
       let atlasInfo = '';
@@ -213,6 +246,12 @@ export async function exportDialog(ed: Editor) {
         atlasInfo = ` 아틀라스 ${a.pages}장 (${a.sizes.join(', ')})${a.trimmed ? `, 테두리 잘라낸 이미지 ${a.trimmed}개` : ''}${a.rotated ? `, 돌려 넣은 이미지 ${a.rotated}개` : ''}${a.aliased ? `, 한 번만 넣은 같은 그림 ${a.aliased}개` : ''}${st.scale !== 1 ? `, 배율 ${st.scale * 100}%` : ''}.`;
         if (st.pma && style !== '4') warnings.push('PMA 표시는 4.x 아틀라스에만 들어가요. 이 버전에서는 PMA를 쓰지 않았어요.');
         if (a.missing.length) warnings.push(`그림이 없는 이미지 ${a.missing.length}개는 아틀라스에서 뺐어요: ${a.missing.slice(0, 5).join(', ')}${a.missing.length > 5 ? ' …' : ''}`);
+      }
+      if (st.loose) {
+        const l = await looseImages(ed, { scale: st.scale, folder: 'images/' });
+        Object.assign(files, l.files);
+        atlasInfo = ` 그림 ${l.count}장을 images 폴더에 낱장으로 넣었어요.`;
+        if (l.missing.length) warnings.push(`그림이 없는 이미지 ${l.missing.length}개는 뺐어요: ${l.missing.slice(0, 5).join(', ')}${l.missing.length > 5 ? ' …' : ''}`);
       }
       const names = Object.keys(files);
       if (names.length === 1) download(names[0], files[names[0]]);
