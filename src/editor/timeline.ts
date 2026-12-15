@@ -8,6 +8,8 @@ import { cleanUpAnimation, curveAt, deleteKeys, EPS, moveKeys, PRESETS, reverseK
 import type { Editor } from './state';
 import { button, checkField, clear, colorField, dialog, h, numField, toast } from './ui';
 import { ask } from './props';
+import { soundPeaks } from './audio';
+import { onset, peakBetween } from '../model/waveform';
 import { deleteAnimation, renameAnimation } from '../model/ops';
 
 const NAMES: Record<string, string> = {
@@ -253,6 +255,7 @@ export class TimelinePanel {
       const y = RULER + i * ROW;
       g.fillStyle = r.head ? '#272a33' : i % 2 ? '#1d1f26' : '#1a1c22';
       g.fillRect(0, y, w, ROW - 1);
+      if (r.ref?.group === 'events') this.drawWaves(g, r.ref.keys, y, w, fx);
       const keyTimes = r.ref ? r.ref.keys.map((k) => ({ t: k.time ?? 0, k })) : this.headTimes(r);
       for (const { t, k } of keyTimes) {
         const x = fx(t * fps), cy = y + ROW / 2;
@@ -423,6 +426,29 @@ export class TimelinePanel {
       }
       this.draw();
     });
+  }
+
+  /** Spine's audio waveforms in the dopesheet: each event key that plays a sound shows that sound from the key on, as loud as the key plays it. */
+  private drawWaves(g: CanvasRenderingContext2D, keys: Key[], y: number, w: number, fx: (frame: number) => number) {
+    const doc = this.ed.doc, fps = this.ed.fps, cy = y + ROW / 2, half = ROW / 2 - 2;
+    g.fillStyle = 'rgba(90,200,190,0.55)';
+    for (const k of keys as (Key & { name?: string; volume?: number })[]) {
+      const ev = doc.events?.[k.name ?? ''];
+      if (!ev?.audio) continue;
+      const p = soundPeaks(ev.audio, () => this.draw());
+      if (!p) continue;
+      const t0 = k.time ?? 0, vol = Math.max(0, Math.min(1, k.volume ?? ev.volume ?? 1));
+      const xa = Math.max(0, Math.floor(fx(t0 * fps))), xb = Math.min(w, Math.ceil(fx((t0 + p.duration) * fps)));
+      const secPerPx = 1 / (fps * this.zoom);
+      // A faint line shows how long the sound runs even where it is quiet.
+      g.fillStyle = 'rgba(90,200,190,0.25)'; g.fillRect(xa, cy, Math.max(0, xb - xa), 1);
+      g.fillStyle = 'rgba(90,200,190,0.55)';
+      for (let x = xa; x < xb; x++) {
+        const s0 = (x - fx(t0 * fps)) * secPerPx;
+        const a = peakBetween(p, s0, s0 + secPerPx) * vol * half;
+        if (a > 0.3) g.fillRect(x, cy - a, 1, a * 2);
+      }
+    }
   }
 
   private drawGhost(df: number) {
@@ -628,7 +654,26 @@ export class TimelinePanel {
       over('실수', 'float', 'num', ev.float ?? 0),
       over('문자열', 'string', 'text', ev.string ?? ''),
       ...(audio ? [over('음량', 'volume', 'num', ev.volume ?? 1), over('좌우', 'balance', 'num', ev.balance ?? 0)] : []),
+      ...(audio ? [this.onsetButton(keys)] : []),
       h('div', { class: 'muted' }, '비워 두면 이벤트에 정한 값을 써요. 값을 넣으면 이 키에서만 그 값으로 울려요.'));
+  }
+
+  /** Moves each chosen event key earlier by the quiet start of its sound, so the loud part (a footstep, a hit) lands on the key's frame. */
+  private onsetButton(keys: (Key & { name?: string })[]) {
+    const ed = this.ed;
+    return button('큰 소리가 이 프레임에 나게 당기기', () => {
+      let moved = 0;
+      ed.edit('소리 맞추기', () => {
+        for (const k of keys) {
+          const ev = ed.doc.events?.[k.name ?? ''], p = ev?.audio ? soundPeaks(ev.audio, () => {}) : undefined;
+          const lead = p ? onset(p) : 0;
+          if (lead > 0.0005) { k.time = Math.max(0, Math.round(((k.time ?? 0) - lead) * 10000) / 10000); moved++; }
+        }
+        for (const l of Object.values(ed.doc.animations ?? {})) (l.events as Key[] | undefined)?.sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+      });
+      ed.selKeys.clear();
+      toast(moved ? `소리 앞의 조용한 부분만큼 키 ${moved}개를 앞으로 당겼어요.` : '소리가 처음부터 커서 옮길 게 없어요.');
+    }, { title: '소리 파일 앞쪽의 조용한 부분 길이만큼 키를 앞으로 옮겨요. 발소리나 타격음이 정확히 그 프레임에 들려요.' });
   }
 
   // ---------- curve editor ----------

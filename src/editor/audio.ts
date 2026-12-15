@@ -3,6 +3,7 @@
 
 import type { EventData, EventKey } from '../model/doc';
 import type { Pcm } from '../model/soundtrack';
+import { peaks, type Peaks } from '../model/waveform';
 
 const sounds = new Map<string, Uint8Array>();
 const decoded = new Map<string, AudioBuffer>();
@@ -13,7 +14,7 @@ export function setMuted(v: boolean) { muted = v; }
 export const AUDIO_RE = /\.(wav|ogg|mp3|m4a|aac|flac)$/i;
 const key = (p: string) => p.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
 
-export function addSound(path: string, bytes: Uint8Array) { sounds.set(key(path), bytes); decoded.delete(key(path)); }
+export function addSound(path: string, bytes: Uint8Array) { sounds.set(key(path), bytes); decoded.delete(key(path)); waves.delete(key(path)); }
 export function soundNames() { return [...sounds.keys()]; }
 export function soundBytes(name: string) { return sounds.get(key(name)); }
 export function hasSound(path: string) { return sounds.has(key(path)); }
@@ -59,4 +60,21 @@ export async function decodeSounds(rate = 48000): Promise<Map<string, Pcm>> {
     } catch { /* stays silent, as in playback */ }
   }
   return out;
+}
+
+const waves = new Map<string, Peaks | null>();
+/** The waveform of a sound for the dopesheet. Undefined while it is being read; `ready` runs once it is there. */
+export function soundPeaks(path: string, ready: () => void): Peaks | undefined {
+  const k = key(path);
+  const have = waves.get(k);
+  if (have !== undefined) return have ?? undefined;
+  const bytes = sounds.get(k);
+  if (!bytes || typeof OfflineAudioContext === 'undefined') return undefined;
+  waves.set(k, null);
+  const c = new OfflineAudioContext(1, 1, 44100);
+  c.decodeAudioData(bytes.slice().buffer).then((b) => {
+    waves.set(k, peaks({ sampleRate: b.sampleRate, channels: Array.from({ length: b.numberOfChannels }, (_, i) => b.getChannelData(i)) }));
+    ready();
+  }, () => { /* a file the browser cannot read gets no waveform */ });
+  return undefined;
 }
