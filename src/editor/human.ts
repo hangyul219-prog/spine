@@ -2,7 +2,8 @@
 
 import { addHumanRig, findHuman, makeMotion, type MotionKind } from '../model/humanoid';
 import type { Editor } from './state';
-import { checkField, dialog, h, numField, selectField, toast } from './ui';
+import { checkField, colorField, dialog, h, numField, selectField, toast } from './ui';
+import { addSwingTrail, fastestBone, swingBones, trailPixels, TRAIL_IMAGE, type TrailOptions, type TrailResult } from '../model/trail';
 import { entryFromCanvas } from './images';
 import type { RegionAttachment } from '../model/doc';
 import { fitHumanToArt, gearKind, josa, partKind } from '../model/fitrig';
@@ -167,5 +168,58 @@ export async function fitArtDialog(ed: Editor) {
     ed.select({ kind: 'bone', name: res.prefix + 'hip' });
     const extra = [res.guessed.length ? `${res.guessed.join(', ')}${josa(res.guessed[res.guessed.length - 1], '은', '는')} 그림이 없어 몸 비율로 짐작했어요.` : '', ...res.notes].filter(Boolean).join(' ');
     toast(`조각 ${res.bound.length}개를 사람 뼈대에 붙였어요. 이제 자동 동작으로 움직여 보세요.` + (extra ? ' ' + extra : ''), extra ? 9000 : 4500);
+  }], ['취소', () => {}]]);
+}
+
+/** Makes sure the shared trail picture exists. */
+export function ensureTrailImage(ed: Editor) {
+  if (ed.images.has(TRAIL_IMAGE)) return;
+  const w = 256, hh = 64, c = document.createElement('canvas');
+  c.width = w; c.height = hh;
+  c.getContext('2d')!.putImageData(new ImageData(trailPixels(w, hh) as unknown as Uint8ClampedArray<ArrayBuffer>, w, hh), 0, 0);
+  ed.images.set(TRAIL_IMAGE, entryFromCanvas(TRAIL_IMAGE, c));
+}
+
+/** Adds a swing trail and its picture, as one undoable step. */
+export function applyTrail(ed: Editor, o: TrailOptions): TrailResult | null {
+  let res: TrailResult | null = null;
+  ensureTrailImage(ed);
+  ed.edit('공격 궤적', () => { res = addSwingTrail(ed.doc, o); });
+  return res;
+}
+
+export async function trailDialog(ed: Editor) {
+  const anims = Object.keys(ed.doc.animations ?? {});
+  if (!anims.length) { toast('먼저 공격 애니메이션을 만들어 주세요.', 4000); return; }
+  const found = swingBones(ed.doc);
+  const pick = (ed.anim && anims.includes(ed.anim)) ? ed.anim : anims.find((n) => /attack|공격|riposte|반격|slash|베기/i.test(n)) ?? anims[0];
+  const st = { animation: pick, bone: fastestBone(ed.doc, pick, found) ?? ed.doc.bones[ed.doc.bones.length - 1].name, length: 7, inner: 35, outer: 100, color: 'ffe7b0', additive: true, from: 0, to: 0 };
+  const boneOpts: [string, string][] = [...found.map((n) => [n, `${n} (찾은 무기·손)`] as [string, string]), ...ed.doc.bones.filter((b) => !found.includes(b.name)).map((b) => [b.name, b.name] as [string, string])];
+  const boneField = selectField('휘두르는 뼈', st.bone, boneOpts, (v) => { st.bone = v; });
+  const boneSel = boneField.querySelector('select')!;
+  const body = h('div', { class: 'form' },
+    selectField('애니메이션', st.animation, anims.map((n) => [n, n]), (v) => {
+      st.animation = v;
+      // The bone that moves fastest in the newly picked motion.
+      const b = fastestBone(ed.doc, v, found); if (b) { st.bone = b; boneSel.value = b; }
+    }),
+    boneField,
+    h('div', { class: 'pair' },
+      numField('꼬리 길이 (프레임)', st.length, (v) => { st.length = v; }, { min: 2, max: 30, digits: 0 }),
+      colorField('색', st.color, (v) => { st.color = v; })),
+    h('div', { class: 'pair' },
+      numField('안쪽 가장자리 (뼈 길이 %)', st.inner, (v) => { st.inner = v; }, { min: -100, max: 200, digits: 0 }),
+      numField('바깥 가장자리 (뼈 길이 %)', st.outer, (v) => { st.outer = v; }, { min: -100, max: 300, digits: 0 })),
+    h('div', { class: 'pair' },
+      numField('보일 때부터 (초, 0이면 자동)', st.from, (v) => { st.from = v; }, { min: 0, max: 30, step: 0.05, digits: 2 }),
+      numField('까지 (초)', st.to, (v) => { st.to = v; }, { min: 0, max: 30, step: 0.05, digits: 2 })),
+    checkField('빛나게 (더하기 섞기)', st.additive, (v) => { st.additive = v; }),
+    h('div', { class: 'info' }, '휘두르는 뼈가 가장 빠르게 움직이는 부분을 찾아, 지나간 자리에 남는 빛 궤적을 메시로 넣어요. 궤적은 땅에 그려진 듯 제자리에 남았다가 꼬리가 따라잡으며 사라져요. 메시, 변형 키, 더하기 섞기만 써서 스파인 2.1과 다키스트 던전에서도 그대로 보여요. 다시 만들면 바꿔요.'));
+  await dialog('공격 궤적 넣기', body, [['넣기', () => {
+    const res = applyTrail(ed, { animation: st.animation, bone: st.bone, length: st.length, inner: st.inner / 100, outer: st.outer / 100, color: st.color, additive: st.additive, ...(st.from > 0 || st.to > 0 ? { from: st.from, to: st.to || undefined } : {}) });
+    if (!res) { toast('그 뼈가 이 애니메이션에서 거의 움직이지 않아요. 다른 뼈를 고르거나 시간을 직접 넣어 주세요.', 6000); return false; }
+    ed.setMode('animate');
+    ed.anim = st.animation; ed.time = res.from; ed.selKeys.clear(); ed.sk.resetPhysics(); ed.pose(); ed.emit('anim');
+    toast(`"${st.animation}"의 ${st.bone}에 궤적을 넣었어요. ${res.notes.join(' ')}`, 5000);
   }], ['취소', () => {}]]);
 }

@@ -6,7 +6,8 @@ import { Viewport, isTyping } from './viewport';
 import { TreePanel } from './tree';
 import { PropsPanel } from './props';
 import { TimelinePanel } from './timeline';
-import { fitArtDialog, humanRigDialog, motionDialog } from './human';
+import { applyTrail, fitArtDialog, humanRigDialog, motionDialog, trailDialog } from './human';
+import { fastestBone, swingBones, type TrailOptions } from '../model/trail';
 import { DrawOrderPanel, ImagesPanel } from './panels';
 import { PreviewPanel } from './preview';
 import { ddDialog, mediaDialog, exportDialog, importFromFiles, newProject, openDialog, saveProjectFile } from './files';
@@ -75,6 +76,7 @@ function renderToolbar() {
       ['사람 뼈대 틀 넣기…', () => humanRigDialog(ed)],
       ['그림에 사람 뼈대 맞추기…', () => fitArtDialog(ed)],
       ['자동 동작 만들기 (대기, 둘러보기, 걷기, 뛰기, 전투, 공격, 막기, 점프, 앉기, 쓰러지기)…', () => motionDialog(ed)],
+      ['공격 궤적 넣기 (무기·주먹이 지나간 빛)…', () => trailDialog(ed)],
       ['캐릭터 좌우 뒤집기 (모든 동작 포함)', () => {
         let notes: string[] = [];
         ed.edit('좌우 뒤집기', () => { notes = mirrorSkeleton(ed.doc).notes; });
@@ -296,6 +298,9 @@ function versions() {
   cleanPins: (name: string, keepRatio?: number) => cleanPins(ed, name, keepRatio),
   setReference: (name: string | null, opts?: object) => setReference(ed, name, opts),
   placeOnReference: (opts?: { slots?: string[]; near?: boolean; maxTurn?: number }) => placeOnReference(ed, opts),
+  addTrail: (o: TrailOptions) => applyTrail(ed, o),
+  swingBones: () => swingBones(ed.doc),
+  fastestBone: (anim: string, bones?: string[]) => fastestBone(ed.doc, anim, bones ?? swingBones(ed.doc)),
   /** A clean frame (no grid or bones) as a PNG data URL. */
   frame: (anim: string | null, time: number, view: FrameView, background?: string) => renderFrame(ed, anim ? ed.doc.animations?.[anim] ?? null : null, time, view, background).toDataURL('image/png'),
   /** Every frame as PNG, physics stepped; pass a view to keep the camera still across animations. */
