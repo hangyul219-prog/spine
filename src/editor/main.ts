@@ -15,6 +15,7 @@ import { autosave, loadAutosave } from './project';
 import { button, dialog, h, readFiles, toast } from './ui';
 import { deleteVertices } from './meshtools';
 import { mirrorSkeleton } from '../model/mirror';
+import { metricsDialog, setupMetrics, poseMetrics, animationMetrics } from './metrics';
 import { gifAnimation, pngSequence, renderFrame, type FrameView } from './render';
 import { addImageData, cleanPins, cutSheet, imagePngBase64, placeOnReference, referenceDialog, setReference } from './sheet';
 
@@ -86,6 +87,7 @@ function renderToolbar() {
     ]),
     menu('보기', [
       ['화면 맞추기', fit, 'F'],
+      ['성능 보기 (뼈·정점·그리기 횟수·클리핑)…', () => metricsDialog(ed)],
       [(ed.showImages ? '✓ ' : '　') + '이미지', () => { ed.showImages = !ed.showImages; ed.emit('ui'); }],
       [(ed.showBones ? '✓ ' : '　') + '뼈', () => { ed.showBones = !ed.showBones; ed.emit('ui'); }],
       [(ed.showMesh ? '✓ ' : '　') + '메시 선', () => { ed.showMesh = !ed.showMesh; ed.emit('ui'); }],
@@ -299,6 +301,8 @@ function versions() {
   setReference: (name: string | null, opts?: object) => setReference(ed, name, opts),
   placeOnReference: (opts?: { slots?: string[]; near?: boolean; maxTurn?: number }) => placeOnReference(ed, opts),
   addTrail: (o: TrailOptions) => applyTrail(ed, o),
+  metrics: (anim?: string) => ({ setup: setupMetrics(ed.doc), anim: anim ? animationMetrics(ed.doc, ed.skin, anim) : null }),
+  poseMetrics: () => poseMetrics(ed.sk),
   /** The atlas export as files (name → bytes or text), with the same options as the export dialog. */
   exportAtlas: (base: string, style: '4' | '2' = '4', o: object = {}) => buildAtlas(ed, base, style, { max: 2048, padding: 2, pot: false, scale: 1, trim: true, pma: false, filter: 'Linear', rotate: true, alias: true, bleed: true, ...o } as any),
   swingBones: () => swingBones(ed.doc),

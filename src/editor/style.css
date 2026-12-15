@@ -198,3 +198,9 @@ button.on.preview { background: #1f5a3c; border-color: #3fbf7f; }
 .pv-skinlist { position: absolute; top: 100%; right: 0; z-index: 30; background: #1b222c; border: 1px solid #3a4658; border-radius: 4px; padding: 6px 8px; display: flex; flex-direction: column; gap: 3px; min-width: 140px; max-height: 260px; overflow: auto; }
 .list-row button.warn { border-color: var(--warn); color: var(--warn); font-size: 11px; padding: 1px 5px; }
 .warn-text { color: var(--warn); }
+.mtable { border-collapse: collapse; width: 100%; font-size: 12px; margin: 2px 0 8px; }
+.mtable th { text-align: left; color: var(--muted); font-weight: normal; font-size: 11px; padding: 1px 6px; }
+.mtable td { padding: 1px 6px; border-top: 1px solid rgba(255,255,255,0.06); }
+.mtable td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.metrics ul { margin: 4px 0 8px 18px; padding: 0; font-size: 12px; line-height: 1.5; }
+.metrics { max-height: 70vh; overflow: auto; min-width: 520px; }
