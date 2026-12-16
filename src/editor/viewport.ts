@@ -478,7 +478,7 @@ export class Viewport {
     ov.addEventListener('pointerdown', (e) => this.down(e));
     ov.addEventListener('pointermove', (e) => this.move(e));
     ov.addEventListener('pointerup', (e) => this.up(e));
-    ov.addEventListener('pointercancel', () => { if (this.drag) { this.ed.cancel(); this.drag = null; } });
+    ov.addEventListener('pointercancel', () => { if (this.drag) { if (this.drag.kind === 'pv-move') this.ed.previewDrag = false; else this.ed.cancel(); this.drag = null; } });
     ov.addEventListener('dblclick', () => this.fit());
   }
 
@@ -486,6 +486,8 @@ export class Viewport {
     this.ov.focus();
     this.ov.setPointerCapture(e.pointerId);
     const ed = this.ed, sx = e.offsetX, sy = e.offsetY, [wx, wy] = this.toWorld(sx, sy);
+    // In preview, a left drag carries the character around so its physics swing (Spine 4.2's preview); other buttons pan.
+    if (ed.mode === 'preview' && e.button === 0 && !this.spaceDown && ed.sk.physics.length) { this.drag = { kind: 'pv-move', sx, sy, wx, wy, data: { ...ed.previewOffset } }; ed.previewDrag = true; return; }
     if (e.button === 1 || e.button === 2 || this.spaceDown || ed.mode === 'preview') { this.drag = { kind: 'pan', sx, sy, wx, wy, data: { ...this.cam } }; return; }
     if (e.button !== 0) return;
     const tool = ed.tool;
@@ -597,6 +599,7 @@ export class Viewport {
     // Dragging a move arrow: only the part of the drag along the arrow counts.
     if (d.kind === 'translate' && d.data?.axis) { const [ox, oy] = alongAxis(wx - d.wx, wy - d.wy, d.data.axis.dir); wx = d.wx + ox; wy = d.wy + oy; }
     const ed = this.ed;
+    if (d.kind === 'pv-move') { ed.previewOffset = { x: d.data.x + wx - d.wx, y: d.data.y + wy - d.wy }; return; }
     if (d.kind === 'pan') { this.cam.x = d.data.x - (sx - d.sx) / this.cam.zoom; this.cam.y = d.data.y + (sy - d.sy) / this.cam.zoom; return; }
     if (d.kind === 'create' || d.kind === 'box' || d.kind === 'bonebox') return;
     if (d.kind === 'paint') { this.paint(d.data.g, sx, sy, e.altKey); return; }
@@ -882,6 +885,7 @@ export class Viewport {
     const ed = this.ed;
     const [wx, wy] = this.toWorld(e.offsetX, e.offsetY);
     if (d.kind === 'pan') return;
+    if (d.kind === 'pv-move') { ed.previewDrag = false; return; }
     if (clear && Math.hypot(e.offsetX - d.sx, e.offsetY - d.sy) < 4) { ed.cancel(); ed.select(null); return; }
     if (d.kind === 'bonebox') {
       if (Math.hypot(e.offsetX - d.sx, e.offsetY - d.sy) < 4) { if (!d.data.add) ed.select(null); return; }

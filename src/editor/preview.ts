@@ -44,6 +44,11 @@ export class PreviewPanel {
       h('span', { class: 'sep' }),
       h('label', { class: 'pv-inline', title: '섞기 표에 없는 두 동작 사이를 섞는 시간' }, '기본 섞기',
         numInput(ed.previewMixDefault, 0.05, (v) => { ed.previewMixDefault = Math.max(0, v); ed.previewMixChanged(); }), '초'),
+      ed.doc.physics?.length ? h('span', { class: 'sep' }) : '',
+      ed.doc.physics?.length ? h('label', { class: 'pv-inline', title: '모든 물리에 더하는 바람 (오른쪽 +). 문서는 바뀌지 않아요. 캐릭터를 마우스로 끌면 물리가 따라 흔들려요' }, '바람',
+        signedInput(ed.previewWind, 10, (v) => { ed.previewWind = v; })) : '',
+      ed.doc.physics?.length ? h('label', { class: 'pv-inline', title: '모든 물리에 더하는 중력 (아래로 +). 문서는 바뀌지 않아요' }, '중력',
+        signedInput(ed.previewGravity, 10, (v) => { ed.previewGravity = v; })) : '',
       h('span', { class: 'grow' }),
       skinPicker(ed) ?? '',
       button('트랙 추가', () => { if (ed.previewTracks.length < MAX_TRACKS) { ed.previewTracks.push(null); this.render(); } }, { disabled: ed.previewTracks.length >= MAX_TRACKS, title: '위 트랙일수록 아래 트랙 위에 덮여요' }));
@@ -168,6 +173,13 @@ function describe(e: TrackEntry): string {
   for (let n = e.next; n; n = n.next) queued.push(n.animation.name === '<empty>' ? '빼기' : n.animation.name);
   if (queued.length) s += ` · 다음: ${queued.join(' → ')}`;
   return s;
+}
+
+/** A number box that takes negatives; empty means 0. */
+function signedInput(value: number, step: number, onSet: (v: number) => void) {
+  const inp = numInput(value, step, (v) => onSet(Number.isFinite(v) ? v : 0), '0');
+  inp.removeAttribute('min');
+  return inp;
 }
 
 function numInput(value: number, step: number, onSet: (v: number) => void, placeholder = '') {

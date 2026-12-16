@@ -178,14 +178,35 @@ export class Editor {
     this.emit('preview');
   }
 
-  /** Poses the skeleton for the current mode and time. */
-  pose(physicsDt = 0) {
+  /** Preview physics, as in Spine 4.2's preview: the character dragged by the mouse (springs back when let go),
+   * and wind and gravity added to every physics constraint. Only for looking; nothing is saved. */
+  previewOffset = { x: 0, y: 0 };
+  previewDrag = false;
+  previewWind = 0;
+  previewGravity = 0;
+  private physAdded = { wind: 0, gravity: 0 };
+  /** Whether preview physics has motion to show while playback is paused. */
+  get previewMoving() { return this.previewDrag || Math.abs(this.previewOffset.x) > 0.05 || Math.abs(this.previewOffset.y) > 0.05; }
+
+  /** Poses the skeleton for the current mode and time. `advance` false holds the animations still while physics steps. */
+  pose(physicsDt = 0, advance = true) {
     const sk = this.sk;
+    // Take back the preview's wind and gravity before the animations set the constraints again.
+    for (const c of sk.physics) { c.wind -= this.physAdded.wind; c.gravity -= this.physAdded.gravity; }
+    this.physAdded = { wind: 0, gravity: 0 };
+    if (this.mode !== 'preview' && (this.previewOffset.x || this.previewOffset.y)) { this.previewOffset = { x: 0, y: 0 }; this.previewDrag = false; sk.x = 0; sk.y = 0; }
     sk.extraSkins = this.mode === 'preview' ? this.previewSkins.filter((n) => n !== this.skin && this.doc.skins?.some((k) => k.name === n)) : [];
     if (this.mode === 'preview' && this.previewState) {
-      this.previewClock += physicsDt;
-      this.previewState.update(physicsDt);
+      const animDt = advance ? physicsDt : 0;
+      this.previewClock += animDt;
+      this.previewState.update(animDt);
       this.previewState.apply(sk);
+      for (const c of sk.physics) { c.wind += this.previewWind; c.gravity += this.previewGravity; }
+      this.physAdded = { wind: this.previewWind, gravity: this.previewGravity };
+      // Let go of the character: it slides back to its place, and the springs swing from the stop.
+      if (!this.previewDrag && physicsDt > 0) { const k = Math.min(1, physicsDt * 7); this.previewOffset.x -= this.previewOffset.x * k; this.previewOffset.y -= this.previewOffset.y * k; }
+      if (!this.previewMoving) this.previewOffset = { x: 0, y: 0 };
+      sk.x = this.previewOffset.x; sk.y = this.previewOffset.y;
     } else if (this.mode === 'animate' && this.current) {
       const t = this.interpolated ? this.time : Math.round(this.time * this.fps) / this.fps;
       applyAnimation(sk, this.stepped ? this.steppedCopy(this.current) : this.current, t);
@@ -429,7 +450,7 @@ export class Editor {
 
   /** Physics springs need a stepped pose each frame while playing. */
   tick(dt: number) {
-    if (this.mode === 'preview') { this.pose(this.playing ? dt * this.speed : 0); if (this.playing) this.emit('time'); return; }
+    if (this.mode === 'preview') { if (this.playing) this.pose(dt * this.speed); else this.pose(this.previewMoving ? dt : 0, false); if (this.playing) this.emit('time'); return; }
     if (!this.playing || !this.current) { this.pose(dt); return; }
     let t = this.time + dt * this.speed;
     const dur = this.duration, from = this.time;
