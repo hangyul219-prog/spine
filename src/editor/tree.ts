@@ -4,7 +4,9 @@ import { isMesh, isRegion, isWeighted, type MeshAttachment, type RegionAttachmen
 import { addPathConstraint, addTransform, pathSlots } from '../model/shapes';
 import { addChainPath } from '../model/chainpath';
 import { addPhysicsTo, guessPreset, PHYSICS_PRESETS } from '../model/physicsrig';
-import { deleteAttachment, deleteBone, deleteConstraint, deleteSlot, descendants, reparentBone, uniqueBone, uniqueConstraint } from '../model/ops';
+import { reparentBones, reparentCheck } from '../model/reparent';
+import { finishSetParent } from './setparent';
+import { deleteAttachment, deleteBone, deleteConstraint, deleteSlot, descendants, uniqueBone, uniqueConstraint } from '../model/ops';
 import type { Editor, Sel } from './state';
 import { button, clear, h, toast } from './ui';
 import { animationDuration } from '../pose/skeleton';
@@ -53,7 +55,7 @@ export class TreePanel {
     } else r.append(h('span', { class: 'twisty' }));
     r.append(h('span', { class: 'icon' }, icon), h('span', { class: 'name' }, label));
     if (opts.extra) r.append(h('span', { class: 'extra' }, opts.extra));
-    r.addEventListener('click', (e) => this.ed.select(sel, (e as MouseEvent).shiftKey));
+    r.addEventListener('click', (e) => { if (this.ed.parentPick && sel?.kind === 'bone') { finishSetParent(this.ed, sel.name); return; } this.ed.select(sel, (e as MouseEvent).shiftKey); });
     if (opts.drag) {
       r.draggable = true;
       r.addEventListener('dragstart', (e) => { e.dataTransfer!.setData('text/x-spine', opts.drag!); e.dataTransfer!.effectAllowed = 'move'; });
@@ -144,8 +146,9 @@ export class TreePanel {
     if (kind === 'bone') {
       if (name === target) return;
       let ok = true;
-      ed.edit('부모 바꾸기', () => { ok = reparentBone(ed.doc, ed.sk, name, target); });
-      if (!ok) toast('자기 자신이나 자식 뼈 밑으로는 옮길 수 없어요.');
+      const check = reparentCheck(ed.doc, [name], target);
+      if (!check.ok) { toast(check.why); return; }
+      ed.edit('부모 바꾸기', () => { reparentBones(ed.doc, [name], target); });
     } else if (kind === 'slot') ed.edit('슬롯 옮기기', () => moveSlotToBone(ed, name, target));
   }
 

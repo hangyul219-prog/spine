@@ -1,6 +1,7 @@
 // App shell: menus, toolbar, panels, shortcuts, file drop and autosave.
 
 import { duplicateDialog } from './duplicate';
+import { cancelSetParent, startSetParent } from './setparent';
 import './style.css';
 import { Editor, type Tool } from './state';
 import { Viewport, isTyping } from './viewport';
@@ -90,6 +91,7 @@ function renderToolbar() {
       ['자세 붙여넣기 (Ctrl+V)', () => pastePose(ed)],
       ['반대쪽에 자세 붙여넣기 (Ctrl+Shift+V)', () => pastePose(ed, true)],
       ['고른 뼈를 셋업 자세로 (키)', () => resetPose(ed)],
+      ['부모 바꾸기 (화면이나 트리에서 새 부모 뼈 누르기)', () => startSetParent(ed), 'Ctrl+P'],
       ['뼈 복제 (아래 뼈·슬롯·그림·제약까지)…', () => { if (ed.sel?.kind === 'bone') duplicateDialog(ed, ed.sel.name); else toast('복제할 뼈를 먼저 고르세요.'); }, 'Ctrl+D'],
       null,
       ['캐릭터 좌우 뒤집기 (모든 동작 포함)', () => {
@@ -182,6 +184,7 @@ window.addEventListener('keydown', (e) => {
   if (mod && k === 'v') { e.preventDefault(); if (lastCopy === 'pose' && ed.mode !== 'preview') pastePose(ed, e.shiftKey); else timeline.pasteKeys(e.shiftKey); return; }
   if (mod && k === 'a' && ed.mode === 'animate') { e.preventDefault(); timeline.selectAll(); return; }
   if (mod && k === 'h') { e.preventDefault(); ed.showAll(); return; }
+  if (mod && k === 'p') { e.preventDefault(); startSetParent(ed); return; }
   if (mod && k === 'd') { e.preventDefault(); if (ed.sel?.kind === 'bone') duplicateDialog(ed, ed.sel.name); else toast('복제할 뼈를 먼저 고르세요.'); return; }
   if (mod) return;
   const tool: Record<string, Tool> = { r: 'rotate', t: 'translate', s: 'scale', h: 'shear', l: 'length', p: 'pose', b: 'create', m: 'mesh', w: 'weights', c: 'rotate', v: 'translate', x: 'scale', n: 'create' };
@@ -205,7 +208,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === '?') { help(); return; }
   if (e.key.startsWith('Arrow') && ed.mode !== 'preview' && ed.sel?.kind === 'bone') { e.preventDefault(); nudge(e.key, e.shiftKey ? 10 : 1); return; }
-  if (e.key === 'Escape') { if (vp.pendingBone) { vp.pendingBone = null; return; } ed.select(null); vp.selVerts.clear(); return; }
+  if (e.key === 'Escape') { if (cancelSetParent(ed)) return; if (vp.pendingBone) { vp.pendingBone = null; return; } ed.select(null); vp.selVerts.clear(); return; }
 });
 
 /** Arrow keys move the picked bones a pixel (Shift: ten), or turn them a degree with the rotate tool, as in Spine. */
@@ -301,7 +304,7 @@ function help() {
       h('li', {}, '파일 > 내보내기에서 게임에 맞는 스파인 버전을 골라요. 다키스트 던전은 전용 메뉴를 써요.')),
     h('h4', {}, '단축키'),
     h('div', { class: 'kbd-list' },
-      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], [', .', '이전 / 다음 프레임'], ['K', '선택한 뼈 키 넣기'], ['F / 빈 곳 더블클릭', '화면 맞추기'], ['Shift+클릭', '여러 개 고르기'], ['마우스 올리기', '누르면 고를 것을 흰 윤곽과 이름으로 미리 보기'], ['같은 자리 다시 클릭', '겹친 것 가운데 그 아래 것 고르기'], ['Ctrl+D', '고른 뼈 복제 (아래 뼈·슬롯·그림까지)'], ['빈 곳 끌기', '뼈를 상자로 고르기 (Shift: 더하기)'], ['방향키', '고른 뼈 1px 옮기기, 회전 도구면 1° 돌리기 (Shift: 10배)'], ['?', '이 도움말'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['Ctrl+Shift+V', '반대쪽 뼈에 붙여넣기 (앞↔뒤, 왼↔오른)'], ['[ ]', '붓 크기 (가중치·메시 붓)'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
+      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], [', .', '이전 / 다음 프레임'], ['K', '선택한 뼈 키 넣기'], ['F / 빈 곳 더블클릭', '화면 맞추기'], ['Shift+클릭', '여러 개 고르기'], ['마우스 올리기', '누르면 고를 것을 흰 윤곽과 이름으로 미리 보기'], ['같은 자리 다시 클릭', '겹친 것 가운데 그 아래 것 고르기'], ['Ctrl+D', '고른 뼈 복제 (아래 뼈·슬롯·그림까지)'], ['Ctrl+P', '부모 바꾸기: 새 부모 뼈를 누르면 자리는 그대로 옮김 (여러 뼈도)'], ['빈 곳 끌기', '뼈를 상자로 고르기 (Shift: 더하기)'], ['방향키', '고른 뼈 1px 옮기기, 회전 도구면 1° 돌리기 (Shift: 10배)'], ['?', '이 도움말'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['Ctrl+Shift+V', '반대쪽 뼈에 붙여넣기 (앞↔뒤, 왼↔오른)'], ['[ ]', '붓 크기 (가중치·메시 붓)'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
     [['닫기', () => {}]]);
 }
 function versions() {

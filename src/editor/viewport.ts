@@ -14,6 +14,7 @@ import { alongAxis, axisDirs, axisScale } from '../model/axes';
 import { round, type Editor, type Sel } from './state';
 import { hoverPick, nextPick } from '../model/pickcycle';
 import { moveSlotToBone } from './tree';
+import { cancelSetParent, finishSetParent } from './setparent';
 
 const RAD = Math.PI / 180;
 
@@ -234,6 +235,19 @@ export class Viewport {
       c.fillRect(x, y, w, hh); c.strokeRect(x + 0.5, y + 0.5, w, hh); c.setLineDash([]);
     }
     this.drawHover();
+    if (ed.parentPick) {
+      // Set Parent: the bones that will move, and what to do next.
+      for (const n of ed.parentPick) {
+        const b = sk.boneByName.get(n); if (!b) continue;
+        const [x, y] = this.toScreen(b.worldX, b.worldY);
+        c.strokeStyle = '#ff9a3c'; c.lineWidth = 2; c.setLineDash([3, 3]); c.beginPath(); c.arc(x, y, 9, 0, 7); c.stroke(); c.setLineDash([]); c.lineWidth = 1;
+      }
+      const msg = `새 부모 뼈를 누르세요. 옮길 뼈: ${ed.parentPick.length > 3 ? `${ed.parentPick.length}개` : ed.parentPick.join(', ')} (자리는 그대로). Esc로 취소`;
+      c.font = '13px system-ui, sans-serif';
+      const w = c.measureText(msg).width + 16;
+      c.fillStyle = 'rgba(255,154,60,0.92)'; c.fillRect((this.w - w) / 2, 8, w, 24);
+      c.fillStyle = '#1b1e26'; c.fillText(msg, (this.w - w) / 2 + 8, 25);
+    }
     // Mode frame and hint.
     if (ed.mode !== 'setup') { c.strokeStyle = ed.mode === 'animate' ? '#e0544b' : '#3fbf7f'; c.lineWidth = 3; c.strokeRect(1.5, 1.5, this.w - 3, this.h - 3); c.lineWidth = 1; }
     c.fillStyle = '#9aa3b5'; c.font = '12px system-ui, sans-serif';
@@ -447,6 +461,11 @@ export class Viewport {
     const now = performance.now();
     if (now - this.hoverAt < 40 && this.hover && Math.hypot(sx - this.hover.sx, sy - this.hover.sy) < 3) return;
     this.hoverAt = now;
+    if (ed.parentPick) {
+      const b = this.pickList(sx, sy, wx, wy).find((o) => o.sel.kind === 'bone');
+      this.hover = b ? { sel: b.sel, sx, sy } : null;
+      return;
+    }
     const last = this.lastPick, same = !!last && Math.hypot(last.sx - sx, last.sy - sy) < 4;
     const top = hoverPick(this.pickList(sx, sy, wx, wy), ed.sel ? selKey(ed.sel) : null, same);
     this.hover = top ? { sel: top.sel, sx, sy } : null;
@@ -562,6 +581,15 @@ export class Viewport {
 
   private down(e: PointerEvent) {
     this.hover = null;
+    if (this.ed.parentPick && e.button === 0 && !this.spaceDown) {
+      const ed = this.ed;
+      if (ed.mode !== 'setup') { cancelSetParent(ed); return; }
+      const [wx, wy] = this.toWorld(e.offsetX, e.offsetY);
+      const hit = this.pickList(e.offsetX, e.offsetY, wx, wy).find((o) => o.sel.kind === 'bone');
+      if (hit && hit.sel.kind === 'bone') finishSetParent(ed, hit.sel.name);
+      else this.hint = '새 부모가 될 뼈를 누르세요 (Esc로 취소).';
+      return;
+    }
     this.ov.focus();
     this.ov.setPointerCapture(e.pointerId);
     const ed = this.ed, sx = e.offsetX, sy = e.offsetY, [wx, wy] = this.toWorld(sx, sy);

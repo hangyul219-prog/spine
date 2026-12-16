@@ -23,6 +23,7 @@ import { splitPicture } from './splitpicture';
 import { playEvent, soundNames } from './audio';
 import { principalAxis } from '../model/parts';
 import { addShape, pathSlots, refreshPathLengths, vertexCountOf, type ShapeKind } from '../model/shapes';
+import { cancelSetParent, startSetParent } from './setparent';
 import { duplicateDialog } from './duplicate';
 import { addPhysicsTo, applyPreset, chainPhysics, guessPreset, presetOf, PHYSICS_PRESETS, PRESET_KEYS } from '../model/physicsrig';
 
@@ -201,7 +202,8 @@ export class PropsPanel {
       h('div', { class: 'info' }, `월드: x ${b.worldX.toFixed(1)}, y ${b.worldY.toFixed(1)}, 회전 ${b.worldRotationX.toFixed(1)}°`),
       anim ? null : h('div', { class: 'row' },
         d.length ? button('나누기…', () => this.splitDialog(name), { title: '뼈를 길이 방향으로 여러 개로 나눠요 (꼬리, 머리카락, 천)' }) : null,
-        d.parent ? button('복제…', () => duplicateDialog(ed, name), { title: '이 뼈와 아래 뼈·슬롯·그림·제약을 같은 자리에 하나 더 만들어요 (Ctrl+D)' }) : null)));
+        d.parent ? button('복제…', () => duplicateDialog(ed, name), { title: '이 뼈와 아래 뼈·슬롯·그림·제약을 같은 자리에 하나 더 만들어요 (Ctrl+D)' }) : null,
+        d.parent ? button(ed.parentPick ? '부모 고르는 중… (Esc 취소)' : '부모 바꾸기', () => (ed.parentPick ? cancelSetParent(ed) : startSetParent(ed)), { title: '누른 다음 화면이나 트리에서 새 부모 뼈를 누르세요. 여러 뼈를 골랐으면 모두 옮기고, 자리는 그대로예요 (Ctrl+P)' }) : null)));
 
     // With several bones picked, a value typed here goes into every one of them, as in Spine.
     const group = ed.multi.length > 1 && ed.multi.includes(name) ? ed.multi.filter((n) => doc.bones.some((q) => q.name === n)) : [name];

@@ -152,24 +152,6 @@ export function deleteAttachment(doc: SpineDoc, skin: string, slot: string, key:
 }
 
 /** Moves a bone under a new parent without moving it on screen. */
-export function reparentBone(doc: SpineDoc, sk: Skeleton, name: string, parent: string) {
-  if (descendants(doc, name).has(parent)) return false;
-  const b = sk.boneByName.get(name), p = sk.boneByName.get(parent);
-  const bd = doc.bones.find((x) => x.name === name);
-  if (!b || !p || !bd || bd.parent === undefined) return false;
-  const [lx, ly] = p.worldToLocal(b.worldX, b.worldY);
-  const worldRot = b.worldRotationX, pRot = p.worldRotationX;
-  const sx = b.worldScaleX / (p.worldScaleX || 1);
-  const sy = Math.hypot(b.b, b.d) / (Math.hypot(p.b, p.d) || 1);
-  bd.parent = parent;
-  bd.x = r2(lx); bd.y = r2(ly);
-  bd.rotation = r2(((worldRot - pRot + 540) % 360) - 180);
-  if (Math.abs(sx - 1) > 1e-3) bd.scaleX = r3(sx); else delete bd.scaleX;
-  if (Math.abs(sy - 1) > 1e-3) bd.scaleY = r3(sy); else delete bd.scaleY;
-  sortBones(doc);
-  return true;
-}
-
 /** Changes a slot's setup draw order position, keeping animated draw orders the same. */
 export function moveSlot(doc: SpineDoc, name: string, to: number) {
   const slots = doc.slots ?? [];

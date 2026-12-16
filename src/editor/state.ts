@@ -40,6 +40,8 @@ export class Editor {
   sel: Sel = null;
   /** Extra selected bones (shift-click), used for IK creation and weights. */
   multi: string[] = [];
+  /** Set Parent waiting for a click on the new parent: the bones that will move. */
+  parentPick: string[] | null = null;
   /** Bones whose mesh weights the weight tools leave alone (Spine's lock column). */
   weightLocks = new Set<string>();
   /** Soft vertex dragging: points within this many screen pixels of the dragged ones follow with a smooth falloff (0 = off). */
