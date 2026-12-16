@@ -23,6 +23,7 @@ import { splitPicture } from './splitpicture';
 import { playEvent, soundNames } from './audio';
 import { principalAxis } from '../model/parts';
 import { addShape, pathSlots, refreshPathLengths, vertexCountOf, type ShapeKind } from '../model/shapes';
+import { duplicateDialog } from './duplicate';
 import { addPhysicsTo, applyPreset, chainPhysics, guessPreset, presetOf, PHYSICS_PRESETS, PRESET_KEYS } from '../model/physicsrig';
 
 const INHERITS: [Inherit, string][] = [['normal', '전부 물려받기'], ['onlyTranslation', '위치만'], ['noRotationOrReflection', '회전·반전 빼고'], ['noScale', '크기 빼고'], ['noScaleOrReflection', '크기·반전 빼고']];
@@ -198,7 +199,9 @@ export class PropsPanel {
       anim || !d.parent ? null : checkField(`스킨에 넣기${ed.skin ? ` (${ed.skin})` : ''}`, !!ed.skin && ((findSkin(doc, ed.skin)?.bones as string[] | undefined) ?? []).includes(name),
         (v) => { if (!ed.skin) { toast('먼저 오른쪽 스킨 목록에서 스킨을 고르세요. 스킨에 넣은 뼈는 그 스킨일 때만 움직여요.'); ed.emit('ui'); return; } ed.edit('스킨 뼈', () => setSkinBone(doc, name, ed.skin!, v)); }),
       h('div', { class: 'info' }, `월드: x ${b.worldX.toFixed(1)}, y ${b.worldY.toFixed(1)}, 회전 ${b.worldRotationX.toFixed(1)}°`),
-      anim || !(d.length ?? 0) ? null : h('div', { class: 'row' }, button('나누기…', () => this.splitDialog(name), { title: '뼈를 길이 방향으로 여러 개로 나눠요 (꼬리, 머리카락, 천)' }))));
+      anim ? null : h('div', { class: 'row' },
+        d.length ? button('나누기…', () => this.splitDialog(name), { title: '뼈를 길이 방향으로 여러 개로 나눠요 (꼬리, 머리카락, 천)' }) : null,
+        d.parent ? button('복제…', () => duplicateDialog(ed, name), { title: '이 뼈와 아래 뼈·슬롯·그림·제약을 같은 자리에 하나 더 만들어요 (Ctrl+D)' }) : null)));
 
     // With several bones picked, a value typed here goes into every one of them, as in Spine.
     const group = ed.multi.length > 1 && ed.multi.includes(name) ? ed.multi.filter((n) => doc.bones.some((q) => q.name === n)) : [name];

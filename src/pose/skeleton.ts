@@ -816,9 +816,11 @@ export function offsetsFromDrawOrder(setup: string[], order: string[]): { slot: 
   const keep = lisMask(seq);
   const out: { slot: string; offset: number }[] = [];
   order.forEach((n, i) => { if (!keep[i]) out.push({ slot: n, offset: i - setup.indexOf(n) }); });
+  // Spine's runtimes read offsets in setup order and fail on any other order.
+  out.sort((a, b) => setup.indexOf(a.slot) - setup.indexOf(b.slot));
   const fake = setup.map((n, i) => ({ data: { name: n }, index: i }) as unknown as Slot);
   if (drawOrderFromOffsets(fake, out).map((s) => s.data.name).join('\u0000') === order.join('\u0000')) return out;
-  return order.flatMap((n, i) => (setup.indexOf(n) === i ? [] : [{ slot: n, offset: i - setup.indexOf(n) }]));
+  return order.flatMap((n, i) => (setup.indexOf(n) === i ? [] : [{ slot: n, offset: i - setup.indexOf(n) }])).sort((a, b) => setup.indexOf(a.slot) - setup.indexOf(b.slot));
 }
 
 function lisMask(seq: number[]): boolean[] {

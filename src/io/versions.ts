@@ -416,6 +416,9 @@ export function exportJson(doc: SpineDoc, target: ExportVersion, opts: ExportOpt
   }
   const d: any = clone(doc);
   d.skeleton.spine = FULL[target];
+  // Runtimes read draw order offsets in setup order; files saved before that was kept may hold them in any order.
+  const slotAt = new Map<string, number>((d.slots ?? []).map((s: any, i: number) => [s.name, i]));
+  for (const a of Object.values<any>(d.animations ?? {})) for (const k of a.drawOrder ?? []) k.offsets?.sort((x: any, y: any) => (slotAt.get(x.slot) ?? 0) - (slotAt.get(y.slot) ?? 0));
   if (target !== '4.3') {
     // Without the bake, a 4.3 property mapping falls back to the nearest 4.2 behaviour (each mix on its own property).
     const kept = (d.transform ?? []).filter((c: any) => c.map43);
