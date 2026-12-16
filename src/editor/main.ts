@@ -107,6 +107,7 @@ function renderToolbar() {
     ]),
     menu('보기', [
       ['화면 맞추기', fit, 'F'],
+      ['고른 것에 맞추기', () => { if (!vp.focusSelection()) toast('먼저 뼈나 그림을 고르세요.'); }, 'Shift+F'],
       ['성능 보기 (뼈·정점·그리기 횟수·클리핑)…', () => metricsDialog(ed)],
       [(ed.showImages ? '✓ ' : '　') + '이미지', () => { ed.showImages = !ed.showImages; ed.emit('ui'); }],
       [(ed.showBones ? '✓ ' : '　') + '뼈', () => { ed.showBones = !ed.showBones; ed.emit('ui'); }],
@@ -193,7 +194,7 @@ window.addEventListener('keydown', (e) => {
   if (mod) return;
   const tool: Record<string, Tool> = { r: 'rotate', t: 'translate', s: 'scale', h: 'shear', l: 'length', p: 'pose', b: 'create', m: 'mesh', w: 'weights', c: 'rotate', v: 'translate', x: 'scale', n: 'create' };
   if (tool[k]) { ed.tool = tool[k]; ed.emit('tool'); return; }
-  if (k === 'f') { fit(); return; }
+  if (k === 'f') { if (e.shiftKey) { if (!vp.focusSelection()) toast('먼저 뼈나 그림을 고르세요. F는 전체를 맞춰요.'); } else fit(); return; }
   if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); ed.setMode(ed.mode === 'preview' ? 'animate' : 'preview'); return; }
   if (e.key === 'Tab') { e.preventDefault(); ed.setMode(ed.mode === 'setup' ? 'animate' : 'setup'); return; }
   if (e.code === 'Space' && ed.mode === 'preview') { e.preventDefault(); ed.playing = !ed.playing; preview.render(); return; }
@@ -308,7 +309,7 @@ function help() {
       h('li', {}, '파일 > 내보내기에서 게임에 맞는 스파인 버전을 골라요. 다키스트 던전은 전용 메뉴를 써요.')),
     h('h4', {}, '단축키'),
     h('div', { class: 'kbd-list' },
-      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], [', .', '이전 / 다음 프레임'], ['K', '선택한 뼈 키 넣기'], ['F / 빈 곳 더블클릭', '화면 맞추기'], ['Shift+클릭', '여러 개 고르기'], ['마우스 올리기', '누르면 고를 것을 흰 윤곽과 이름으로 미리 보기'], ['같은 자리 다시 클릭', '겹친 것 가운데 그 아래 것 고르기'], ['Ctrl+D', '고른 뼈 복제 (아래 뼈·슬롯·그림까지)'], ['Ctrl+P', '부모 바꾸기: 새 부모 뼈를 누르면 자리는 그대로 옮김 (여러 뼈도)'], ['빈 곳 끌기', '뼈를 상자로 고르기 (Shift: 더하기)'], ['방향키', '고른 뼈 1px 옮기기, 회전 도구면 1° 돌리기 (Shift: 10배)'], ['?', '이 도움말'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['Ctrl+Shift+V', '반대쪽 뼈에 붙여넣기 (앞↔뒤, 왼↔오른)'], ['[ ]', '붓 크기 (가중치·메시 붓)'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
+      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], [', .', '이전 / 다음 프레임'], ['K', '선택한 뼈 키 넣기'], ['F / 빈 곳 더블클릭', '화면 맞추기'], ['Shift+F / 트리 더블클릭', '고른 것에 맞춰 확대'], ['Shift+클릭', '여러 개 고르기'], ['마우스 올리기', '누르면 고를 것을 흰 윤곽과 이름으로 미리 보기'], ['같은 자리 다시 클릭', '겹친 것 가운데 그 아래 것 고르기'], ['Ctrl+D', '고른 뼈 복제 (아래 뼈·슬롯·그림까지)'], ['Ctrl+P', '부모 바꾸기: 새 부모 뼈를 누르면 자리는 그대로 옮김 (여러 뼈도)'], ['빈 곳 끌기', '뼈를 상자로 고르기 (Shift: 더하기)'], ['방향키', '고른 뼈 1px 옮기기, 회전 도구면 1° 돌리기 (Shift: 10배)'], ['?', '이 도움말'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['Ctrl+Shift+V', '반대쪽 뼈에 붙여넣기 (앞↔뒤, 왼↔오른)'], ['[ ]', '붓 크기 (가중치·메시 붓)'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
     [['닫기', () => {}]]);
 }
 function versions() {
@@ -321,7 +322,9 @@ function versions() {
 
 // For automation and debugging from the browser console.
 const b64 = (v: Uint8Array) => { let s = ''; for (let i = 0; i < v.length; i += 0x8000) s += String.fromCharCode(...v.subarray(i, i + 0x8000)); return btoa(s); };
+window.addEventListener('studio-focus', () => { vp.focusSelection(); });
 (window as any).studio = {
+  focusSelection: () => vp.focusSelection(),
   syncImageFolder: () => syncImageFolder(ed),
   ed, vp, tree, props, timeline, preview, images, order,
   importFiles: (files: Record<string, Uint8Array>) => importFromFiles(ed, files, fit),

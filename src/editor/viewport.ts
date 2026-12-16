@@ -14,6 +14,7 @@ import { alongAxis, axisDirs, axisScale } from '../model/axes';
 import { round, type Editor, type Sel } from './state';
 import { hoverPick, nextPick } from '../model/pickcycle';
 import { placeLabels, type Label } from '../model/labels';
+import { easeCam, frameBox } from '../model/frame';
 import { moveSlotToBone } from './tree';
 import { cancelSetParent, finishSetParent } from './setparent';
 
@@ -65,6 +66,11 @@ export class Viewport {
     const loop = (now: number) => {
       const dt = Math.min(0.1, (now - this.last) / 1000);
       this.last = now;
+      if (this.camAnim) {
+        const a = this.camAnim, t = (now - a.start) / a.dur;
+        this.cam = easeCam(a.from, a.to, t);
+        if (t >= 1) this.camAnim = null;
+      }
       if (ed.playing || ed.mode === 'preview') ed.tick(dt);
       else if (ed.sk.physics.length && (ed.mode === 'animate' || ed.shakeLeft > 0)) ed.pose(dt);
       this.draw();
@@ -85,7 +91,39 @@ export class Viewport {
   toWorld(sx: number, sy: number): [number, number] { return [(sx - this.w / 2) / this.cam.zoom + this.cam.x, (this.h / 2 - sy) / this.cam.zoom + this.cam.y]; }
 
   /** Frames the whole skeleton. */
+  /** Zoom to what is picked (Shift+F, or a double-click in the tree), with a short smooth move. False when nothing is picked. */
+  focusSelection(): boolean {
+    const ed = this.ed, sk = ed.sk, doc = ed.doc, sel = ed.sel;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const grow = (x: number, y: number) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); };
+    const slotBox = (s: any) => { if (!s) return; const g = slotGeometry(sk, s) ?? shapeGeometry(sk, s); if (g) for (let i = 0; i < g.verts.length; i += 2) grow(g.verts[i], g.verts[i + 1]); else grow(s.bone.worldX, s.bone.worldY); };
+    const boneBox = (n: string) => {
+      const b = sk.boneByName.get(n); if (!b) return;
+      grow(b.worldX, b.worldY); grow(...b.tip());
+      for (const s of sk.slots) if (s.bone === b) slotBox(s);
+    };
+    if (!sel) return false;
+    if (sel.kind === 'bone') for (const n of ed.multi.length > 1 && ed.multi.includes(sel.name) ? ed.multi : [sel.name]) boneBox(n);
+    else if (sel.kind === 'slot' || sel.kind === 'attachment') slotBox(sk.slotByName.get(sel.kind === 'slot' ? sel.name : sel.slot));
+    else if (sel.kind !== 'skeleton') {
+      const lists: Record<string, any[] | undefined> = { ik: doc.ik, transform: doc.transform as any, path: doc.path as any, physics: doc.physics, slider: doc.slider };
+      const c = lists[sel.kind]?.find((x: any) => x.name === (sel as any).name);
+      if (!c) return false;
+      for (const n of [...(c.bones ?? []), c.bone, c.target].filter(Boolean)) { const b = sk.boneByName.get(n); if (b) { grow(b.worldX, b.worldY); grow(...b.tip()); } }
+      if (sel.kind === 'path' && c.target) slotBox(sk.slotByName.get(c.target));
+    } else return false;
+    if (!isFinite(x0)) return false;
+    this.moveCam(frameBox({ x0, y0, x1, y1 }, this.w, this.h, { pad: 120 }));
+    return true;
+  }
+
+  private camAnim: { from: { x: number; y: number; zoom: number }; to: { x: number; y: number; zoom: number }; start: number; dur: number } | null = null;
+  moveCam(to: { x: number; y: number; zoom: number }, dur = 220) {
+    this.camAnim = { from: { ...this.cam }, to, start: performance.now(), dur };
+  }
+
   fit() {
+    this.camAnim = null;
     const sk = this.ed.sk;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     const grow = (x: number, y: number) => { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); };
@@ -596,6 +634,7 @@ export class Viewport {
     ov.addEventListener('contextmenu', (e) => e.preventDefault());
     ov.addEventListener('wheel', (e) => {
       e.preventDefault();
+      this.camAnim = null;
       const [wx, wy] = this.toWorld(e.offsetX, e.offsetY);
       const f = Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.0015));
       this.cam.zoom = Math.max(0.02, Math.min(40, this.cam.zoom * f));
@@ -629,7 +668,7 @@ export class Viewport {
     const ed = this.ed, sx = e.offsetX, sy = e.offsetY, [wx, wy] = this.toWorld(sx, sy);
     // In preview, a left drag carries the character around so its physics swing (Spine 4.2's preview); other buttons pan.
     if (ed.mode === 'preview' && e.button === 0 && !this.spaceDown && ed.sk.physics.length) { this.drag = { kind: 'pv-move', sx, sy, wx, wy, data: { ...ed.previewOffset } }; ed.previewDrag = true; return; }
-    if (e.button === 1 || e.button === 2 || this.spaceDown || ed.mode === 'preview') { this.drag = { kind: 'pan', sx, sy, wx, wy, data: { ...this.cam } }; return; }
+    if (e.button === 1 || e.button === 2 || this.spaceDown || ed.mode === 'preview') { this.camAnim = null; this.drag = { kind: 'pan', sx, sy, wx, wy, data: { ...this.cam } }; return; }
     if (e.button !== 0) return;
     const tool = ed.tool;
 

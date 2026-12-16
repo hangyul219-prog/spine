@@ -55,6 +55,7 @@ export class TreePanel {
     } else r.append(h('span', { class: 'twisty' }));
     r.append(h('span', { class: 'icon' }, icon), h('span', { class: 'name' }, label));
     if (opts.extra) r.append(h('span', { class: 'extra' }, opts.extra));
+    r.addEventListener('dblclick', (e) => { if (this.ed.parentPick || (e.target as HTMLElement).closest('.twisty,input')) return; this.ed.select(sel); window.dispatchEvent(new CustomEvent('studio-focus')); });
     r.addEventListener('click', (e) => { if (this.ed.parentPick && sel?.kind === 'bone') { finishSetParent(this.ed, sel.name); return; } this.ed.select(sel, (e as MouseEvent).shiftKey); });
     if (opts.drag) {
       r.draggable = true;
