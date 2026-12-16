@@ -14,6 +14,7 @@ import { ddDialog, mediaDialog, exportDialog, importFromFiles, buildAtlas, loose
 import { autosave, loadAutosave } from './project';
 import { button, dialog, h, nameOptions, readFiles, toast } from './ui';
 import { AXES, type Axes } from '../model/axes';
+import { copyPose, pastePose, resetPose } from './posecopy';
 import { deleteVertices } from './meshtools';
 import { mirrorSkeleton } from '../model/mirror';
 import { webPlayerDialog, webPlayerPage } from './webplayer';
@@ -84,6 +85,11 @@ function renderToolbar() {
       ['그림에 사람 뼈대 맞추기…', () => fitArtDialog(ed)],
       ['자동 동작 만들기 (대기, 둘러보기, 걷기, 뛰기, 전투, 공격, 막기, 점프, 앉기, 쓰러지기)…', () => motionDialog(ed)],
       ['공격 궤적 넣기 (무기·주먹이 지나간 빛)…', () => trailDialog(ed)],
+      ['자세 복사 (고른 뼈, 키를 안 골랐을 때 Ctrl+C)', () => { if (copyPose(ed)) lastCopy = 'pose'; }],
+      ['자세 붙여넣기 (Ctrl+V)', () => pastePose(ed)],
+      ['반대쪽에 자세 붙여넣기 (Ctrl+Shift+V)', () => pastePose(ed, true)],
+      ['고른 뼈를 셋업 자세로 (키)', () => resetPose(ed)],
+      null,
       ['캐릭터 좌우 뒤집기 (모든 동작 포함)', () => {
         let notes: string[] = [];
         ed.edit('좌우 뒤집기', () => { notes = mirrorSkeleton(ed.doc).notes; });
@@ -154,6 +160,7 @@ function del() {
   }
   else tree.deleteSel();
 }
+let lastCopy: 'keys' | 'pose' = 'keys';
 window.addEventListener('keydown', (e) => {
   // An open dialog takes the keyboard: Esc closes it, and no editor shortcut runs underneath it.
   const modal = document.querySelector('.modal-back');
@@ -168,8 +175,9 @@ window.addEventListener('keydown', (e) => {
   if (mod && k === 'e') { e.preventDefault(); exportDialog(ed); return; }
   if (mod && k === 'f') { e.preventDefault(); findReplaceDialog(ed); return; }
   if (mod && k === 'n') { e.preventDefault(); newProject(ed); return; }
-  if (mod && k === 'c') { if (ed.selKeys.size) { e.preventDefault(); timeline.copyKeys(); } return; }
-  if (mod && k === 'v') { e.preventDefault(); timeline.pasteKeys(e.shiftKey); return; }
+  // Ctrl+C copies the picked keys, or with no keys picked the picked bones' pose (as in Spine); Ctrl+V pastes what was copied last.
+  if (mod && k === 'c') { e.preventDefault(); if (ed.selKeys.size) { timeline.copyKeys(); lastCopy = 'keys'; } else if (ed.mode !== 'preview' && copyPose(ed)) lastCopy = 'pose'; return; }
+  if (mod && k === 'v') { e.preventDefault(); if (lastCopy === 'pose' && ed.mode !== 'preview') pastePose(ed, e.shiftKey); else timeline.pasteKeys(e.shiftKey); return; }
   if (mod && k === 'a' && ed.mode === 'animate') { e.preventDefault(); timeline.selectAll(); return; }
   if (mod && k === 'h') { e.preventDefault(); ed.showAll(); return; }
   if (mod) return;
