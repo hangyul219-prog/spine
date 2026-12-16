@@ -12,6 +12,7 @@ import { soundPeaks } from './audio';
 import { onset, peakBetween } from '../model/waveform';
 import { deleteAnimation, renameAnimation } from '../model/ops';
 import { inFolder, splitFolder } from '../model/folders';
+import { makeRange, type PlayRange } from '../model/playrange';
 import { filterOn, filterTimelines, KEY_KINDS, type KeyKind } from '../model/keyfilter';
 
 const NAMES: Record<string, string> = {
@@ -32,7 +33,7 @@ export class TimelinePanel {
   private rows: { label: string; path?: string; owner?: string; ref?: TimelineRef; head?: boolean }[] = [];
   private zoom = 8; // pixels per frame
   private scroll = 0; // frames
-  private drag: null | { kind: 'scrub' | 'move' | 'box' | 'scaleL' | 'scaleR'; x0: number; y0: number; frames0: number; moved: boolean; x1?: number; y1?: number } = null;
+  private drag: null | { kind: 'scrub' | 'move' | 'box' | 'scaleL' | 'scaleR' | 'range' | 'rangeA' | 'rangeB'; x0: number; y0: number; frames0: number; moved: boolean; x1?: number; y1?: number } = null;
   private collapsed = new Set<string>();
   private area: HTMLElement;
   graph: GraphView;
@@ -78,6 +79,7 @@ export class TimelinePanel {
       button('▶|', () => ed.setTime(ed.time + 1 / ed.fps), { title: '다음 프레임 (.)' }),
       h('span', { class: 'tl-frame' }, `${frame} / ${total}`),
       button(ed.loop ? '반복 켬' : '반복 끔', () => { ed.loop = !ed.loop; ed.emit('ui'); }),
+      this.rangeButton(),
       selectSpeed(ed),
       button(ed.onion ? '잔상 켬' : '잔상 끔', () => { ed.onion = !ed.onion; ed.emit('ui'); }, { title: '앞뒤 프레임을 흐리게 겹쳐 보여요' }),
       button('⚙', () => this.ghostDialog(), { title: '잔상 설정: 앞뒤 개수, 간격, 키에서만, 색' }),
@@ -148,11 +150,31 @@ export class TimelinePanel {
     this.renderBar();
   }
 
+  /** Play range button: shows the range and clears it, or makes one from the picked keys. */
+  private rangeButton() {
+    const ed = this.ed, r = ed.range, fps = ed.fps;
+    if (r) return button(`구간 ${Math.round(r.a * fps)}–${Math.round(r.b * fps)} ✕`, () => this.setRange(null), { class: 'on', title: '재생 구간을 지워요. 눈금자에서 Shift+끌기로 다시 정하고, 구간 양 끝은 눈금자에서 끌어 옮겨요.' });
+    return button('구간', () => {
+      const span = this.selSpan();
+      if (span && span.hi > span.lo) this.setRange(makeRange(ed.anim!, span.lo, span.hi, fps));
+      else toast('눈금자에서 Shift를 누른 채 끌면 그 구간만 되풀이해 재생해요. 키를 여러 개 고르고 누르면 그 키들 사이가 구간이 돼요.', 5000);
+    }, { disabled: !ed.current, title: '재생 구간: 이 구간만 되풀이해 재생해요 (스파인의 반복 구간). 눈금자에서 Shift+끌기로도 정해요.' });
+  }
+
+  private setRange(r: PlayRange | null) {
+    const ed = this.ed;
+    ed.playRange = r;
+    if (r && ed.playing && (ed.time < r.a || ed.time > r.b)) ed.time = r.a;
+    ed.emit('ui'); this.draw();
+  }
+
   togglePlay() {
     const ed = this.ed;
     if (ed.mode !== 'animate') ed.setMode('animate');
     if (!ed.current) return;
-    if (!ed.playing && ed.duration > 0 && ed.time >= ed.duration - 1e-6) ed.time = 0;
+    const r = ed.range;
+    if (!ed.playing && r && (ed.time < r.a - 1e-6 || ed.time >= r.b - 1e-6)) ed.time = r.a;
+    else if (!ed.playing && ed.duration > 0 && ed.time >= ed.duration - 1e-6) ed.time = 0;
     ed.playing = !ed.playing;
     if (!ed.playing) ed.setTime(ed.time);
     ed.sk.resetPhysics();
@@ -294,6 +316,13 @@ export class TimelinePanel {
       if (major) { g.fillStyle = '#b8bdc9'; g.fillText(String(f), x + 3, 9); }
       g.fillStyle = 'rgba(255,255,255,0.03)'; g.fillRect(Math.round(x), RULER, 1, hgt);
     }
+    // Play range: a band on the ruler with handles, and the rest of the rows dimmed.
+    const pr = ed.range;
+    if (pr) {
+      const xa = fx(pr.a * fps), xb = fx(pr.b * fps);
+      g.fillStyle = 'rgba(95,179,255,0.28)'; g.fillRect(xa, 0, xb - xa, RULER);
+      g.fillStyle = '#5fb3ff'; g.fillRect(xa - 1, 0, 3, RULER); g.fillRect(xb - 1, 0, 3, RULER);
+    }
     // End of animation.
     if (dur > 0) { g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(fx(dur), RULER, w, hgt); }
     // Rows.
@@ -342,6 +371,7 @@ export class TimelinePanel {
         }
       }
     }
+    if (pr) { const xa = fx(pr.a * fps), xb = fx(pr.b * fps); g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(0, RULER, Math.max(0, xa), hgt); g.fillRect(xb, RULER, w, hgt); }
     // Playhead.
     const px = fx(ed.time * fps);
     g.fillStyle = '#ff5a5a'; g.fillRect(Math.round(px), 0, 1.5, hgt);
@@ -416,6 +446,15 @@ export class TimelinePanel {
       if (!ed.current) return;
       c.setPointerCapture(e.pointerId);
       const x = e.offsetX, y = e.offsetY;
+      if (y < RULER) {
+        const r = ed.range, fps = ed.fps;
+        if (r && !e.shiftKey) {
+          const xa = (r.a * fps - this.scroll) * this.zoom + 8, xb = (r.b * fps - this.scroll) * this.zoom + 8;
+          if (Math.abs(x - xb) <= 5) { this.drag = { kind: 'rangeB', x0: x, y0: y, frames0: 0, moved: false }; return; }
+          if (Math.abs(x - xa) <= 5) { this.drag = { kind: 'rangeA', x0: x, y0: y, frames0: 0, moved: false }; return; }
+        }
+        if (e.shiftKey) { this.drag = { kind: 'range', x0: x, y0: y, frames0: 0, moved: false }; return; }
+      }
       if (y < RULER) { this.drag = { kind: 'scrub', x0: x, y0: y, frames0: 0, moved: false }; ed.playing = false; ed.setTime(Math.max(0, Math.round(this.frameAt(x))) / ed.fps); return; }
       const span = this.selSpan();
       if (span) {
@@ -443,6 +482,14 @@ export class TimelinePanel {
     c.addEventListener('pointermove', (e) => {
       const d = this.drag; if (!d) return;
       const x = e.offsetX, y = e.offsetY;
+      if (d.kind === 'range' || d.kind === 'rangeA' || d.kind === 'rangeB') {
+        const t = Math.max(0, Math.min(ed.duration, Math.round(this.frameAt(x)) / ed.fps));
+        const r = ed.range;
+        const from = d.kind === 'range' ? Math.max(0, Math.round(this.frameAt(d.x0)) / ed.fps) : d.kind === 'rangeA' ? r!.b : r!.a;
+        const next = makeRange(ed.anim!, from, t, ed.fps);
+        if (next) { ed.playRange = next; d.moved = true; this.draw(); }
+        return;
+      }
       if (d.kind === 'scrub') { ed.setTime(Math.max(0, Math.round(this.frameAt(x))) / ed.fps); return; }
       if (d.kind === 'box') { d.x1 = x; d.y1 = y; d.moved = true; this.draw(); return; }
       if (d.kind === 'scaleL' || d.kind === 'scaleR') { const df = Math.round((x - d.x0) / this.zoom); if (df !== d.frames0) { d.frames0 = df; d.moved = true; this.draw(); } return; }
@@ -462,6 +509,7 @@ export class TimelinePanel {
         }
         ed.emit('keys');
       }
+      if ((d.kind === 'range' || d.kind === 'rangeA' || d.kind === 'rangeB') && d.moved) { this.setRange(ed.playRange); return; }
       if (d.kind === 'move' && d.moved && d.frames0) this.moveSelected(d.frames0 / ed.fps);
       if ((d.kind === 'scaleL' || d.kind === 'scaleR') && d.moved && d.frames0) {
         const span = this.selSpan();

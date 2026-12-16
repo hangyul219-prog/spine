@@ -1,6 +1,7 @@
 // Editor state: the document, images, selection, mode, time, and undo history.
 
 import { eventsBetween, playEvent } from './audio';
+import { activeRange, advance, type PlayRange } from '../model/playrange';
 import { newDoc, defaultSkin, type AnimationData, type SpineDoc } from '../model/doc';
 import { prune, setKey, steppedAnimation } from '../model/keys';
 import { Skeleton, animationDuration, applyAnimation } from '../pose/skeleton';
@@ -54,6 +55,9 @@ export class Editor {
   time = 0;
   playing = false;
   loop = true;
+  /** Play range on the ruler (Spine's loop range): playback stays inside it. Kept per animation, not saved. */
+  playRange: PlayRange | null = null;
+  get range() { return activeRange(this.playRange, this.anim, this.duration); }
   speed = 1;
   onion = false;
   /** Ghosting (onion skin): how many ghosts before/after, frames apart, at keys only, colors and opacity. */
@@ -457,12 +461,12 @@ export class Editor {
   tick(dt: number) {
     if (this.mode === 'preview') { if (this.playing) this.pose(dt * this.speed); else this.pose(this.previewMoving ? dt : 0, false); if (this.playing) this.emit('time'); return; }
     if (!this.playing || !this.current) { this.pose(dt); return; }
-    let t = this.time + dt * this.speed;
-    const dur = this.duration, from = this.time;
-    if (dur <= 0) t = 0;
-    else if (t > dur) { if (this.loop) { t %= dur; this.sk.resetPhysics(); } else { t = dur; this.playing = false; } }
-    this.time = t;
-    for (const k of eventsBetween(this.current.events, from, t, dur)) playEvent(this.doc.events?.[k.name], k);
+    const dur = this.duration;
+    const step = advance(this.time, dt * this.speed, dur, this.loop, this.range);
+    if (step.wrapped) this.sk.resetPhysics();
+    if (step.stopped) this.playing = false;
+    this.time = step.t;
+    for (const [a, b] of step.spans) for (const k of eventsBetween(this.current.events, a, b, dur)) playEvent(this.doc.events?.[k.name], k);
     this.pose(dt * this.speed);
     this.emit('time');
   }
