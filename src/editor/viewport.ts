@@ -11,7 +11,8 @@ import { compensator } from './compensate';
 import { addVertexAt, featherAt, lockedBones, sculptPoints } from './meshtools';
 import { neighbours } from '../model/weights';
 import { alongAxis, axisDirs, axisScale } from '../model/axes';
-import { round, type Editor } from './state';
+import { round, type Editor, type Sel } from './state';
+import { nextPick } from '../model/pickcycle';
 import { moveSlotToBone } from './tree';
 
 const RAD = Math.PI / 180;
@@ -34,6 +35,8 @@ export class Viewport {
   /** Start of a bone made by two clicks, waiting for the tip. */
   /** Set when a press on empty space began a drag of the selected bone; a click without moving clears the selection instead. */
   private clearOnClick = false;
+  private lastPick: { sx: number; sy: number } | null = null;
+  private pendingPick: { list: { key: string; sel: NonNullable<Sel> }[]; before: string | null; same: boolean } | null = null;
   pendingBone: { parent: string; wx: number; wy: number; adopt?: string | null } | null = null;
   brush = { size: 40, strength: 0.08, add: true, mode: 'paint' as 'paint' | 'feather' };
   hint = '';
@@ -409,6 +412,30 @@ export class Viewport {
     return best;
   }
 
+  /** Every bone near the cursor, nearest first. */
+  pickBones(sx: number, sy: number): Bone[] {
+    const out: [Bone, number][] = [];
+    for (const b of this.ed.sk.bones) {
+      if (this.ed.hiddenBones.has(b.data.name) || this.ed.boneLocked(b.data.name)) continue;
+      const [x, y] = this.toScreen(b.worldX, b.worldY), [tx, ty] = this.toScreen(...b.tip());
+      const d = Math.min(distToSegment(sx, sy, x, y, tx, ty), Math.hypot(sx - x, sy - y) - 2);
+      if (d < 8) out.push([b, d]);
+    }
+    return out.sort((a, c) => a[1] - c[1]).map((o) => o[0]);
+  }
+
+  /** What a click here can pick, top first, as selection keys: bones, then a shape's edge, then pictures. */
+  pickList(sx: number, sy: number, wx: number, wy: number): { key: string; sel: NonNullable<Sel> }[] {
+    const ed = this.ed, out: { key: string; sel: NonNullable<Sel> }[] = [];
+    const add = (sel: NonNullable<Sel>) => { const key = selKey(sel); if (!out.some((o) => o.key === key)) out.push({ key, sel }); };
+    if (ed.showBones) for (const b of this.pickBones(sx, sy)) add({ kind: 'bone', name: b.data.name });
+    for (const g of [this.pickShape(sx, sy), ...this.pickSlots(wx, wy)]) {
+      if (!g) continue;
+      add(ed.mode === 'animate' ? { kind: 'bone', name: g.slot.bone.data.name } : { kind: 'attachment', slot: g.slot.data.name, name: g.key });
+    }
+    return out;
+  }
+
   pickBone(sx: number, sy: number): Bone | null {
     let best: Bone | null = null, bd = 8;
     for (const b of this.ed.sk.bones) {
@@ -444,7 +471,12 @@ export class Viewport {
   }
 
   pickSlot(wx: number, wy: number): Geo | null {
-    const sk = this.ed.sk;
+    return this.pickSlots(wx, wy, true)[0] ?? null;
+  }
+
+  /** Pictures under the cursor where they aren't clear, top of the draw order first. */
+  pickSlots(wx: number, wy: number, first = false): Geo[] {
+    const sk = this.ed.sk, out: Geo[] = [];
     for (let i = sk.drawOrder.length - 1; i >= 0; i--) {
       if (this.ed.hiddenSlots.has(sk.drawOrder[i].data.name)) continue;
       const g = slotGeometry(sk, sk.drawOrder[i]);
@@ -452,12 +484,12 @@ export class Viewport {
       const uv = uvAt(g, wx, wy);
       if (!uv) continue;
       const img = this.ed.images.get(g.image);
-      if (!img) return g;
+      if (!img) { out.push(g); if (first) break; continue; }
       const px = Math.floor(uv[0] * img.w), py = Math.floor(uv[1] * img.h);
       const a = img.canvas.getContext('2d', { willReadFrequently: true })!.getImageData(Math.max(0, Math.min(img.w - 1, px)), Math.max(0, Math.min(img.h - 1, py)), 1, 1).data[3];
-      if (a > 12) return g;
+      if (a > 12) { out.push(g); if (first) break; }
     }
-    return null;
+    return out;
   }
 
   // ---------- input ----------
@@ -479,7 +511,8 @@ export class Viewport {
     ov.addEventListener('pointermove', (e) => this.move(e));
     ov.addEventListener('pointerup', (e) => this.up(e));
     ov.addEventListener('pointercancel', () => { if (this.drag) { if (this.drag.kind === 'pv-move') this.ed.previewDrag = false; else this.ed.cancel(); this.drag = null; } });
-    ov.addEventListener('dblclick', () => this.fit());
+    // Double-click on empty space fits the view; on a part, two quick clicks walk down through what overlaps there.
+    ov.addEventListener('dblclick', (e) => { const [wx, wy] = this.toWorld(e.offsetX, e.offsetY); if (this.ed.mode === 'preview' || !this.pickList(e.offsetX, e.offsetY, wx, wy).length) this.fit(); });
   }
 
   private down(e: PointerEvent) {
@@ -532,7 +565,10 @@ export class Viewport {
       return;
     }
 
-    // Pick: bone first (if bones are shown), then attachments.
+    // Pick: bone first (if bones are shown), then attachments. A click in the same place as the last one picks
+    // what lies under the current pick instead (checked on release, so pressing to drag still drags).
+    const last = this.lastPick, list = this.pickList(sx, sy, wx, wy);
+    this.pendingPick = !e.shiftKey ? { list, before: ed.sel ? selKey(ed.sel) : null, same: !!last && Math.hypot(last.sx - sx, last.sy - sy) < 4 } : null;
     const bone = ed.showBones ? this.pickBone(sx, sy) : null;
     const curBone = ed.sel?.kind === 'bone' ? ed.sk.boneByName.get(ed.sel.name) : null;
     const axisHit = curBone && !e.shiftKey ? this.axisAt(sx, sy) : null;
@@ -583,6 +619,8 @@ export class Viewport {
         ed.begin();
       }
     }
+    // Nothing to drag (a mesh, say): still note the click, so a second click here can pick what lies under it.
+    if (!this.drag && this.pendingPick) this.drag = { kind: 'click', sx, sy, wx, wy, data: null };
   }
 
   private move(e: PointerEvent) {
@@ -596,6 +634,7 @@ export class Viewport {
       this.ov.style.cursor = ax ? 'pointer' : '';
       return;
     }
+    if (d.kind === 'click') return;
     // Dragging a move arrow: only the part of the drag along the arrow counts.
     if (d.kind === 'translate' && d.data?.axis) { const [ox, oy] = alongAxis(wx - d.wx, wy - d.wy, d.data.axis.dir); wx = d.wx + ox; wy = d.wy + oy; }
     const ed = this.ed;
@@ -881,7 +920,22 @@ export class Viewport {
     const d = this.drag;
     this.drag = null;
     const clear = this.clearOnClick; this.clearOnClick = false;
-    if (!d) return;
+    const pp = this.pendingPick; this.pendingPick = null;
+    const clicked = !!pp && !!d && Math.hypot(e.offsetX - d.sx, e.offsetY - d.sy) < 4 && !['pan', 'pv-move', 'bonebox', 'box', 'create'].includes(d.kind);
+    // Only a plain click marks the place; after a drag, the next click there starts from the top again.
+    this.lastPick = clicked && d ? { sx: d.sx, sy: d.sy } : null;
+    if (clicked && pp.list.length > 1 && !pp.same) this.hint = `여기 ${pp.list.length}개가 겹쳐 있어요. 같은 자리를 다시 누르면 그 아래 것을 골라요.`;
+    else if (clicked && pp.list.length <= 1 && this.hint.startsWith('여기 ')) this.hint = '';
+    if (clicked && pp.same && pp.list.length > 1) {
+      const keys = pp.list.map((o) => o.key), i = nextPick(keys, pp.before, true);
+      if (pp.before !== null && keys.includes(pp.before)) {
+        this.ed.cancel();
+        this.ed.select(pp.list[i].sel);
+        this.hint = `여기 겹친 ${pp.list.length}개 가운데 ${i + 1}번째: ${selLabel(pp.list[i].sel)}. 같은 자리를 다시 누르면 그 아래 것을 골라요.`;
+        return;
+      }
+    }
+    if (!d || d.kind === 'click') return;
     const ed = this.ed;
     const [wx, wy] = this.toWorld(e.offsetX, e.offsetY);
     if (d.kind === 'pan') return;
@@ -952,3 +1006,13 @@ function parseColorSafe(hex: string | undefined, def: number[]): number[] {
   return [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
 }
 
+
+/** One key for a selection, to tell picks apart. */
+export function selKey(s: NonNullable<Sel>): string {
+  return s.kind === 'attachment' ? `att:${s.slot}/${s.name}` : `${s.kind}:${(s as any).name ?? ''}`;
+}
+
+/** How a pick reads in the hint. */
+function selLabel(s: NonNullable<Sel>): string {
+  return s.kind === 'bone' ? `뼈 ${s.name}` : s.kind === 'attachment' ? `그림 ${s.name} (슬롯 ${s.slot})` : String((s as any).name ?? s.kind);
+}
