@@ -16,6 +16,7 @@ import { fillDDMotions } from '../model/humanoid';
 import { canvasToPng, drawPages, entryFromCanvas, sameImages } from './images';
 import { importFiles, saveProject } from './project';
 import type { Editor } from './state';
+import { parseScales, scaleSuffix } from '../model/scales';
 import { button, checkField, dialog, download, h, numField, pickFiles, readFiles, selectField, textField, toast } from './ui';
 
 export async function importFromFiles(ed: Editor, files: Record<string, Uint8Array>, onFit: () => void) {
@@ -200,7 +201,7 @@ export async function unpackDialog(ed: Editor) {
 
 export async function exportDialog(ed: Editor) {
   const st = { version: '4.2' as ExportVersion, format: 'json', pretty: true, atlas: true, max: 2048, padding: 2, pot: false, bake: true, name: safe(ed.projectName),
-    scale: 1, trim: true, pma: false, filter: 'Linear' as AtlasOptions['filter'], rotate: true, alias: true, bleed: true, loose: false };
+    scale: 1, trim: true, pma: false, filter: 'Linear' as AtlasOptions['filter'], rotate: true, alias: true, bleed: true, loose: false, more: '' };
   const binaryOk = (v: string) => (SKEL_VERSIONS as readonly string[]).includes(v);
   const fmtRow = h('div');
   const renderFmt = () => {
@@ -221,6 +222,7 @@ export async function exportDialog(ed: Editor) {
     h('div', { class: 'pair' },
       selectField('이미지 배율', String(st.scale), [['1', '100%'], ['0.75', '75%'], ['0.5', '50%'], ['0.25', '25%']], (v) => { st.scale = +v; }),
       selectField('필터', st.filter, [['Linear', '부드럽게 (Linear)'], ['MipMapLinearLinear', '밉맵 (멀리서도 깔끔)'], ['Nearest', '픽셀 그대로 (Nearest)']], (v) => { st.filter = v as AtlasOptions['filter']; })),
+    textField('더 작은 아틀라스도 함께 (배율을 쉼표로, 예: 0.5, 0.25)', st.more, (v) => { st.more = v; }),
     checkField('투명한 테두리 잘라내기 (메시가 쓰는 이미지는 그대로)', st.trim, (v) => { st.trim = v; }),
     checkField('미리 곱한 알파 (PMA, 4.x)', st.pma, (v) => { st.pma = v; }),
     checkField('2의 거듭제곱 크기', st.pot, (v) => { st.pot = v; }),
@@ -241,9 +243,19 @@ export async function exportDialog(ed: Editor) {
       } else files[`${st.name}.json`] = JSON.stringify(json, null, st.pretty ? 2 : undefined);
       if (st.atlas) {
         const style = st.version.startsWith('4') ? '4' : '2';
-        const a = await buildAtlas(ed, st.name, style, { max: st.max, padding: st.padding, pot: st.pot, scale: st.scale, trim: st.trim, pma: st.pma && style === '4', filter: st.filter, rotate: st.rotate, alias: st.alias, bleed: st.bleed });
+        const opts = { max: st.max, padding: st.padding, pot: st.pot, scale: st.scale, trim: st.trim, pma: st.pma && style === '4', filter: st.filter, rotate: st.rotate, alias: st.alias, bleed: st.bleed };
+        const a = await buildAtlas(ed, st.name, style, opts);
         Object.assign(files, a.files);
+        // Spine's packer scales: the same skeleton with a smaller atlas beside it (name@0.5x.atlas), for smaller screens.
+        const more = parseScales(st.more, st.scale), extra: string[] = [];
+        for (const k of more.scales) {
+          const b = await buildAtlas(ed, st.name + scaleSuffix(k), style, { ...opts, scale: k });
+          Object.assign(files, b.files);
+          extra.push(`${st.name}${scaleSuffix(k)}.atlas (${b.sizes.join(', ')})`);
+        }
+        if (more.bad.length) warnings.push(`배율로 읽지 못한 값은 뺐어요 (0.05~1 사이 숫자나 %만 돼요): ${more.bad.join(', ')}`);
         atlasInfo = ` 아틀라스 ${a.pages}장 (${a.sizes.join(', ')})${a.trimmed ? `, 테두리 잘라낸 이미지 ${a.trimmed}개` : ''}${a.rotated ? `, 돌려 넣은 이미지 ${a.rotated}개` : ''}${a.aliased ? `, 한 번만 넣은 같은 그림 ${a.aliased}개` : ''}${st.scale !== 1 ? `, 배율 ${st.scale * 100}%` : ''}.`;
+        if (extra.length) atlasInfo += ` 작은 아틀라스도 함께 넣었어요: ${extra.join(', ')}.`;
         if (st.pma && style !== '4') warnings.push('PMA 표시는 4.x 아틀라스에만 들어가요. 이 버전에서는 PMA를 쓰지 않았어요.');
         if (a.missing.length) warnings.push(`그림이 없는 이미지 ${a.missing.length}개는 아틀라스에서 뺐어요: ${a.missing.slice(0, 5).join(', ')}${a.missing.length > 5 ? ' …' : ''}`);
       }
