@@ -13,6 +13,7 @@ import { neighbours } from '../model/weights';
 import { alongAxis, axisDirs, axisScale } from '../model/axes';
 import { round, type Editor, type Sel } from './state';
 import { hoverPick, nextPick } from '../model/pickcycle';
+import { placeLabels, type Label } from '../model/labels';
 import { moveSlotToBone } from './tree';
 import { cancelSetParent, finishSetParent } from './setparent';
 
@@ -189,6 +190,7 @@ export class Viewport {
     const g = this.selectedMeshGeo();
     if (g && (ed.showMesh || ed.tool === 'mesh' || ed.tool === 'weights')) this.drawMesh(g);
     if (ed.showBones) this.drawBones();
+    if (ed.showBoneNames || ed.showSlotNames) this.drawNames();
     // IK lines.
     for (const k of sk.ik) {
       const last = k.bones[k.bones.length - 1];
@@ -367,6 +369,38 @@ export class Viewport {
   weightBoneIndex(): number {
     const name = this.ed.multi[this.ed.multi.length - 1];
     return name ? this.ed.sk.boneByName.get(name)?.index ?? -1 : -1;
+  }
+
+  /** Bone and slot names, picked ones always, the rest wherever they don't cover another name. */
+  private drawNames() {
+    const ed = this.ed, sk = ed.sk, c = this.ctx;
+    c.font = '11px system-ui, sans-serif';
+    const items: (Label & { text: string; color: string })[] = [];
+    const selBone = ed.sel?.kind === 'bone' ? ed.sel.name : null;
+    const selSlot = ed.sel?.kind === 'slot' ? ed.sel.name : ed.sel?.kind === 'attachment' ? ed.sel.slot : null;
+    if (ed.showBoneNames && ed.showBones) for (const b of sk.bones) {
+      const n = b.data.name;
+      if (ed.hiddenBones.has(n)) continue;
+      const [x, y] = this.toScreen(b.worldX, b.worldY), [tx, ty] = this.toScreen(...b.tip());
+      const long = Math.hypot(tx - x, ty - y) > 24;
+      const px = long ? (x + tx) / 2 : x + 6, py = long ? (y + ty) / 2 : y - 6;
+      const w = c.measureText(n).width + 6, picked = n === selBone || ed.multi.includes(n);
+      items.push({ x: px - (long ? w / 2 : 0), y: py - 14, w, h: 14, must: picked, order: items.length, text: n, color: picked ? '#5fb3ff' : '#d6dbe5' });
+    }
+    if (ed.showSlotNames) for (let i = sk.drawOrder.length - 1; i >= 0; i--) {
+      const s = sk.drawOrder[i], g = slotGeometry(sk, s) ?? shapeGeometry(sk, s);
+      if (!g || !g.verts.length) continue;
+      let mx = 0, my = 0; const n = g.verts.length / 2;
+      for (let k = 0; k < n; k++) { mx += g.verts[k * 2]; my += g.verts[k * 2 + 1]; }
+      const [x, y] = this.toScreen(mx / n, my / n), w = c.measureText(s.data.name).width + 6, picked = s.data.name === selSlot;
+      items.push({ x: x - w / 2, y: y - 7, w, h: 14, must: picked, order: 10000 + items.length, text: s.data.name, color: picked ? '#5fb3ff' : '#9fe0b0' });
+    }
+    for (const i of placeLabels(items)) {
+      const l = items[i];
+      if (l.x > this.w || l.y > this.h || l.x + l.w < 0 || l.y + l.h < 0) continue;
+      c.fillStyle = 'rgba(16,18,24,0.72)'; c.fillRect(l.x, l.y, l.w, l.h);
+      c.fillStyle = l.color; c.fillText(l.text, l.x + 3, l.y + 11);
+    }
   }
 
   private drawBones() {

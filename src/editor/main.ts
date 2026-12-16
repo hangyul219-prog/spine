@@ -109,6 +109,8 @@ function renderToolbar() {
       [(ed.showImages ? '✓ ' : '　') + '이미지', () => { ed.showImages = !ed.showImages; ed.emit('ui'); }],
       [(ed.showBones ? '✓ ' : '　') + '뼈', () => { ed.showBones = !ed.showBones; ed.emit('ui'); }],
       [(ed.showMesh ? '✓ ' : '　') + '메시 선', () => { ed.showMesh = !ed.showMesh; ed.emit('ui'); }],
+      [(ed.showBoneNames ? '✓ ' : '　') + '뼈 이름', () => { ed.showBoneNames = !ed.showBoneNames; ed.emit('ui'); }],
+      [(ed.showSlotNames ? '✓ ' : '　') + '슬롯 이름', () => { ed.showSlotNames = !ed.showSlotNames; ed.emit('ui'); }],
       [(ed.onion ? '✓ ' : '　') + '잔상', () => { ed.onion = !ed.onion; ed.emit('ui'); }],
       [(ed.reference?.show ? '✓ ' : '　') + '밑그림', () => { if (ed.reference) referenceDialog(ed, ed.reference.image); else toast('이미지 창에서 그림을 오른쪽 클릭해 밑그림으로 까세요.'); }],
     ]),

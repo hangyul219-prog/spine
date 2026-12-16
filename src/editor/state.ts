@@ -79,6 +79,9 @@ export class Editor {
   showImages = true;
   showBones = true;
   showMesh = true;
+  /** Names in the viewport, as Spine's Names option: bones, and the slots that show something. */
+  showBoneNames = false;
+  showSlotNames = false;
   skin: string | null = null;
   /** Selected keys in the dopesheet: "group|owner|name|skin|att@time". */
   selKeys = new Set<string>();
