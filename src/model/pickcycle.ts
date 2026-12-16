@@ -14,3 +14,11 @@ export function nextPick(list: string[], current: string | null, samePlace: bool
 export function uniqueKeys(keys: string[]) {
   return keys.filter((k, i) => keys.indexOf(k) === i);
 }
+
+/** What to light up under the cursor before a click: exactly what a click there would pick, or nothing when that is
+ *  already picked. */
+export function hoverPick<T extends { key: string }>(list: T[], selected: string | null, samePlace = false): T | null {
+  const i = nextPick(list.map((o) => o.key), selected, samePlace);
+  const it = i < 0 ? null : list[i];
+  return it && it.key !== selected ? it : null;
+}

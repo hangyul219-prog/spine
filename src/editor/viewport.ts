@@ -12,7 +12,7 @@ import { addVertexAt, featherAt, lockedBones, sculptPoints } from './meshtools';
 import { neighbours } from '../model/weights';
 import { alongAxis, axisDirs, axisScale } from '../model/axes';
 import { round, type Editor, type Sel } from './state';
-import { nextPick } from '../model/pickcycle';
+import { hoverPick, nextPick } from '../model/pickcycle';
 import { moveSlotToBone } from './tree';
 
 const RAD = Math.PI / 180;
@@ -42,6 +42,9 @@ export class Viewport {
   hint = '';
   /** The move or scale arrow under the mouse (0 = X, 1 = Y), drawn brighter. */
   private hoverAxis = -1;
+  /** What a click at the cursor would pick, shown before you press, the way Spine lights it up. */
+  private hover: { sel: NonNullable<Sel>; sx: number; sy: number } | null = null;
+  private hoverAt = 0;
   private last = performance.now();
 
   constructor(private ed: Editor) {
@@ -230,6 +233,7 @@ export class Viewport {
       const x = Math.min(d.sx, this.mouse.x), y = Math.min(d.sy, this.mouse.y), w = Math.abs(this.mouse.x - d.sx), hh = Math.abs(this.mouse.y - d.sy);
       c.fillRect(x, y, w, hh); c.strokeRect(x + 0.5, y + 0.5, w, hh); c.setLineDash([]);
     }
+    this.drawHover();
     // Mode frame and hint.
     if (ed.mode !== 'setup') { c.strokeStyle = ed.mode === 'animate' ? '#e0544b' : '#3fbf7f'; c.lineWidth = 3; c.strokeRect(1.5, 1.5, this.w - 3, this.h - 3); c.lineWidth = 1; }
     c.fillStyle = '#9aa3b5'; c.font = '12px system-ui, sans-serif';
@@ -436,6 +440,46 @@ export class Viewport {
     return out;
   }
 
+  /** Works out what is under the cursor at most every 40 ms, so a big rig stays smooth. */
+  private updateHover(sx: number, sy: number, wx: number, wy: number, off: boolean) {
+    const ed = this.ed;
+    if (off || ed.mode === 'preview' || !HOVER_TOOLS.has(ed.tool)) { this.hover = null; return; }
+    const now = performance.now();
+    if (now - this.hoverAt < 40 && this.hover && Math.hypot(sx - this.hover.sx, sy - this.hover.sy) < 3) return;
+    this.hoverAt = now;
+    const last = this.lastPick, same = !!last && Math.hypot(last.sx - sx, last.sy - sy) < 4;
+    const top = hoverPick(this.pickList(sx, sy, wx, wy), ed.sel ? selKey(ed.sel) : null, same);
+    this.hover = top ? { sel: top.sel, sx, sy } : null;
+  }
+
+  private drawHover() {
+    const h = this.hover, ed = this.ed, c = this.ctx;
+    if (!h || this.drag || ed.mode === 'preview') return;
+    if (ed.sel && selKey(ed.sel) === selKey(h.sel)) return;
+    // White over a dark edge, so it shows on any bone colour and any picture.
+    const col = '#ffffff';
+    if (h.sel.kind === 'bone') {
+      const b = ed.sk.boneByName.get(h.sel.name);
+      if (!b) return;
+      const [x, y] = this.toScreen(b.worldX, b.worldY), [tx, ty] = this.toScreen(...b.tip());
+      for (const [w, st] of [[5, 'rgba(0,0,0,0.6)'], [2.5, col]] as const) {
+        c.strokeStyle = st; c.lineWidth = w; c.beginPath(); c.moveTo(x, y); c.lineTo(tx, ty); c.stroke();
+        c.beginPath(); c.arc(x, y, 6, 0, 7); c.stroke();
+      }
+      c.lineWidth = 1;
+    } else if (h.sel.kind === 'attachment') {
+      const s = ed.sk.slotByName.get(h.sel.slot);
+      const g = s && (slotGeometry(ed.sk, s) ?? shapeGeometry(ed.sk, s));
+      if (g && g.verts?.length >= 8 && !g.shape) { this.outline(g, 'rgba(0,0,0,0.6)'); c.setLineDash([5, 3]); this.outline(g, col); c.setLineDash([]); }
+      else if (g && g.shape && g.verts?.length >= 4) { c.strokeStyle = col; c.lineWidth = 2; this.shapePath(g); c.stroke(); c.lineWidth = 1; }
+    }
+    const text = selLabel(h.sel);
+    c.font = '12px system-ui, sans-serif';
+    const w = c.measureText(text).width + 10, x = Math.min(h.sx + 14, this.w - w - 4), y = Math.max(h.sy - 26, 4);
+    c.fillStyle = 'rgba(20,23,30,0.88)'; c.fillRect(x, y, w, 18);
+    c.fillStyle = '#ffe9a8'; c.fillText(text, x + 5, y + 13);
+  }
+
   pickBone(sx: number, sy: number): Bone | null {
     let best: Bone | null = null, bd = 8;
     for (const b of this.ed.sk.bones) {
@@ -509,6 +553,7 @@ export class Viewport {
     window.addEventListener('keyup', (e) => { if (e.code === 'Space') this.spaceDown = false; });
     ov.addEventListener('pointerdown', (e) => this.down(e));
     ov.addEventListener('pointermove', (e) => this.move(e));
+    ov.addEventListener('pointerleave', () => { this.hover = null; });
     ov.addEventListener('pointerup', (e) => this.up(e));
     ov.addEventListener('pointercancel', () => { if (this.drag) { if (this.drag.kind === 'pv-move') this.ed.previewDrag = false; else this.ed.cancel(); this.drag = null; } });
     // Double-click on empty space fits the view; on a part, two quick clicks walk down through what overlaps there.
@@ -516,6 +561,7 @@ export class Viewport {
   }
 
   private down(e: PointerEvent) {
+    this.hover = null;
     this.ov.focus();
     this.ov.setPointerCapture(e.pointerId);
     const ed = this.ed, sx = e.offsetX, sy = e.offsetY, [wx, wy] = this.toWorld(sx, sy);
@@ -632,6 +678,7 @@ export class Viewport {
       const ax = this.axisAt(sx, sy);
       this.hoverAxis = ax ? ax.i : -1;
       this.ov.style.cursor = ax ? 'pointer' : '';
+      this.updateHover(sx, sy, wx, wy, !!ax || e.buttons !== 0);
       return;
     }
     if (d.kind === 'click') return;
@@ -1013,6 +1060,8 @@ export function selKey(s: NonNullable<Sel>): string {
 }
 
 /** How a pick reads in the hint. */
+const HOVER_TOOLS = new Set(['rotate', 'translate', 'scale', 'shear', 'length', 'pose']);
+
 function selLabel(s: NonNullable<Sel>): string {
   return s.kind === 'bone' ? `뼈 ${s.name}` : s.kind === 'attachment' ? `그림 ${s.name} (슬롯 ${s.slot})` : String((s as any).name ?? s.kind);
 }
