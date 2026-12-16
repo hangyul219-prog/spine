@@ -9,6 +9,7 @@ import { parseAtlas } from '../io/atlas';
 import { readDD } from '../io/dd';
 import { unzip, zip } from '../io/zip';
 import { defaultSkin, newDoc, type SpineDoc } from '../model/doc';
+import { matchImageFiles } from '../model/imagematch';
 import { canvasToPng, cutAtlas, decodeImage, entryFromCanvas, importPsd, stripExt } from './images';
 import type { ImageEntry } from './state';
 
@@ -108,8 +109,10 @@ export async function importFiles(input: Record<string, Uint8Array>, current?: {
     }
     for (const [n, e] of cutAtlas(atlas, pages)) if (!images.has(n)) images.set(n, e);
   }
+  // Loose pictures dropped on an open character replace the ones they stand for, matched by path or name.
+  const loose = !doc && current ? matchImageFiles(pngs.filter((p) => !used.has(p)), [...current.images.keys()]) : null;
   for (const p of pngs) if (!used.has(p)) {
-    const n = stripExt(doc ? p.replace(/^.*?images\//, '') : base(p));
+    const n = loose ? (loose.matched.get(p) ?? stripExt(base(p))) : stripExt(doc ? p.replace(/^.*?images\//, '') : base(p));
     images.set(n, entryFromCanvas(n, await decodeImage(files[p])));
   }
   if (!doc) return { imagesOnly: images, notes };

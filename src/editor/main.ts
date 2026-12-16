@@ -1,6 +1,7 @@
 // App shell: menus, toolbar, panels, shortcuts, file drop and autosave.
 
 import { duplicateDialog } from './duplicate';
+import { linkImageFolder, linkedFolder, syncImageFolder, unlinkImageFolder } from './imagewatch';
 import { cancelSetParent, startSetParent } from './setparent';
 import './style.css';
 import { Editor, type Tool } from './state';
@@ -65,6 +66,7 @@ function renderToolbar() {
       ['새로 만들기', () => newProject(ed), 'Ctrl+N'],
       ['열기 / 가져오기…', () => openDialog(ed, fit), 'Ctrl+O'],
       ['폴더째 가져오기…', () => openDialog(ed, fit, true)],
+      [linkedFolder() ? `그림 폴더 연결 끊기 (${linkedFolder()})` : '그림 폴더 연결 (고쳐 저장하면 바로 바뀜)…', () => (linkedFolder() ? unlinkImageFolder(ed) : linkImageFolder(ed))],
       null,
       ['프로젝트 저장 (.spinestudio)', () => saveProjectFile(ed), 'Ctrl+S'],
       null,
@@ -320,6 +322,7 @@ function versions() {
 // For automation and debugging from the browser console.
 const b64 = (v: Uint8Array) => { let s = ''; for (let i = 0; i < v.length; i += 0x8000) s += String.fromCharCode(...v.subarray(i, i + 0x8000)); return btoa(s); };
 (window as any).studio = {
+  syncImageFolder: () => syncImageFolder(ed),
   ed, vp, tree, props, timeline, preview, images, order,
   importFiles: (files: Record<string, Uint8Array>) => importFromFiles(ed, files, fit),
   // For scripts: images in and out as PNG, cutting parts sheets, the reference underlay.
