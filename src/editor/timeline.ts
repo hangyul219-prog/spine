@@ -12,6 +12,7 @@ import { soundPeaks } from './audio';
 import { onset, peakBetween } from '../model/waveform';
 import { deleteAnimation, renameAnimation } from '../model/ops';
 import { inFolder, splitFolder } from '../model/folders';
+import { filterOn, filterTimelines, KEY_KINDS, type KeyKind } from '../model/keyfilter';
 
 const NAMES: Record<string, string> = {
   rotate: '회전', translate: '이동', translatex: '이동 X', translatey: '이동 Y', scale: '크기', scalex: '크기 X', scaley: '크기 Y', shear: '기울기', shearx: '기울기 X', sheary: '기울기 Y',
@@ -90,6 +91,7 @@ export class TimelinePanel {
       button('간격', () => this.askScale(), { disabled: ed.selKeys.size < 2, title: '고른 키들 사이 시간을 늘리거나 줄여요 (맨 앞 키는 그대로)' }),
       button('시간차', () => this.askStagger(), { disabled: ed.selKeys.size < 2, title: '고른 키를 뼈마다 조금씩 늦춰요. 꼬리, 머리카락, 망토가 뿌리부터 끝까지 따라오게 할 때 써요' }),
       button('뒤집기', () => this.reverseSelected(), { disabled: ed.selKeys.size < 2, title: '고른 키들을 거꾸로 재생되게 뒤집어요' }),
+      button(filterOn(ed.keyFilter) ? '거르기 ✓' : '거르기', () => this.filterDialog(), { class: filterOn(ed.keyFilter) ? 'on' : '', title: '스파인 도프시트 거르기처럼: 고른 뼈·슬롯·제약의 키만 보거나, 회전·이동·색 같은 종류만 골라 봐요. 숨긴 키는 지우기·복사에도 안 들어가요' }),
       button('정리', () => this.cleanUp(), { disabled: !ed.current, title: '아무것도 바꾸지 않는 키를 지워요 (앞뒤와 같은 키, 셋업 그대로인 줄)' }),
       h('span', { class: 'sep' }),
       button(this.showGraph ? '그래프 ✓' : '그래프', () => this.toggleGraph(), { title: '키 값을 시간에 따른 곡선으로 보고 직접 끌어 고쳐요 (G)', class: this.showGraph ? 'on' : '' }),
@@ -205,7 +207,7 @@ export class TimelinePanel {
     clear(this.labels);
     if (!anim) { this.labels.append(h('div', { class: 'muted pad' }, '애니메이션 모드(Tab)에서 키를 넣으면 여기 보여요.')); return; }
     this.rows.push({ label: '전체', head: true });
-    const tls = timelines(anim);
+    const tls = this.shown();
     const byOwner = new Map<string, TimelineRef[]>();
     for (const t of tls) {
       const o = t.group === 'deform' ? `${t.owner} › ${t.att}` : t.group === 'drawOrder' || t.group === 'events' ? '' : t.owner;
@@ -232,6 +234,38 @@ export class TimelinePanel {
       });
       this.labels.append(el);
     }
+    if (filterOn(ed.keyFilter) && !tls.length && timelines(anim).length) this.labels.append(h('div', { class: 'muted pad' }, ed.keyFilter.selectedOnly ? '고른 것에 키가 없어요. 뼈나 슬롯을 고르거나 거르기를 바꿔 보세요.' : '거르기에 맞는 키가 없어요.'));
+  }
+
+  /** The current animation's timelines that the dopesheet filter lets through. */
+  shown(): TimelineRef[] {
+    const ed = this.ed, a = ed.current;
+    if (!a) return [];
+    const all = timelines(a), f = ed.keyFilter;
+    if (!filterOn(f)) return all;
+    const s = ed.sel as any, bones = new Set<string>(ed.multi), slots = new Set<string>(), constraints = new Set<string>();
+    if (s?.kind === 'bone') bones.add(s.name);
+    else if (s?.kind === 'slot') slots.add(s.name);
+    else if (s?.kind === 'attachment') slots.add(s.slot);
+    else if (s?.name) constraints.add(s.name);
+    const slotBone = new Map((ed.doc.slots ?? []).map((sl) => [sl.name, sl.bone] as [string, string]));
+    return filterTimelines(all, f, { bones, slots, constraints, slotBone });
+  }
+
+  private async filterDialog() {
+    const ed = this.ed, f = { selectedOnly: ed.keyFilter.selectedOnly, hidden: new Set<KeyKind>(ed.keyFilter.hidden) };
+    const body = h('div', { class: 'form' },
+      checkField('고른 것만 보기 (뼈를 고르면 그 뼈의 슬롯 키도)', f.selectedOnly, (v) => { f.selectedOnly = v; }),
+      h('div', { class: 'muted' }, '보여 줄 키'),
+      ...KEY_KINDS.map(([k, label]) => checkField(label, !f.hidden.has(k), (v) => { v ? f.hidden.delete(k) : f.hidden.add(k); })));
+    let pick: 'apply' | 'all' | null = null;
+    await dialog('키 거르기', body, [['적용', () => { pick = 'apply'; }], ['모두 보기', () => { pick = 'all'; }], ['취소', () => {}]]);
+    if (!pick) return;
+    ed.keyFilter = pick === 'all' ? { selectedOnly: false, hidden: [] } : { selectedOnly: f.selectedOnly, hidden: [...f.hidden] };
+    // Keys that the filter now hides stay out of the pick, so Delete or Copy never touches what isn't on screen.
+    const seen = new Set(this.shown().map((t) => pathOf(t)));
+    for (const k of [...ed.selKeys]) if (!seen.has(k.slice(0, k.lastIndexOf('@')))) ed.selKeys.delete(k);
+    ed.emit('ui');
   }
 
   private refByPath(path: string) { const a = this.ed.current; return a ? timelines(a).find((t) => pathOf(t) === path) : undefined; }
@@ -338,7 +372,7 @@ export class TimelinePanel {
     const a = this.ed.current;
     if (!a) return [];
     const set = new Set<number>();
-    for (const t of timelines(a)) {
+    for (const t of this.shown()) {
       if (r.owner) {
         const o = t.group === 'deform' ? `${t.owner} › ${t.att}` : t.owner;
         if (t.group + ':' + o !== r.owner) continue;
@@ -365,7 +399,7 @@ export class TimelinePanel {
     const r = this.rows[row];
     if (r.path) return [r.path + '@' + round4(time)];
     const a = this.ed.current!;
-    return timelines(a).filter((t) => {
+    return this.shown().filter((t) => {
       if (!r.owner) return true;
       const o = t.group === 'deform' ? `${t.owner} › ${t.att}` : t.owner;
       return t.group + ':' + o === r.owner;
@@ -509,7 +543,7 @@ export class TimelinePanel {
   selectAll() {
     const ed = this.ed, a = ed.current;
     if (!a) return;
-    ed.selKeys = new Set(timelines(a).flatMap((t) => t.keys.map((k) => pathOf(t) + '@' + round4(k.time ?? 0))));
+    ed.selKeys = new Set(this.shown().flatMap((t) => t.keys.map((k) => pathOf(t) + '@' + round4(k.time ?? 0))));
     ed.emit('keys');
   }
 

@@ -370,6 +370,8 @@ export class Editor {
 
   /** When off, posing a bone in animate mode only previews until K (or 키 넣기) writes the key. */
   autoKey = true;
+  /** Dopesheet filter (Spine's): only the picked things' keys, and kinds of keys to hide. */
+  keyFilter: import('../model/keyfilter').KeyFilter = { selectedOnly: false, hidden: [] };
   /** Bones posed without a key, with the local values to hold, valid only at unkeyedAt (anim@time). */
   unkeyed = new Map<string, Partial<Record<'rotation' | 'x' | 'y' | 'scaleX' | 'scaleY' | 'shearX' | 'shearY', number>>>();
   private unkeyedAt = '';
