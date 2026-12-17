@@ -18,6 +18,7 @@ import { autosave, loadAutosave } from './project';
 import { button, dialog, h, nameOptions, readFiles, toast } from './ui';
 import { AXES, type Axes } from '../model/axes';
 import { SNAP_OPTIONS, type SnapKind } from '../model/snap';
+import { searchCommands, type Command } from '../model/commandsearch';
 import { copyPose, pastePose, resetPose } from './posecopy';
 import { deleteVertices } from './meshtools';
 import { mirrorSkeleton } from '../model/mirror';
@@ -51,7 +52,10 @@ const TOOLS: [Tool, string, string, string][] = [
   ['weights', '가중치', 'W', '고른 뼈의 가중치를 붓으로 칠해요 (Alt는 빼기)'],
 ];
 
+// Every menu item, tool and mode, rebuilt with the toolbar, for the command finder (Ctrl+K).
+let commands: Command[] = [];
 const menu = (label: string, items: ([string, () => void, string?] | null)[]) => {
+  for (const it of items) if (it) commands.push({ label: it[0].replace(/^[✓　]\s*/, (m) => (m.startsWith('✓') ? '✓ ' : '')), group: label, key: it[2], run: it[1] });
   const list = h('div', { class: 'menu-list' }, items.map((it) => it ? h('button', { class: 'menu-item', onclick: () => { close(); it[1](); } }, h('span', {}, it[0]), it[2] ? h('span', { class: 'kbd' }, it[2]) : null) : h('div', { class: 'menu-sep' })));
   const root = h('div', { class: 'menu' }, h('button', { class: 'menu-btn', onclick: (e: Event) => { e.stopPropagation(); const open = root.classList.contains('open'); document.querySelectorAll('.menu.open').forEach((m) => m.classList.remove('open')); if (!open) root.classList.add('open'); } }, label), list);
   const close = () => root.classList.remove('open');
@@ -61,6 +65,7 @@ document.addEventListener('click', () => document.querySelectorAll('.menu.open')
 
 const toolbar = h('div', { class: 'toolbar' });
 function renderToolbar() {
+  commands = [];
   toolbar.replaceChildren(
     h('div', { class: 'brand' }, '스파인 스튜디오'),
     menu('파일', [
@@ -119,7 +124,7 @@ function renderToolbar() {
       [(ed.showMotionPath ? '✓ ' : '　') + '움직임 경로 (고른 뼈 끝이 지나는 길)', () => { ed.showMotionPath = !ed.showMotionPath; if (ed.showMotionPath && ed.mode !== 'animate') toast('애니메이션 모드에서 뼈를 고르면 그 뼈 끝이 지나는 길이 보여요.'); ed.emit('ui'); }, 'Shift+M'],
       [(ed.reference?.show ? '✓ ' : '　') + '밑그림', () => { if (ed.reference) referenceDialog(ed, ed.reference.image); else toast('이미지 창에서 그림을 오른쪽 클릭해 밑그림으로 까세요.'); }],
     ]),
-    menu('도움말', [['단축키와 사용법', help], ['스파인 버전 지원 안내', versions]]),
+    menu('도움말', [['명령 찾기 (이름 일부나 초성으로)…', () => commandFinder(), 'Ctrl+K'], ['단축키와 사용법', help], ['스파인 버전 지원 안내', versions]]),
     h('div', { class: 'modes' },
       button('셋업', () => ed.setMode('setup'), { class: ed.mode === 'setup' ? 'on' : '', title: '뼈대와 이미지 배치 (Tab)' }),
       button('애니메이션', () => ed.setMode('animate'), { class: ed.mode === 'animate' ? 'on anim' : '', title: '키를 넣어 움직임 만들기 (Tab)' }),
@@ -128,12 +133,13 @@ function renderToolbar() {
     ed.mode === 'setup' && ['rotate', 'translate', 'scale', 'shear'].includes(ed.tool) ? h('div', { class: 'tools comp', title: '보정: 뼈를 움직여도 자식 뼈나 이미지가 제자리에 있어요' },
       h('span', { class: 'muted' }, '보정'),
       button('뼈', () => { ed.compBones = !ed.compBones; ed.emit('ui'); }, { class: ed.compBones ? 'on' : '', title: '자식 뼈를 제자리에 둬요' }),
-      button('이미지', () => { ed.compImages = !ed.compImages; ed.emit('ui'); }, { class: ed.compImages ? 'on' : '', title: '이 뼈의 이미지와 메시 점을 제자리에 둬요' })) : '',
+      button('이미지', () => { ed.compImages = !ed.compImages; ed.emit('ui'); }, { class: ed.compImages ? 'on' : '', title: '이 뼈의 이미지와 메시 점을 제자리에 둬요' }),
+      ed.tool === 'rotate' ? snapSelect() : '') : '',
     // Spine's axes: which way the move arrows point (drag an arrow to move along it, or a scale handle to size one way).
     ed.mode !== 'preview' && (ed.tool === 'translate' || ed.tool === 'scale') ? h('div', { class: 'tools comp' },
       toolSelect('축', ed.axes, AXES, (v) => { ed.axes = v as Axes; ed.emit('ui'); },
         '이동 화살표가 가리키는 방향: 월드는 화면, 부모는 부모 뼈(속성 칸의 숫자 하나만 바뀌어요), 로컬은 뼈 자신. 고른 뼈의 빨간(X)·초록(Y) 화살표를 끌면 그 방향으로만 움직이고, 크기 도구의 네모를 끌면 그쪽으로만 커져요'),
-      snapSelect()) : ed.mode !== 'preview' && ed.tool === 'rotate' ? h('div', { class: 'tools comp' }, snapSelect()) : '',
+      snapSelect()) : ed.mode === 'animate' && ed.tool === 'rotate' ? h('div', { class: 'tools comp' }, snapSelect()) : '',
     // Mesh options as two small menus, so the toolbar stays one line.
     ed.tool === 'mesh' ? h('div', { class: 'tools comp' },
       toolSelect('부드럽게', String(ed.softRadius), [['0', '끔'], ['40', '좁게'], ['90', '중간'], ['180', '넓게']],
@@ -186,6 +192,7 @@ window.addEventListener('keydown', (e) => {
   if (mod && k === 'o') { e.preventDefault(); openDialog(ed, fit); return; }
   if (mod && k === 'e') { e.preventDefault(); exportDialog(ed); return; }
   if (mod && k === 'f') { e.preventDefault(); findReplaceDialog(ed); return; }
+  if (mod && k === 'k') { e.preventDefault(); commandFinder(); return; }
   if (mod && k === 'n') { e.preventDefault(); newProject(ed); return; }
   // Ctrl+C copies the picked keys, or with no keys picked the picked bones' pose (as in Spine); Ctrl+V pastes what was copied last.
   if (mod && k === 'c') { e.preventDefault(); if (ed.selKeys.size) { timeline.copyKeys(); lastCopy = 'keys'; } else if (ed.mode !== 'preview' && copyPose(ed)) lastCopy = 'pose'; return; }
@@ -315,7 +322,7 @@ function help() {
       h('li', {}, '파일 > 내보내기에서 게임에 맞는 스파인 버전을 골라요. 다키스트 던전은 전용 메뉴를 써요.')),
     h('h4', {}, '단축키'),
     h('div', { class: 'kbd-list' },
-      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], ['눈금자 Shift+끌기', '그 구간만 되풀이해 재생 (양 끝을 끌어 옮기기)'], [', .', '이전 / 다음 프레임'], ['Shift+, / Shift+.', '이전 / 다음 키 (고른 것의 키, 없으면 모든 키)'], ['K', '선택한 뼈 키 넣기'], ['F / 빈 곳 더블클릭', '화면 맞추기'], ['Shift+F / 트리 더블클릭', '고른 것에 맞춰 확대'], ['끌면서 Ctrl', '스냅 잠깐 반대로 (도구 줄의 스냅: 각도·격자·크기 간격에 맞추기)'], ['Shift+M', '움직임 경로: 고른 뼈 끝이 애니메이션 동안 지나는 길 (점 하나가 한 프레임, 고리는 키)'], ['Shift+클릭', '여러 개 고르기'], ['마우스 올리기', '누르면 고를 것을 흰 윤곽과 이름으로 미리 보기'], ['같은 자리 다시 클릭', '겹친 것 가운데 그 아래 것 고르기'], ['Ctrl+D', '고른 뼈 복제 (아래 뼈·슬롯·그림까지)'], ['Ctrl+P', '부모 바꾸기: 새 부모 뼈를 누르면 자리는 그대로 옮김 (여러 뼈도)'], ['빈 곳 끌기', '뼈를 상자로 고르기 (Shift: 더하기)'], ['방향키', '고른 뼈 1px 옮기기, 회전 도구면 1° 돌리기 (Shift: 10배)'], ['?', '이 도움말'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['Ctrl+Shift+V', '반대쪽 뼈에 붙여넣기 (앞↔뒤, 왼↔오른)'], ['[ ]', '붓 크기 (가중치·메시 붓)'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
+      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], ['눈금자 Shift+끌기', '그 구간만 되풀이해 재생 (양 끝을 끌어 옮기기)'], [', .', '이전 / 다음 프레임'], ['Shift+, / Shift+.', '이전 / 다음 키 (고른 것의 키, 없으면 모든 키)'], ['K', '선택한 뼈 키 넣기'], ['F / 빈 곳 더블클릭', '화면 맞추기'], ['Shift+F / 트리 더블클릭', '고른 것에 맞춰 확대'], ['끌면서 Ctrl', '스냅 잠깐 반대로 (도구 줄의 스냅: 각도·격자·크기 간격에 맞추기)'], ['Shift+M', '움직임 경로: 고른 뼈 끝이 애니메이션 동안 지나는 길 (점 하나가 한 프레임, 고리는 키)'], ['Shift+클릭', '여러 개 고르기'], ['마우스 올리기', '누르면 고를 것을 흰 윤곽과 이름으로 미리 보기'], ['같은 자리 다시 클릭', '겹친 것 가운데 그 아래 것 고르기'], ['Ctrl+D', '고른 뼈 복제 (아래 뼈·슬롯·그림까지)'], ['Ctrl+P', '부모 바꾸기: 새 부모 뼈를 누르면 자리는 그대로 옮김 (여러 뼈도)'], ['빈 곳 끌기', '뼈를 상자로 고르기 (Shift: 더하기)'], ['방향키', '고른 뼈 1px 옮기기, 회전 도구면 1° 돌리기 (Shift: 10배)'], ['Ctrl+K', '명령 찾기: 이름 일부나 초성(ㅂㅈ → 복제)을 치고 Enter'], ['?', '이 도움말'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['Ctrl+Shift+V', '반대쪽 뼈에 붙여넣기 (앞↔뒤, 왼↔오른)'], ['[ ]', '붓 크기 (가중치·메시 붓)'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
     [['닫기', () => {}]]);
 }
 function versions() {
@@ -372,6 +379,44 @@ ed.on((why) => {
     sect?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 });
+
+/** Ctrl+K: type part of a command's name (or its initial consonants, like ㅂㅈ for 복제) and press Enter to run it. */
+function commandFinder() {
+  if (document.querySelector('.modal-back')) return;
+  const all: Command[] = [
+    ...commands,
+    ...TOOLS.map(([t, label, key, tip]) => ({ label: `${label} 도구`, group: '도구', key, run: () => { ed.tool = t; ed.emit('tool'); }, tip })),
+    { label: '셋업 모드', group: '모드', key: 'Tab', run: () => ed.setMode('setup') },
+    { label: '애니메이션 모드', group: '모드', key: 'Tab', run: () => ed.setMode('animate') },
+    { label: '미리보기 모드', group: '모드', key: 'Shift+Tab', run: () => ed.setMode('preview') },
+  ];
+  let hits: Command[] = [], at = 0;
+  const input = h('input', { type: 'text', placeholder: '명령 이름 일부나 초성 (예: 복제, ㅂㅈ, 내보내기)', class: 'cmd-input' }) as HTMLInputElement;
+  const list = h('div', { class: 'cmd-list' });
+  const back = h('div', { class: 'modal-back cmd-back' });
+  const close = () => back.remove();
+  const run = (c?: Command) => { if (!c) return; close(); c.run(); };
+  const draw = () => {
+    hits = searchCommands(input.value, all, 14);
+    at = Math.min(at, Math.max(0, hits.length - 1));
+    list.replaceChildren(...(hits.length ? hits.map((c, i) => h('div', { class: 'cmd-row' + (i === at ? ' on' : ''), onpointerdown: (e: Event) => { e.preventDefault(); run(c); } },
+      h('span', { class: 'muted' }, c.group), h('span', { class: 'cmd-label' }, c.label), c.key ? h('span', { class: 'kbd' }, c.key) : null))
+      : [h('div', { class: 'muted cmd-empty' }, '맞는 명령이 없어요')]));
+    list.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+  };
+  input.addEventListener('input', () => { at = 0; draw(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); at = Math.min(hits.length - 1, at + 1); draw(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); at = Math.max(0, at - 1); draw(); }
+    else if (e.key === 'Enter') { e.preventDefault(); run(hits[at]); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+  });
+  back.addEventListener('pointerdown', (e) => { if (e.target === back) close(); });
+  back.append(h('div', { class: 'modal cmd-box' }, input, list));
+  document.body.append(back);
+  draw();
+  input.focus();
+}
 
 /** Spine's snapping: the step for the current tool's drags (Ctrl while dragging flips it). */
 function snapSelect() {
