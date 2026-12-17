@@ -84,6 +84,12 @@ export const EPS = 1e-4;
 /** Sets (or inserts) a key at time t with the given fields. Returns the key. */
 export function setKey(keys: Key[], name: string, t: number, fields: Record<string, unknown>): Key {
   let out!: Key;
+  // Remember the eased span a new key lands in, so it can be split exactly afterwards.
+  const exists = keys.some((k) => Math.abs((k.time ?? 0) - t) < EPS);
+  const sorted = [...keys].sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+  const prevKey = exists ? undefined : [...sorted].reverse().find((k) => (k.time ?? 0) < t);
+  const nextKey = exists ? undefined : sorted.find((k) => (k.time ?? 0) > t);
+  const span = prevKey && nextKey && Array.isArray(prevKey.curve) ? { curve: [...(prevKey.curve as number[])], t0: prevKey.time ?? 0, t1: nextKey.time ?? 0 } : null;
   editKeys(keys, name, (ks, norm) => {
     const i = ks.findIndex((k) => Math.abs((k.time ?? 0) - t) < EPS);
     if (i >= 0) { Object.assign(ks[i], fields); out = ks[i]; return; }
@@ -94,8 +100,61 @@ export function setKey(keys: Key[], name: string, t: number, fields: Record<stri
     ks.push(out);
     norm.push(pi >= 0 ? norm[pi] : null);
   });
+  if (span && prevKey && nextKey) splitSpan(name, span, prevKey, out, nextKey, t);
   if (out.time === 0) delete out.time;
   return out;
+}
+
+/** Point on a cubic bezier and its two halves at parameter u (de Casteljau). */
+function splitBezier(p: number[][], u: number) {
+  const l = (a: number[], b: number[]) => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+  const a = l(p[0], p[1]), b = l(p[1], p[2]), c = l(p[2], p[3]), d = l(a, b), e = l(b, c), m = l(d, e);
+  return { left: [p[0], a, d, m], right: [m, e, c, p[3]] };
+}
+
+/** Parameter u where the bezier's x reaches x (x is monotonic for valid curves). */
+function solveU(p: number[][], x: number): number {
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 60; i++) {
+    const u = (lo + hi) / 2, v = 1 - u;
+    const xu = v * v * v * p[0][0] + 3 * v * v * u * p[1][0] + 3 * v * u * u * p[2][0] + u * u * u * p[3][0];
+    if (xu < x) lo = u; else hi = u;
+  }
+  return (lo + hi) / 2;
+}
+
+/**
+ * A key placed inside an eased span splits that span's bezier exactly, per channel, so the motion keeps
+ * its shape (Spine does the same). If the new key's value differs from the curve's value there, each half
+ * is stretched to reach it.
+ */
+function splitSpan(name: string, span: { curve: number[]; t0: number; t1: number }, prev: Key, mid: Key, next: Key, t: number) {
+  const ch = channels(name);
+  if (!ch.curve) return;
+  const gets: (Getter | null)[] = ch.percent ? [null] : ch.get;
+  if (!gets.length || span.curve.length < gets.length * 4 || !(t > span.t0 && t < span.t1)) return;
+  const left: number[] = [], right: number[] = [];
+  gets.forEach((g, j) => {
+    const c = span.curve, o = j * 4;
+    const v0 = g ? g(prev) : 0, v1 = g ? g(next) : 1, vm = g ? g(mid) : 0;
+    const pts = [[span.t0, v0], [c[o], c[o + 1]], [c[o + 2], c[o + 3]], [span.t1, v1]];
+    const { left: L, right: R } = splitBezier(pts, solveU(pts, t));
+    const vs = L[3][1];
+    // Map each half's values from the curve's own [start, split] range to the keys' real values.
+    const fit = (y: number, x: number, a: number, b: number, ta: number, tb: number, xa: number, xb: number) =>
+      Math.abs(b - a) > 1e-9 ? ta + (y - a) * (tb - ta) / (b - a) : ta + (tb - ta) * (x - xa) / ((xb - xa) || 1);
+    if (g) {
+      left.push(L[1][0], fit(L[1][1], L[1][0], v0, vs, v0, vm, span.t0, t), L[2][0], fit(L[2][1], L[2][0], v0, vs, v0, vm, span.t0, t));
+      right.push(R[1][0], fit(R[1][1], R[1][0], vs, v1, vm, v1, t, span.t1), R[2][0], fit(R[2][1], R[2][0], vs, v1, vm, v1, t, span.t1));
+    } else {
+      // Percent curves (deform, sequence): each half runs 0..1 on its own.
+      left.push(L[1][0], fit(L[1][1], L[1][0], 0, vs, 0, 1, span.t0, t), L[2][0], fit(L[2][1], L[2][0], 0, vs, 0, 1, span.t0, t));
+      right.push(R[1][0], fit(R[1][1], R[1][0], vs, 1, 0, 1, t, span.t1), R[2][0], fit(R[2][1], R[2][0], vs, 1, 0, 1, t, span.t1));
+    }
+  });
+  const r = (v: number) => Math.round(v * 1e6) / 1e6;
+  prev.curve = left.map(r);
+  mid.curve = right.map(r);
 }
 
 export function deleteKeys(keys: Key[], name: string, times: number[]) {
