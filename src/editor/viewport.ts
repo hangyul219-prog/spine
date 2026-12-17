@@ -4,6 +4,7 @@ import { imagePath, isMesh, isRegion, isWeighted, uniqueName, type MeshAttachmen
 import { readWeights, writeWeights } from '../model/mesh';
 import { setKey, timelines } from '../model/keys';
 import { snapStep, snapTo } from '../model/snap';
+import { motionPaths, pathTimes, type PathPoint } from '../model/motionpath';
 import { Skeleton, applyAnimation, deformLength, meshWorld, shapeDeformLength, type Bone } from '../pose/skeleton';
 import { refreshPathLengths, vertexCountOf } from '../model/shapes';
 import { distToSegment, shapeGeometry, slotGeometry, uvAt, type Geo } from './geometry';
@@ -206,6 +207,50 @@ export class Viewport {
     }
   }
 
+  private pathCache: { key: string; paths: Map<string, PathPoint[]>; keys: Map<string, Set<number>> } | null = null;
+
+  /** The bones whose paths to show: the selected bone and any others picked with it. */
+  private pathBones(): string[] {
+    const ed = this.ed, out = new Set<string>();
+    if (ed.sel?.kind === 'bone') out.add(ed.sel.name);
+    for (const n of ed.multi) if (ed.sk.boneByName.has(n)) out.add(n);
+    return [...out].slice(0, 8);
+  }
+
+  /**
+   * Spine-style motion paths for animating arcs: the line the bone's tip follows over the whole animation, one dot per
+   * frame (dots bunch up where it moves slowly), a ring on each key, and the current frame filled in.
+   */
+  private drawMotionPaths() {
+    const ed = this.ed, anim = ed.current!, bones = this.pathBones(), c = this.ctx;
+    if (!bones.length) return;
+    const key = [ed.anim, bones.join(','), ed.fps, ed.duration, ed.changes].join('|');
+    if (this.pathCache?.key !== key) {
+      const scratch = new Skeleton(ed.doc);
+      scratch.skin = ed.skin;
+      const paths = motionPaths(scratch, anim, bones, pathTimes(ed.duration, ed.fps));
+      const keys = new Map<string, Set<number>>();
+      for (const b of bones) keys.set(b, new Set(timelines(anim).filter((t) => t.group === 'bones' && t.owner === b).flatMap((t) => t.keys.map((k) => Math.round((k.time ?? 0) * ed.fps)))));
+      this.pathCache = { key, paths, keys };
+    }
+    const cur = Math.round(ed.time * ed.fps);
+    c.save();
+    for (const [b, pts] of this.pathCache.paths) {
+      if (pts.length < 2) continue;
+      const sp = pts.map((p) => this.toScreen(p.x, p.y));
+      c.strokeStyle = 'rgba(255, 170, 60, 0.75)'; c.lineWidth = 1.5;
+      c.beginPath(); sp.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.stroke();
+      const ks = this.pathCache.keys.get(b)!;
+      pts.forEach((p, i) => {
+        const [x, y] = sp[i], f = Math.round(p.t * ed.fps);
+        if (ks.has(f)) { c.strokeStyle = '#ffd27a'; c.lineWidth = 1.5; c.beginPath(); c.arc(x, y, 4.5, 0, Math.PI * 2); c.stroke(); }
+        c.fillStyle = f === cur ? '#ffffff' : 'rgba(255, 170, 60, 0.95)';
+        c.beginPath(); c.arc(x, y, f === cur ? 3.5 : 1.8, 0, Math.PI * 2); c.fill();
+      });
+    }
+    c.restore();
+  }
+
   private drawOverlay() {
     const ed = this.ed, sk = ed.sk, c = this.ctx, dpr = window.devicePixelRatio || 1;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -228,6 +273,7 @@ export class Viewport {
     // Mesh wireframe.
     const g = this.selectedMeshGeo();
     if (g && (ed.showMesh || ed.tool === 'mesh' || ed.tool === 'weights')) this.drawMesh(g);
+    if (ed.showMotionPath && ed.mode === 'animate' && ed.current) this.drawMotionPaths();
     if (ed.showBones) this.drawBones();
     if (ed.showBoneNames || ed.showSlotNames) this.drawNames();
     // IK lines.

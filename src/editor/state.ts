@@ -93,6 +93,8 @@ export class Editor {
   showMesh = true;
   /** Names in the viewport, as Spine's Names option: bones, and the slots that show something. */
   showBoneNames = false;
+  /** Draw the selected bones' motion paths (one dot per frame) in animate mode. */
+  showMotionPath = false;
   showSlotNames = false;
   skin: string | null = null;
   /** Selected keys in the dopesheet: "group|owner|name|skin|att@time". */
@@ -117,7 +119,9 @@ export class Editor {
   constructor() { this.rebuild(); }
 
   on(f: Listener) { this.listeners.add(f); return () => this.listeners.delete(f); }
-  emit(why: string) { for (const f of this.listeners) f(why); }
+  /** Counts every change but a time step, so views can cache what they work out from the document. */
+  changes = 0;
+  emit(why: string) { if (why !== 'time') this.changes++; for (const f of this.listeners) f(why); }
 
   get fps() { return (this.doc.skeleton.fps as number | undefined) ?? 30; }
   get current(): AnimationData | undefined { return this.anim ? this.doc.animations?.[this.anim] : undefined; }
