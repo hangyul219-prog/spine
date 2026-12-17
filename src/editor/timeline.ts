@@ -13,6 +13,7 @@ import { onset, peakBetween } from '../model/waveform';
 import { deleteAnimation, renameAnimation } from '../model/ops';
 import { inFolder, splitFolder } from '../model/folders';
 import { parseCurves, removeCurve, saveCurve, type SavedCurve } from '../model/curvelib';
+import { shiftTime } from '../model/timeshift';
 import { keyTimesFor, stepKey } from '../model/keynav';
 import { makeRange, type PlayRange } from '../model/playrange';
 import { filterOn, filterTimelines, KEY_KINDS, type KeyKind } from '../model/keyfilter';
@@ -98,6 +99,7 @@ export class TimelinePanel {
       button('시간차', () => this.askStagger(), { disabled: ed.selKeys.size < 2, title: '고른 키를 뼈마다 조금씩 늦춰요. 꼬리, 머리카락, 망토가 뿌리부터 끝까지 따라오게 할 때 써요' }),
       button('뒤집기', () => this.reverseSelected(), { disabled: ed.selKeys.size < 2, title: '고른 키들을 거꾸로 재생되게 뒤집어요' }),
       button(filterOn(ed.keyFilter) ? '거르기 ✓' : '거르기', () => this.filterDialog(), { class: filterOn(ed.keyFilter) ? 'on' : '', title: '스파인 도프시트 거르기처럼: 고른 뼈·슬롯·제약의 키만 보거나, 회전·이동·색 같은 종류만 골라 봐요. 숨긴 키는 지우기·복사에도 안 들어가요' }),
+      button('시간…', () => this.timeDialog(), { disabled: !ed.current, title: '지금 프레임 뒤에 빈 프레임을 넣거나 빼요. 뒤의 키와 이벤트가 모두 함께 밀리거나 당겨져요 (모든 뼈·슬롯·제약)' }),
       button('정리', () => this.cleanUp(), { disabled: !ed.current, title: '아무것도 바꾸지 않는 키를 지워요 (앞뒤와 같은 키, 셋업 그대로인 줄)' }),
       h('span', { class: 'sep' }),
       button(this.showGraph ? '그래프 ✓' : '그래프', () => this.toggleGraph(), { title: '키 값을 시간에 따른 곡선으로 보고 직접 끌어 고쳐요 (G)', class: this.showGraph ? 'on' : '' }),
@@ -588,6 +590,27 @@ export class TimelinePanel {
     const m = new Map<string, number[]>();
     for (const id of this.ed.selKeys) { const [p, t] = splitId(id); (m.get(p) ?? m.set(p, []).get(p)!).push(t); }
     return m;
+  }
+
+  /** Insert or remove frames after the playhead across the whole animation (ripple). */
+  private async timeDialog() {
+    const ed = this.ed, fps = ed.fps;
+    if (!ed.current) return;
+    let frames = 5;
+    const at = Math.round(ed.time * fps) / fps, f0 = Math.round(at * fps);
+    const run = (sign: 1 | -1) => {
+      const n = Math.max(1, Math.round(frames));
+      let res = { moved: 0, removed: 0 };
+      ed.edit(sign > 0 ? '시간 넣기' : '시간 빼기', () => { res = shiftTime(ed.current!, at, (sign * n) / fps); });
+      ed.selKeys.clear(); ed.pose(); ed.emit('keys'); ed.emit('ui');
+      toast(sign > 0
+        ? `${f0} 프레임 뒤에 ${n} 프레임을 넣었어요. 키 ${res.moved}개가 뒤로 밀렸어요.`
+        : `${f0}~${f0 + n} 프레임을 뺐어요.${res.removed ? ` 그 사이 키 ${res.removed}개는 지웠고,` : ''} 키 ${res.moved}개가 앞으로 당겨졌어요.`, 5000);
+    };
+    await dialog('시간 넣기 · 빼기', h('div', { class: 'form' },
+      h('div', { class: 'info' }, `지금 프레임(${f0}) 뒤에 프레임을 넣거나 빼요. 지금 프레임까지의 키는 그대로이고, 뒤에 있는 모든 키와 이벤트가 함께 움직여요. 지금 프레임을 사이에 둔 두 키 사이의 움직임은 그만큼 길어지거나 짧아져요.`),
+      numField('프레임 수', frames, (v) => { frames = v; }, { min: 1, max: 600, step: 1 })),
+      [['넣기', () => run(1)], ['빼기', () => run(-1)], ['취소', () => {}]]);
   }
 
   private async askScale() {
