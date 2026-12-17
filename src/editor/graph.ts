@@ -39,11 +39,14 @@ export class GraphView {
   private view = { t0: 0, t1: 1, v0: -10, v1: 10 };
   private fitted = '';
   private sel: { path: string; j: number; i: number } | null = null;
+  /** Extra picked keys (Shift+click, Shift+drag a box): drag one of them and all their values move together. */
+  private multi: { path: string; j: number; i: number }[] = [];
+  private box: { x0: number; y0: number; x1: number; y1: number } | null = null;
   /** Frame and value boxes for the picked key, as in Spine's graph: type an exact number instead of dragging. */
   private keyRow = h('div', { class: 'graph-key' });
   private frameIn = h('input', { type: 'number', step: '1', title: '키의 프레임' }) as HTMLInputElement;
   private valueIn = h('input', { type: 'number', step: 'any', title: '키의 값' }) as HTMLInputElement;
-  private drag: null | { pick: Pick | null; kind: 'move' | 'pan' | 'scrub'; x0: number; y0: number; orig?: Key[]; view?: GraphView['view']; moved: boolean } = null;
+  private drag: null | { pick: Pick | null; kind: 'move' | 'pan' | 'scrub' | 'box' | 'multi'; origs?: Map<string, Key[]>; x0: number; y0: number; orig?: Key[]; view?: GraphView['view']; moved: boolean } = null;
 
   constructor(private ed: Editor) {
     this.el.append(this.list, h('div', { class: 'graph-wrap' }, this.canvas));
@@ -67,6 +70,19 @@ export class GraphView {
     const k = p.chan.ref.keys[p.i], n = Number(which === 'frame' ? this.frameIn.value : this.valueIn.value);
     if (!isFinite(n)) { this.syncKeyRow(); return; }
     const t = which === 'frame' ? Math.max(0, Math.round(n)) / ed.fps : tm(k), v = which === 'value' ? n : val(k, p.chan);
+    if (which === 'value' && this.pickedKeys().length > 1) {
+      // A typed value goes on every picked key, each keeping its handles' shape.
+      ed.edit('키 여러 개 값', () => {
+        for (const { chan, i } of this.pickedKeys()) {
+          const ks = chan.ref.keys, kk = ks[i], o = chan.j * 4, prev = ks[i - 1], dv = n - val(kk, chan);
+          kk[chan.field] = r4(n);
+          if (Array.isArray(kk.curve) && kk.curve.length >= o + 4) kk.curve[o + 1] = r4(kk.curve[o + 1] + dv);
+          if (prev && Array.isArray(prev.curve) && prev.curve.length >= o + 4) prev.curve[o + 3] = r4(prev.curve[o + 3] + dv);
+        }
+      });
+      this.draw(); return;
+    }
+    if (which === 'frame' && this.pickedKeys().length > 1) { toast('프레임은 키 하나씩 바꿔요. 여러 키를 옮기려면 도프시트에서 끌어요.'); this.syncKeyRow(); return; }
     ed.begin();
     this.apply(p, t, v, structuredClone(p.chan.ref.keys), true);
     const nk = p.chan.ref.keys[p.i];
@@ -111,12 +127,12 @@ export class GraphView {
     }
     if (!this.chans.length) this.list.append(h('div', { class: 'muted pad' }, '숫자 키가 있는 타임라인이 여기 곡선으로 보여요. 뼈나 키를 고르세요.'));
     this.list.append(h('div', { class: 'row graph-tools' },
-      button('맞춤', () => { this.fit(); this.draw(); }, { title: '보이는 곡선이 다 들어오게' }),
+      button('맞춤', () => { this.fit(); this.draw(); }, { title: '보이는 곡선이 다 들어오게 (Shift+클릭이나 빈 곳 Shift+끌기로 키 여러 개 고르기)' }),
       button('부드럽게', () => this.smooth(false), { title: '고른 키(없으면 보이는 모든 키)의 기울기를 앞뒤 키에 맞춰 매끈하게' }),
       button('평평하게', () => this.smooth(false, true), { title: '고른 키(없으면 보이는 모든 키)의 기울기를 수평으로: 그 키에서 잠깐 멈췄다 가는 느낌' }),
       button('직선', () => this.smooth(true), { title: '고른 키에서 나가는 구간을 직선으로' })), this.keyRow);
     const sig = ed.anim + '|' + this.chans.map((c) => c.path).join(',');
-    if (sig !== this.fitted) { this.fitted = sig; this.fit(); }
+    if (sig !== this.fitted) { this.fitted = sig; this.multi = []; this.fit(); }
     this.draw();
   }
 
@@ -201,8 +217,10 @@ export class GraphView {
         const x = this.X(tm(k)), y = this.Y(val(k, ch));
         const isSel = this.sel?.path === ch.path && this.sel.j === ch.j && this.sel.i === i;
         const picked = ed.selKeys.has(ch.path + '@' + r4(tm(k)));
-        g.fillStyle = isSel ? '#ffffff' : picked ? '#ffd24a' : ch.color;
+        const inMulti = this.inMulti(ch, i);
+        g.fillStyle = isSel ? '#ffffff' : inMulti || picked ? '#ffd24a' : ch.color;
         g.fillRect(x - 3.5, y - 3.5, 7, 7);
+        if (inMulti) { g.strokeStyle = '#ffffff'; g.lineWidth = 1; g.strokeRect(x - 5, y - 5, 10, 10); }
         if (isSel) {
           // Tangent handles of the segments on each side.
           const out = this.handles(ch, i), inn = i > 0 ? this.handles(ch, i - 1) : null;
@@ -215,6 +233,7 @@ export class GraphView {
       });
     }
     this.syncKeyRow();
+    if (this.box) { const b = this.box; g.strokeStyle = 'rgba(140,200,255,0.9)'; g.fillStyle = 'rgba(140,200,255,0.08)'; g.setLineDash([4, 3]); g.fillRect(Math.min(b.x0, b.x1), Math.min(b.y0, b.y1), Math.abs(b.x1 - b.x0), Math.abs(b.y1 - b.y0)); g.strokeRect(Math.min(b.x0, b.x1), Math.min(b.y0, b.y1), Math.abs(b.x1 - b.x0), Math.abs(b.y1 - b.y0)); g.setLineDash([]); }
     // Playhead.
     const px = this.X(ed.time);
     g.fillStyle = '#ff5a5a'; g.fillRect(Math.round(px), 0, 1.5, hgt);
@@ -311,6 +330,35 @@ export class GraphView {
     });
   }
 
+  private inMulti(ch: Chan, i: number) { return this.multi.some((m) => m.path === ch.path && m.j === ch.j && m.i === i); }
+
+  /** All picked keys as channel and index, the primary one included, skipping any whose channel is gone. */
+  private pickedKeys(): { chan: Chan; i: number }[] {
+    const all = [...this.multi]; const s = this.sel;
+    if (s && !all.some((m) => m.path === s.path && m.j === s.j && m.i === s.i)) all.push(s);
+    const out: { chan: Chan; i: number }[] = [];
+    for (const m of all) { const chan = this.chans.find((c) => c.path === m.path && c.j === m.j); if (chan && chan.ref.keys[m.i]) out.push({ chan, i: m.i }); }
+    return out;
+  }
+
+  private syncSelKeys() {
+    const ed = this.ed;
+    ed.selKeys.clear();
+    for (const { chan, i } of this.pickedKeys()) ed.selKeys.add(chan.path + '@' + r4(tm(chan.ref.keys[i])));
+  }
+
+  /** Moves the value of every picked key by dv, carrying the handles that touch each key, from the keys as they were. */
+  private applyMulti(dv: number, origs: Map<string, Key[]>) {
+    for (const [path, orig] of origs) { const ch = this.chans.find((c) => c.path === path)!; ch.ref.keys.splice(0, ch.ref.keys.length, ...structuredClone(orig)); }
+    for (const { chan, i } of this.pickedKeys()) {
+      const ks = chan.ref.keys, k = ks[i], o = chan.j * 4, prev = ks[i - 1];
+      k[chan.field] = r4(val(k, chan) + dv);
+      if (Array.isArray(k.curve) && k.curve.length >= o + 4) k.curve[o + 1] = r4(k.curve[o + 1] + dv);
+      if (prev && Array.isArray(prev.curve) && prev.curve.length >= o + 4) prev.curve[o + 3] = r4(prev.curve[o + 3] + dv);
+    }
+    this.ed.pose(); this.ed.emit('pose');
+  }
+
   private bind() {
     const c = this.canvas, ed = this.ed;
     c.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -325,6 +373,25 @@ export class GraphView {
       c.setPointerCapture(e.pointerId);
       if (e.button === 1 || e.button === 2) { this.drag = { pick: null, kind: 'pan', x0: e.offsetX, y0: e.offsetY, view: { ...this.view }, moved: false }; return; }
       const p = this.pick(e.offsetX, e.offsetY);
+      if (!p && e.shiftKey) { this.box = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY }; this.drag = { pick: null, kind: 'box', x0: e.offsetX, y0: e.offsetY, moved: false }; return; }
+      if (p?.part === 'key' && e.shiftKey) {
+        // Shift+click adds or drops a key from the picked set.
+        const cur = this.sel;
+        if (cur && !this.multi.some((m) => m.path === cur.path && m.j === cur.j && m.i === cur.i)) this.multi.push(cur);
+        const at = this.multi.findIndex((m) => m.path === p.chan.path && m.j === p.chan.j && m.i === p.i);
+        if (at >= 0) { this.multi.splice(at, 1); this.sel = this.multi[this.multi.length - 1] ?? null; }
+        else { this.multi.push({ path: p.chan.path, j: p.chan.j, i: p.i }); this.sel = { path: p.chan.path, j: p.chan.j, i: p.i }; }
+        this.syncSelKeys(); this.draw(); return;
+      }
+      if (p?.part === 'key' && this.multi.length > 1 && this.inMulti(p.chan, p.i)) {
+        const origs = new Map<string, Key[]>();
+        for (const { chan } of this.pickedKeys()) if (!origs.has(chan.path)) origs.set(chan.path, structuredClone(chan.ref.keys));
+        this.sel = { path: p.chan.path, j: p.chan.j, i: p.i };
+        ed.begin();
+        this.drag = { pick: p, kind: 'multi', x0: e.offsetX, y0: e.offsetY, origs, moved: false };
+        this.draw(); return;
+      }
+      this.multi = [];
       if (!p) { this.sel = null; this.drag = { pick: null, kind: 'scrub', x0: e.offsetX, y0: e.offsetY, moved: false }; ed.setTime(Math.max(0, this.T(e.offsetX))); return; }
       if (p.part === 'key') {
         this.sel = { path: p.chan.path, j: p.chan.j, i: p.i };
@@ -344,6 +411,8 @@ export class GraphView {
         this.view = { t0: v.t0 - dt, t1: v.t1 - dt, v0: v.v0 + dv, v1: v.v1 + dv }; this.draw(); return;
       }
       if (d.kind === 'scrub') { ed.setTime(Math.max(0, this.T(e.offsetX))); return; }
+      if (d.kind === 'box') { this.box!.x1 = e.offsetX; this.box!.y1 = e.offsetY; this.draw(); return; }
+      if (d.kind === 'multi') { this.applyMulti(this.V(e.offsetY) - this.V(d.y0), d.origs!); this.draw(); return; }
       const p = d.pick!;
       // Shift locks to value only, so a key can't slide in time by accident.
       const k0 = d.orig![p.i];
@@ -355,6 +424,19 @@ export class GraphView {
     c.addEventListener('pointerup', () => {
       const d = this.drag;
       this.drag = null;
+      if (d?.kind === 'box') {
+        const b = this.box!; this.box = null;
+        const [xa, xb, ya, yb] = [Math.min(b.x0, b.x1), Math.max(b.x0, b.x1), Math.min(b.y0, b.y1), Math.max(b.y0, b.y1)];
+        for (const ch of this.visible()) ch.ref.keys.forEach((k, i) => {
+          const x = this.X(tm(k)), y = this.Y(val(k, ch));
+          if (x >= xa && x <= xb && y >= ya && y <= yb && !this.inMulti(ch, i)) this.multi.push({ path: ch.path, j: ch.j, i });
+        });
+        if (this.multi.length) { const last = this.multi[this.multi.length - 1]; this.sel = { ...last }; }
+        this.syncSelKeys(); this.draw();
+        if (this.multi.length) toast(`키 ${this.multi.length}개를 골랐어요. 하나를 위아래로 끌면 모두 같이 움직여요.`);
+        return;
+      }
+      if (d?.kind === 'multi') { ed.commit('키 여러 개 값'); return; }
       if (d?.kind === 'move') {
         // Refs point into the document, so the edit is already there: just record it.
         ed.commit(d.pick!.part === 'key' ? '키 옮기기' : '곡선 손잡이');
