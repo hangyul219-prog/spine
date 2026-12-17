@@ -17,6 +17,7 @@ import { ddDialog, mediaDialog, exportDialog, importFromFiles, buildAtlas, loose
 import { autosave, loadAutosave } from './project';
 import { button, dialog, h, nameOptions, readFiles, toast } from './ui';
 import { AXES, type Axes } from '../model/axes';
+import { SNAP_OPTIONS, type SnapKind } from '../model/snap';
 import { copyPose, pastePose, resetPose } from './posecopy';
 import { deleteVertices } from './meshtools';
 import { mirrorSkeleton } from '../model/mirror';
@@ -130,7 +131,8 @@ function renderToolbar() {
     // Spine's axes: which way the move arrows point (drag an arrow to move along it, or a scale handle to size one way).
     ed.mode !== 'preview' && (ed.tool === 'translate' || ed.tool === 'scale') ? h('div', { class: 'tools comp' },
       toolSelect('축', ed.axes, AXES, (v) => { ed.axes = v as Axes; ed.emit('ui'); },
-        '이동 화살표가 가리키는 방향: 월드는 화면, 부모는 부모 뼈(속성 칸의 숫자 하나만 바뀌어요), 로컬은 뼈 자신. 고른 뼈의 빨간(X)·초록(Y) 화살표를 끌면 그 방향으로만 움직이고, 크기 도구의 네모를 끌면 그쪽으로만 커져요')) : '',
+        '이동 화살표가 가리키는 방향: 월드는 화면, 부모는 부모 뼈(속성 칸의 숫자 하나만 바뀌어요), 로컬은 뼈 자신. 고른 뼈의 빨간(X)·초록(Y) 화살표를 끌면 그 방향으로만 움직이고, 크기 도구의 네모를 끌면 그쪽으로만 커져요'),
+      snapSelect()) : ed.mode !== 'preview' && ed.tool === 'rotate' ? h('div', { class: 'tools comp' }, snapSelect()) : '',
     // Mesh options as two small menus, so the toolbar stays one line.
     ed.tool === 'mesh' ? h('div', { class: 'tools comp' },
       toolSelect('부드럽게', String(ed.softRadius), [['0', '끔'], ['40', '좁게'], ['90', '중간'], ['180', '넓게']],
@@ -311,7 +313,7 @@ function help() {
       h('li', {}, '파일 > 내보내기에서 게임에 맞는 스파인 버전을 골라요. 다키스트 던전은 전용 메뉴를 써요.')),
     h('h4', {}, '단축키'),
     h('div', { class: 'kbd-list' },
-      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], ['눈금자 Shift+끌기', '그 구간만 되풀이해 재생 (양 끝을 끌어 옮기기)'], [', .', '이전 / 다음 프레임'], ['Shift+, / Shift+.', '이전 / 다음 키 (고른 것의 키, 없으면 모든 키)'], ['K', '선택한 뼈 키 넣기'], ['F / 빈 곳 더블클릭', '화면 맞추기'], ['Shift+F / 트리 더블클릭', '고른 것에 맞춰 확대'], ['Shift+클릭', '여러 개 고르기'], ['마우스 올리기', '누르면 고를 것을 흰 윤곽과 이름으로 미리 보기'], ['같은 자리 다시 클릭', '겹친 것 가운데 그 아래 것 고르기'], ['Ctrl+D', '고른 뼈 복제 (아래 뼈·슬롯·그림까지)'], ['Ctrl+P', '부모 바꾸기: 새 부모 뼈를 누르면 자리는 그대로 옮김 (여러 뼈도)'], ['빈 곳 끌기', '뼈를 상자로 고르기 (Shift: 더하기)'], ['방향키', '고른 뼈 1px 옮기기, 회전 도구면 1° 돌리기 (Shift: 10배)'], ['?', '이 도움말'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['Ctrl+Shift+V', '반대쪽 뼈에 붙여넣기 (앞↔뒤, 왼↔오른)'], ['[ ]', '붓 크기 (가중치·메시 붓)'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
+      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], ['눈금자 Shift+끌기', '그 구간만 되풀이해 재생 (양 끝을 끌어 옮기기)'], [', .', '이전 / 다음 프레임'], ['Shift+, / Shift+.', '이전 / 다음 키 (고른 것의 키, 없으면 모든 키)'], ['K', '선택한 뼈 키 넣기'], ['F / 빈 곳 더블클릭', '화면 맞추기'], ['Shift+F / 트리 더블클릭', '고른 것에 맞춰 확대'], ['끌면서 Ctrl', '스냅 잠깐 반대로 (도구 줄의 스냅: 각도·격자·크기 간격에 맞추기)'], ['Shift+클릭', '여러 개 고르기'], ['마우스 올리기', '누르면 고를 것을 흰 윤곽과 이름으로 미리 보기'], ['같은 자리 다시 클릭', '겹친 것 가운데 그 아래 것 고르기'], ['Ctrl+D', '고른 뼈 복제 (아래 뼈·슬롯·그림까지)'], ['Ctrl+P', '부모 바꾸기: 새 부모 뼈를 누르면 자리는 그대로 옮김 (여러 뼈도)'], ['빈 곳 끌기', '뼈를 상자로 고르기 (Shift: 더하기)'], ['방향키', '고른 뼈 1px 옮기기, 회전 도구면 1° 돌리기 (Shift: 10배)'], ['?', '이 도움말'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['Ctrl+Shift+V', '반대쪽 뼈에 붙여넣기 (앞↔뒤, 왼↔오른)'], ['[ ]', '붓 크기 (가중치·메시 붓)'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
     [['닫기', () => {}]]);
 }
 function versions() {
@@ -368,6 +370,15 @@ ed.on((why) => {
     sect?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 });
+
+/** Spine's snapping: the step for the current tool's drags (Ctrl while dragging flips it). */
+function snapSelect() {
+  return toolSelect('스냅', String(ed.snap[ed.tool as SnapKind]), [['0', '끔'], ...SNAP_OPTIONS[ed.tool as SnapKind].map((v) => [String(v), ed.tool === 'rotate' ? `${v}°` : String(v)] as [string, string])],
+        (v) => ed.setSnap(ed.tool as SnapKind, +v),
+        ed.tool === 'rotate' ? '스냅: 끌 때 각도가 이 간격(예: 15°)에 딱 맞춰져요. 끄는 동안 Ctrl을 누르면 잠깐 반대로 (켜져 있으면 끄고, 꺼져 있으면 15°)'
+          : ed.tool === 'translate' ? '스냅: 끌 때 위치가 이 간격의 격자에 맞춰져요 (부모 뼈 기준 숫자). 끄는 동안 Ctrl을 누르면 잠깐 반대로'
+            : '스냅: 끌 때 크기가 이 간격(예: 1.1, 1.2)에 맞춰져요. 끄는 동안 Ctrl을 누르면 잠깐 반대로');
+}
 
 function toolSelect(label: string, value: string, options: [string, string][], onSet: (v: string) => void, title: string, folders = false) {
   const sel = (folders ? h('select', { title }, ...nameOptions(options.map(([v]) => v), value))

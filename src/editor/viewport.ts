@@ -3,6 +3,7 @@
 import { imagePath, isMesh, isRegion, isWeighted, uniqueName, type MeshAttachment, type RegionAttachment } from '../model/doc';
 import { readWeights, writeWeights } from '../model/mesh';
 import { setKey, timelines } from '../model/keys';
+import { snapStep, snapTo } from '../model/snap';
 import { Skeleton, applyAnimation, deformLength, meshWorld, shapeDeformLength, type Bone } from '../pose/skeleton';
 import { refreshPathLengths, vertexCountOf } from '../model/shapes';
 import { distToSegment, shapeGeometry, slotGeometry, uvAt, type Geo } from './geometry';
@@ -804,7 +805,9 @@ export class Viewport {
       return;
     }
     const fine = e.shiftKey ? 0.2 : 1;
-    if (d.kind.startsWith('att-')) { this.dragAttachment(d, wx, wy, fine); return; }
+    const flip = e.ctrlKey || e.metaKey;
+    const rs = snapStep(ed.snap, 'rotate', flip), ts = snapStep(ed.snap, 'translate', flip), ss = snapStep(ed.snap, 'scale', flip);
+    if (d.kind.startsWith('att-')) { this.dragAttachment(d, wx, wy, fine, rs, ts, ss); return; }
     const b = ed.sk.boneByName.get(d.data.bone);
     if (!b) return;
     const v = d.data;
@@ -819,12 +822,13 @@ export class Viewport {
         delta = (Math.atan2(wy - v.oy, wx - v.ox) - tipAng) / RAD + (b.rotation - v.rotation);
       }
       delta = ((delta + 540) % 360) - 180;
-      const rot = round(v.rotation + delta * fine * (v.parentDet < 0 ? -1 : 1));
+      const rot = snapTo(round(v.rotation + delta * fine * (v.parentDet < 0 ? -1 : 1)), rs);
       if (setup) bd.rotation = round(rot - 0) || undefined;
       else { b.rotation = rot; ed.keyBone(bd.name, ['rotate']); }
     } else if (d.kind === 'translate') {
       const nwx = v.ox + (wx - d.wx) * fine, nwy = v.oy + (wy - d.wy) * fine;
-      const [lx, ly] = b.parent ? b.parent.worldToLocal(nwx, nwy) : [nwx - ed.sk.x, nwy - ed.sk.y];
+      const [rx, ry] = b.parent ? b.parent.worldToLocal(nwx, nwy) : [nwx - ed.sk.x, nwy - ed.sk.y];
+      const lx = snapTo(rx, ts), ly = snapTo(ry, ts);
       if (setup) { bd.x = round(lx) || undefined; bd.y = round(ly) || undefined; }
       else { b.x = lx; b.y = ly; ed.keyBone(bd.name, ['translate']); }
     } else if (d.kind === 'scale') {
@@ -842,6 +846,11 @@ export class Viewport {
         fx = cx / l0x; fy = cy / l0y;
         if (Math.abs(l0x) < Math.abs(l0y) * 0.3) fx = 1;
         if (Math.abs(l0y) < Math.abs(l0x) * 0.3) fy = 1;
+      }
+      if (ss) {
+        // Snap the resulting scale, not the factor, so values land on 1, 1.1, 1.2 …; an axis left alone stays as it was.
+        if (fx !== 1) fx = snapTo(v.scaleX * fx, ss, true) / (v.scaleX || 1);
+        if (fy !== 1) fy = snapTo(v.scaleY * fy, ss, true) / (v.scaleY || 1);
       }
       if (setup) { bd.scaleX = round(v.scaleX * fx); bd.scaleY = round(v.scaleY * fy); if (bd.scaleX === 1) delete bd.scaleX; if (bd.scaleY === 1) delete bd.scaleY; }
       else { b.scaleX = v.scaleX * fx; b.scaleY = v.scaleY * fy; ed.keyBone(bd.name, ['scale']); }
@@ -890,7 +899,7 @@ export class Viewport {
     }
   }
 
-  private dragAttachment(d: NonNullable<Viewport['drag']>, wx: number, wy: number, fine: number) {
+  private dragAttachment(d: NonNullable<Viewport['drag']>, wx: number, wy: number, fine: number, rs = 0, ts = 0, ss = 0) {
     const ed = this.ed, v = d.data;
     const slot = ed.sk.slotByName.get(v.slot)!;
     const a = ed.sk.attachment(slot) as RegionAttachment;
@@ -898,15 +907,15 @@ export class Viewport {
     const tool = d.kind.slice(4);
     if (tool === 'translate') {
       const [lx, ly] = bone.worldToLocal(wx, wy);
-      a.x = round(v.x + (lx - v.lx) * fine); a.y = round(v.y + (ly - v.ly) * fine);
+      a.x = snapTo(round(v.x + (lx - v.lx) * fine), ts); a.y = snapTo(round(v.y + (ly - v.ly) * fine), ts);
     } else if (tool === 'rotate' || tool === 'pose') {
       const a0 = Math.atan2(d.wy - v.cy, d.wx - v.cx), a1 = Math.atan2(wy - v.cy, wx - v.cx);
       const delta = (((a1 - a0) / RAD + 540) % 360) - 180;
-      a.rotation = round(v.rotation + delta * fine * (bone.det < 0 ? -1 : 1));
+      a.rotation = snapTo(round(v.rotation + delta * fine * (bone.det < 0 ? -1 : 1)), rs);
     } else if (tool === 'scale') {
       const r0 = Math.hypot(d.wx - v.cx, d.wy - v.cy) || 1, r1 = Math.hypot(wx - v.cx, wy - v.cy);
       const f = 1 + (r1 / r0 - 1) * fine;
-      a.scaleX = round(v.scaleX * f); a.scaleY = round(v.scaleY * f);
+      a.scaleX = snapTo(round(v.scaleX * f), ss, true); a.scaleY = snapTo(round(v.scaleY * f), ss, true);
     }
     ed.rebuild(); ed.emit('pose');
   }

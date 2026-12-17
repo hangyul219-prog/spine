@@ -4,6 +4,7 @@ import { eventsBetween, playEvent } from './audio';
 import { activeRange, advance, type PlayRange } from '../model/playrange';
 import { newDoc, defaultSkin, type AnimationData, type SpineDoc } from '../model/doc';
 import { prune, setKey, steppedAnimation } from '../model/keys';
+import { parseSnap, type Snap, type SnapKind } from '../model/snap';
 import { Skeleton, animationDuration, applyAnimation } from '../pose/skeleton';
 import { buildAnimations, type SpineEvent } from '../pose/animation';
 import { AnimationState, AnimationStateData, type TrackEntry } from '../pose/state';
@@ -47,6 +48,13 @@ export class Editor {
   weightLocks = new Set<string>();
   /** Soft vertex dragging: points within this many screen pixels of the dragged ones follow with a smooth falloff (0 = off). */
   softRadius = 0;
+  /** Snapping steps while dragging (0 = off), kept between visits. */
+  snap: Snap = parseSnap(typeof localStorage !== 'undefined' ? localStorage.getItem('spine-studio-snap') : null);
+  setSnap(kind: SnapKind, step: number) {
+    this.snap = { ...this.snap, [kind]: step };
+    try { localStorage.setItem('spine-studio-snap', JSON.stringify(this.snap)); } catch { /* private mode */ }
+    this.emit('ui');
+  }
   /** Mesh sculpt brush: drag over a mesh to push its points along, puff them out from the brush (Alt pulls in) or even them out. */
   sculpt: '' | 'push' | 'inflate' | 'smooth' = '';
   mode: Mode = 'setup';
