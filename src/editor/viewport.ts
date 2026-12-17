@@ -305,6 +305,7 @@ export class Viewport {
     if (ed.showBoneNames || ed.showSlotNames) this.drawNames();
     // IK lines.
     for (const k of sk.ik) {
+      if (ed.hiddenBones.has(k.target.data.name) && k.bones.every((b) => ed.hiddenBones.has(b.data.name))) continue;
       const last = k.bones[k.bones.length - 1];
       const [ax, ay] = this.toScreen(k.bones[0].worldX, k.bones[0].worldY);
       const [tx, ty] = this.toScreen(k.target.worldX, k.target.worldY);

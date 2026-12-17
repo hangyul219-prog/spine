@@ -1,3 +1,4 @@
+import { isolateSets } from '../model/isolate';
 // Editor state: the document, images, selection, mode, time, and undo history.
 
 import { eventsBetween, playEvent } from './audio';
@@ -87,7 +88,21 @@ export class Editor {
   reference: { image: string; x: number; y: number; scale: number; rotation: number; opacity: number; show: boolean } | null = null;
   boneLocked(name: string) { return this.lockedBones.has(name); }
   /** Ctrl+H: show everything again. */
-  showAll() { this.hiddenBones.clear(); this.hiddenSlots.clear(); this.emit('ui'); }
+  showAll() { this.hiddenBones.clear(); this.hiddenSlots.clear(); this.isolated = false; this.emit('ui'); }
+  /** Shift+H: show only the picked bones (with what's under them) and slots; again shows everything. False when nothing is picked. */
+  isolated = false;
+  toggleIsolate(): 'on' | 'off' | 'none' {
+    if (this.isolated) { this.showAll(); return 'off'; }
+    const sel = this.sel, bones = [...this.multi], slots: string[] = [];
+    if (sel?.kind === 'bone' && !bones.includes(sel.name)) bones.push(sel.name);
+    if (sel?.kind === 'slot') slots.push(sel.name);
+    if (sel?.kind === 'attachment') slots.push(sel.slot);
+    if (!bones.length && !slots.length) return 'none';
+    const { hideBones, hideSlots } = isolateSets(this.doc, bones, slots);
+    this.hiddenBones = hideBones; this.hiddenSlots = hideSlots; this.isolated = true;
+    this.emit('ui');
+    return 'on';
+  }
   showImages = true;
   showBones = true;
   showMesh = true;

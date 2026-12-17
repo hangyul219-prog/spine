@@ -121,6 +121,7 @@ function renderToolbar() {
       [(ed.showBoneNames ? '✓ ' : '　') + '뼈 이름', () => { ed.showBoneNames = !ed.showBoneNames; ed.emit('ui'); }],
       [(ed.showSlotNames ? '✓ ' : '　') + '슬롯 이름', () => { ed.showSlotNames = !ed.showSlotNames; ed.emit('ui'); }],
       [(ed.onion ? '✓ ' : '　') + '잔상', () => { ed.onion = !ed.onion; ed.emit('ui'); }],
+      [(ed.isolated ? '✓ ' : '　') + '고른 것만 보기 (나머지 숨기기)', () => isolateToggle(), 'Shift+H'],
       [(ed.showMotionPath ? '✓ ' : '　') + '움직임 경로 (고른 뼈 끝이 지나는 길)', () => { ed.showMotionPath = !ed.showMotionPath; if (ed.showMotionPath && ed.mode !== 'animate') toast('애니메이션 모드에서 뼈를 고르면 그 뼈 끝이 지나는 길이 보여요.'); ed.emit('ui'); }, 'Shift+M'],
       [(ed.reference?.show ? '✓ ' : '　') + '밑그림', () => { if (ed.reference) referenceDialog(ed, ed.reference.image); else toast('이미지 창에서 그림을 오른쪽 클릭해 밑그림으로 까세요.'); }],
     ]),
@@ -203,6 +204,7 @@ window.addEventListener('keydown', (e) => {
   if (mod && k === 'd') { e.preventDefault(); if (ed.sel?.kind === 'bone') duplicateDialog(ed, ed.sel.name); else toast('복제할 뼈를 먼저 고르세요.'); return; }
   if (mod) return;
   const tool: Record<string, Tool> = { r: 'rotate', t: 'translate', s: 'scale', h: 'shear', l: 'length', p: 'pose', b: 'create', m: 'mesh', w: 'weights', c: 'rotate', v: 'translate', x: 'scale', n: 'create' };
+  if (k === 'h' && e.shiftKey) { isolateToggle(); return; }
   if (k === 'm' && e.shiftKey) { ed.showMotionPath = !ed.showMotionPath; toast(ed.showMotionPath ? '움직임 경로를 켰어요. 애니메이션 모드에서 고른 뼈 끝이 지나는 길이 점으로 보여요 (점 하나가 한 프레임).' : '움직임 경로를 껐어요.'); ed.emit('ui'); return; }
   if (tool[k]) { ed.tool = tool[k]; ed.emit('tool'); return; }
   if (k === 'f') { if (e.shiftKey) { if (!vp.focusSelection()) toast('먼저 뼈나 그림을 고르세요. F는 전체를 맞춰요.'); } else fit(); return; }
@@ -322,7 +324,7 @@ function help() {
       h('li', {}, '파일 > 내보내기에서 게임에 맞는 스파인 버전을 골라요. 다키스트 던전은 전용 메뉴를 써요.')),
     h('h4', {}, '단축키'),
     h('div', { class: 'kbd-list' },
-      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], ['눈금자 Shift+끌기', '그 구간만 되풀이해 재생 (양 끝을 끌어 옮기기)'], [', .', '이전 / 다음 프레임'], ['Shift+, / Shift+.', '이전 / 다음 키 (고른 것의 키, 없으면 모든 키)'], ['K', '선택한 뼈 키 넣기'], ['F / 빈 곳 더블클릭', '화면 맞추기'], ['Shift+F / 트리 더블클릭', '고른 것에 맞춰 확대'], ['끌면서 Ctrl', '스냅 잠깐 반대로 (도구 줄의 스냅: 각도·격자·크기 간격에 맞추기)'], ['Shift+M', '움직임 경로: 고른 뼈 끝이 애니메이션 동안 지나는 길 (점 하나가 한 프레임, 고리는 키)'], ['경로 점 끌기', '그 프레임으로 가서 뼈 끝을 끈 곳으로 돌려 키 넣기 (IK 목표는 옮기기)'], ['Shift+클릭', '여러 개 고르기'], ['마우스 올리기', '누르면 고를 것을 흰 윤곽과 이름으로 미리 보기'], ['같은 자리 다시 클릭', '겹친 것 가운데 그 아래 것 고르기'], ['Ctrl+D', '고른 뼈 복제 (아래 뼈·슬롯·그림까지)'], ['Ctrl+P', '부모 바꾸기: 새 부모 뼈를 누르면 자리는 그대로 옮김 (여러 뼈도)'], ['빈 곳 끌기', '뼈를 상자로 고르기 (Shift: 더하기)'], ['방향키', '고른 뼈 1px 옮기기, 회전 도구면 1° 돌리기 (Shift: 10배)'], ['Ctrl+K', '명령 찾기: 이름 일부나 초성(ㅂㅈ → 복제)을 치고 Enter'], ['?', '이 도움말'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['Ctrl+Shift+V', '반대쪽 뼈에 붙여넣기 (앞↔뒤, 왼↔오른)'], ['[ ]', '붓 크기 (가중치·메시 붓)'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
+      ...[['R T S P', '회전 · 이동 · 크기 · 포즈'], ['B M W', '뼈 만들기 · 메시 · 가중치'], ['Tab', '셋업 ↔ 애니메이션'], ['Shift+Tab', '미리보기 (트랙 겹치기·섞기)'], ['Space', '재생 / 멈춤 (화면 끌기는 Space+드래그)'], ['눈금자 Shift+끌기', '그 구간만 되풀이해 재생 (양 끝을 끌어 옮기기)'], [', .', '이전 / 다음 프레임'], ['Shift+, / Shift+.', '이전 / 다음 키 (고른 것의 키, 없으면 모든 키)'], ['K', '선택한 뼈 키 넣기'], ['F / 빈 곳 더블클릭', '화면 맞추기'], ['Shift+F / 트리 더블클릭', '고른 것에 맞춰 확대'], ['끌면서 Ctrl', '스냅 잠깐 반대로 (도구 줄의 스냅: 각도·격자·크기 간격에 맞추기)'], ['Shift+H', '고른 뼈(아래 뼈까지)와 슬롯만 보기, 다시 누르면 모두 보기'], ['Shift+M', '움직임 경로: 고른 뼈 끝이 애니메이션 동안 지나는 길 (점 하나가 한 프레임, 고리는 키)'], ['경로 점 끌기', '그 프레임으로 가서 뼈 끝을 끈 곳으로 돌려 키 넣기 (IK 목표는 옮기기)'], ['Shift+클릭', '여러 개 고르기'], ['마우스 올리기', '누르면 고를 것을 흰 윤곽과 이름으로 미리 보기'], ['같은 자리 다시 클릭', '겹친 것 가운데 그 아래 것 고르기'], ['Ctrl+D', '고른 뼈 복제 (아래 뼈·슬롯·그림까지)'], ['Ctrl+P', '부모 바꾸기: 새 부모 뼈를 누르면 자리는 그대로 옮김 (여러 뼈도)'], ['빈 곳 끌기', '뼈를 상자로 고르기 (Shift: 더하기)'], ['방향키', '고른 뼈 1px 옮기기, 회전 도구면 1° 돌리기 (Shift: 10배)'], ['Ctrl+K', '명령 찾기: 이름 일부나 초성(ㅂㅈ → 복제)을 치고 Enter'], ['?', '이 도움말'], ['Ctrl+Z / Y', '되돌리기 / 다시'], ['Ctrl+C / V', '키 복사 / 붙여넣기'], ['Ctrl+Shift+V', '반대쪽 뼈에 붙여넣기 (앞↔뒤, 왼↔오른)'], ['[ ]', '붓 크기 (가중치·메시 붓)'], ['휠 · 가운데 버튼', '확대 · 화면 이동']].map(([a, b]) => h('div', {}, h('span', { class: 'kbd' }, a), b)))),
     [['닫기', () => {}]]);
 }
 function versions() {
@@ -381,6 +383,11 @@ ed.on((why) => {
 });
 
 /** Ctrl+K: type part of a command's name (or its initial consonants, like ㅂㅈ for 복제) and press Enter to run it. */
+function isolateToggle() {
+  const r = ed.toggleIsolate();
+  toast(r === 'on' ? '고른 것만 보여요. 나머지는 고를 수도 없어요. Shift+H나 Ctrl+H로 모두 보이게 해요.' : r === 'off' ? '모두 다시 보여요.' : '먼저 뼈나 슬롯을 고르세요.');
+}
+
 function commandFinder() {
   if (document.querySelector('.modal-back')) return;
   const all: Command[] = [
