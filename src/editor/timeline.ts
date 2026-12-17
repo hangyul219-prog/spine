@@ -12,6 +12,7 @@ import { soundPeaks } from './audio';
 import { onset, peakBetween } from '../model/waveform';
 import { deleteAnimation, renameAnimation } from '../model/ops';
 import { inFolder, splitFolder } from '../model/folders';
+import { keyTimesFor, stepKey } from '../model/keynav';
 import { makeRange, type PlayRange } from '../model/playrange';
 import { filterOn, filterTimelines, KEY_KINDS, type KeyKind } from '../model/keyfilter';
 
@@ -74,9 +75,11 @@ export class TimelinePanel {
       button('삭제', () => this.deleteAnim(), { disabled: !ed.anim }),
       h('span', { class: 'sep' }),
       button('⏮', () => ed.setTime(0), { title: '처음으로 (Home)' }),
+      button('◆◀', () => this.jumpKey(-1), { disabled: !ed.current, title: '이전 키로 (Shift+,). 뼈나 슬롯을 골랐으면 그 키만, 아니면 보이는 모든 키' }),
       button('◀', () => ed.setTime(Math.max(0, ed.time - 1 / ed.fps)), { title: '이전 프레임 (,)' }),
       button(ed.playing ? '⏸' : '▶', () => this.togglePlay(), { title: '재생 (Space)', class: 'play' }),
       button('▶|', () => ed.setTime(ed.time + 1 / ed.fps), { title: '다음 프레임 (.)' }),
+      button('▶◆', () => this.jumpKey(1), { disabled: !ed.current, title: '다음 키로 (Shift+.). 뼈나 슬롯을 골랐으면 그 키만, 아니면 보이는 모든 키' }),
       h('span', { class: 'tl-frame' }, `${frame} / ${total}`),
       button(ed.loop ? '반복 켬' : '반복 끔', () => { ed.loop = !ed.loop; ed.emit('ui'); }),
       this.rangeButton(),
@@ -166,6 +169,27 @@ export class TimelinePanel {
     ed.playRange = r;
     if (r && ed.playing && (ed.time < r.a || ed.time > r.b)) ed.time = r.a;
     ed.emit('ui'); this.draw();
+  }
+
+  /** Previous or next key: of the picked bones, slot or constraint when they have keys, else of every shown key. */
+  jumpKey(dir: 1 | -1) {
+    const ed = this.ed;
+    if (!ed.current) return;
+    const s = ed.sel as any, bones = new Set<string>(ed.multi), slots = new Set<string>(), constraints = new Set<string>();
+    if (s?.kind === 'bone') bones.add(s.name);
+    else if (s?.kind === 'slot') slots.add(s.name);
+    else if (s?.kind === 'attachment') slots.add(s.slot);
+    else if (s?.name) constraints.add(s.name);
+    const any = bones.size + slots.size + constraints.size > 0;
+    const { times, picked } = keyTimesFor(this.shown(), any ? { bones, slots, constraints } : null);
+    const t = stepKey(times, ed.time, dir);
+    if (t === null) { toast(dir > 0 ? (picked ? '고른 것의 마지막 키예요.' : '마지막 키예요.') : (picked ? '고른 것의 첫 키예요.' : '첫 키예요.')); return; }
+    ed.playing = false;
+    ed.setTime(t);
+    const f = t * ed.fps, w = this.canvas.parentElement!.clientWidth;
+    const x = (f - this.scroll) * this.zoom + 8;
+    if (x < 8 || x > w - 20) { this.scroll = Math.max(0, f - (w / 2) / this.zoom); this.draw(); }
+    ed.emit('ui');
   }
 
   togglePlay() {
