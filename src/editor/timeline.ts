@@ -14,6 +14,7 @@ import { deleteAnimation, renameAnimation } from '../model/ops';
 import { inFolder, splitFolder } from '../model/folders';
 import { parseCurves, removeCurve, saveCurve, type SavedCurve } from '../model/curvelib';
 import { shiftTime } from '../model/timeshift';
+import { loopGaps, sealLoop } from '../model/loopseal';
 import { keyTimesFor, stepKey } from '../model/keynav';
 import { makeRange, type PlayRange } from '../model/playrange';
 import { filterOn, filterTimelines, KEY_KINDS, type KeyKind } from '../model/keyfilter';
@@ -67,6 +68,7 @@ export class TimelinePanel {
     const sel = h('select', { title: '애니메이션' }, ...nameOptions(anims, ed.anim)) as HTMLSelectElement;
     sel.addEventListener('change', () => { ed.anim = sel.value; ed.time = 0; ed.selKeys.clear(); ed.sk.resetPhysics(); ed.pose(); ed.emit('anim'); });
     const frame = Math.round(ed.time * ed.fps), total = Math.round(ed.duration * ed.fps);
+    const loopGapCount = loopGaps(ed.current, ed.duration).length;
     this.bar.append(
       h('span', { class: 'tl-title' }, '애니메이션'),
       anims.length ? sel : h('span', { class: 'muted' }, '(없음)'),
@@ -100,6 +102,7 @@ export class TimelinePanel {
       button('뒤집기', () => this.reverseSelected(), { disabled: ed.selKeys.size < 2, title: '고른 키들을 거꾸로 재생되게 뒤집어요' }),
       button(filterOn(ed.keyFilter) ? '거르기 ✓' : '거르기', () => this.filterDialog(), { class: filterOn(ed.keyFilter) ? 'on' : '', title: '스파인 도프시트 거르기처럼: 고른 뼈·슬롯·제약의 키만 보거나, 회전·이동·색 같은 종류만 골라 봐요. 숨긴 키는 지우기·복사에도 안 들어가요' }),
       button('시간…', () => this.timeDialog(), { disabled: !ed.current, title: '지금 프레임 뒤에 빈 프레임을 넣거나 빼요. 뒤의 키와 이벤트가 모두 함께 밀리거나 당겨져요 (모든 뼈·슬롯·제약)' }),
+      button(loopGapCount ? `반복 맞추기 ${loopGapCount}` : '반복 맞추기', () => this.sealLoop(), { disabled: !ed.current, class: loopGapCount && ed.loop ? 'warn' : '', title: loopGapCount ? `끝이 처음과 다른 줄이 ${loopGapCount}개 있어요. 누르면 끝 프레임을 첫 프레임과 같게 맞춰서, 반복할 때 튀지 않아요` : '모든 줄의 끝이 처음과 같아요. 반복해도 튀지 않아요' }),
       button('정리', () => this.cleanUp(), { disabled: !ed.current, title: '아무것도 바꾸지 않는 키를 지워요 (앞뒤와 같은 키, 셋업 그대로인 줄)' }),
       h('span', { class: 'sep' }),
       button(this.showGraph ? '그래프 ✓' : '그래프', () => this.toggleGraph(), { title: '키 값을 시간에 따른 곡선으로 보고 직접 끌어 고쳐요 (G)', class: this.showGraph ? 'on' : '' }),
@@ -593,6 +596,18 @@ export class TimelinePanel {
   }
 
   /** Insert or remove frames after the playhead across the whole animation (ripple). */
+  /** Sets the end of every row that differs from its start back to the start, so the cycle loops without a jump. */
+  sealLoop() {
+    const ed = this.ed, a = ed.current, dur = ed.duration;
+    if (!a) return;
+    const gaps = loopGaps(a, dur).length;
+    if (!gaps) { toast('모든 줄의 끝이 처음과 같아요. 반복해도 튀지 않아요.'); return; }
+    let res = { changed: 0, added: 0 };
+    ed.edit('반복 맞추기', () => { res = sealLoop(a, dur); });
+    ed.pose(); ed.emit('keys'); ed.emit('ui');
+    toast(`${gaps}줄의 끝을 처음과 맞췄어요 (끝 키 ${res.changed}개를 고치고 ${res.added}개를 새로 넣었어요). 되돌리기로 돌릴 수 있어요.`, 5000);
+  }
+
   private async timeDialog() {
     const ed = this.ed, fps = ed.fps;
     if (!ed.current) return;
