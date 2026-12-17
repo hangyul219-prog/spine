@@ -12,6 +12,7 @@ import { soundPeaks } from './audio';
 import { onset, peakBetween } from '../model/waveform';
 import { deleteAnimation, renameAnimation } from '../model/ops';
 import { inFolder, splitFolder } from '../model/folders';
+import { parseCurves, removeCurve, saveCurve, type SavedCurve } from '../model/curvelib';
 import { keyTimesFor, stepKey } from '../model/keynav';
 import { makeRange, type PlayRange } from '../model/playrange';
 import { filterOn, filterTimelines, KEY_KINDS, type KeyKind } from '../model/keyfilter';
@@ -808,6 +809,20 @@ export class TimelinePanel {
     const norm = curveAt(first.ref.keys, first.ref.name, first.t);
     const apply = (c: Norm) => ed.edit('곡선', () => { for (const { ref, t } of targets) setCurve(ref.keys, ref.name, t, c); });
     const presets = h('div', { class: 'presets' }, Object.entries(PRESETS).map(([n, c]) => button(n, () => apply(c), { class: sameCurve(norm, c) ? 'on' : '' })));
+    // Copy, paste and the user's own saved curves (kept in this browser).
+    const mine = loadCurves();
+    const tools = h('div', { class: 'presets' },
+      button('곡선 복사', () => { curveClip = norm; toast('곡선을 복사했어요. 다른 키를 고르고 붙이면 같은 움직임이 돼요.'); this.renderCurve(); }, { title: '이 키의 곡선을 복사해요' }),
+      button('곡선 붙이기', () => { if (curveClip !== undefined) apply(curveClip); }, { disabled: curveClip === undefined, title: targets.length > 1 ? `복사한 곡선을 고른 키 ${targets.length}개에 붙여요` : '복사한 곡선을 이 키에 붙여요' }),
+      button('내 곡선으로 저장', async () => {
+        const n = await ask('저장할 곡선 이름', uniqueName('내 곡선', (x) => mine.some((c) => c.name === x)));
+        if (!n) return;
+        storeCurves(saveCurve(loadCurves(), n, norm));
+        toast(`'${n.trim()}' 곡선을 저장했어요. 다음에 열어도 남아 있어요.`); this.renderCurve();
+      }, { title: '지금 곡선을 이름 붙여 저장해요. 이 브라우저에 남아서 다른 작업에서도 써요.' }));
+    const saved = mine.length ? h('div', { class: 'presets' }, mine.map((c) => h('span', { class: 'saved-curve' },
+      button(c.name, () => apply(c.curve), { class: sameCurve(norm, c.curve) ? 'on' : '', title: '저장한 곡선' }),
+      button('×', () => { storeCurves(removeCurve(loadCurves(), c.name)); this.renderCurve(); }, { title: `'${c.name}' 지우기`, class: 'mini' })))) : null;
     const S = 150, P = 14;
     const cv = h('canvas', { width: S + P * 2, height: S + P * 2 + 40, class: 'curve-canvas' }) as HTMLCanvasElement;
     const cur: [number, number, number, number] = norm === 'stepped' ? [0, 0, 1, 0] : norm ?? [1 / 3, 1 / 3, 2 / 3, 2 / 3];
@@ -837,11 +852,16 @@ export class TimelinePanel {
       paint();
     });
     cv.addEventListener('pointerup', () => { if (dragging >= 0) { dragging = -1; apply([round4(cur[0]), round4(cur[1]), round4(cur[2]), round4(cur[3])]); } });
-    this.curveBox.append(presets, cv, h('div', { class: 'muted' }, targets.length > 1 ? `고른 키 ${targets.length}개에 같이 적용돼요.` : '노란 점을 끌어 모양을 바꿔요.'));
+    this.curveBox.append(presets, tools, ...(saved ? [saved] : []), cv, h('div', { class: 'muted' }, targets.length > 1 ? `고른 키 ${targets.length}개에 같이 적용돼요.` : '노란 점을 끌어 모양을 바꿔요.'));
   }
 }
 
 let clipboard: { path: string; dt: number; key: Key }[] = [];
+/** The copied curve; undefined until something is copied (null is the linear curve). */
+let curveClip: import('../model/keys').Norm | undefined;
+const CURVES_KEY = 'spine-studio-curves';
+function loadCurves(): SavedCurve[] { try { return parseCurves(localStorage.getItem(CURVES_KEY)); } catch { return []; } }
+function storeCurves(list: SavedCurve[]) { try { localStorage.setItem(CURVES_KEY, JSON.stringify(list)); } catch { toast('이 브라우저는 곡선을 저장할 수 없어요.'); } }
 
 function selectSpeed(ed: Editor) {
   const s = h('select', { title: '재생 속도' }, [0.1, 0.25, 0.5, 1, 1.5, 2].map((v) => h('option', { value: String(v), selected: v === ed.speed }, `×${v}`))) as HTMLSelectElement;
@@ -851,7 +871,8 @@ function selectSpeed(ed: Editor) {
 
 const round4 = (v: number) => Math.round(v * 1e4) / 1e4;
 const splitId = (id: string): [string, number] => { const i = id.lastIndexOf('@'); return [id.slice(0, i), parseFloat(id.slice(i + 1))]; };
-const sameCurve = (a: Norm, b: Norm) => JSON.stringify(a) === JSON.stringify(b);
+/** Same curve, ignoring the float noise that storing a curve in Spine's value units leaves behind. */
+const sameCurve = (a: Norm, b: Norm) => Array.isArray(a) && Array.isArray(b) ? a.every((v, i) => Math.abs(v - b[i]) < 1e-3) : a === b;
 function colorFor(name: string, _k?: Key) {
   if (name.startsWith('rotate')) return '#6fcf6f';
   if (name.startsWith('translate')) return '#6cb6ff';

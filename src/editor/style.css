@@ -118,6 +118,9 @@ input[type=color] { padding: 0; width: 32px; height: 22px; }
 .tl-curve-title { font-weight: 600; margin-bottom: 4px; }
 .presets { display: flex; flex-wrap: wrap; gap: 2px; }
 .presets button { font-size: 11px; padding: 1px 5px; }
+.presets + .presets { margin-top: 4px; }
+.saved-curve { display: inline-flex; }
+.saved-curve button.mini { padding: 1px 4px; color: #9aa0ad; }
 .tl-bar button.warn { border-color: var(--warn); color: var(--warn); }
 .tl-unkeyed { color: #ff9a3c; font-size: 12px; }
 .graph { flex: 1; display: flex; min-width: 0; overflow: hidden; }
