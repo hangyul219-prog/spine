@@ -39,12 +39,51 @@ export class GraphView {
   private view = { t0: 0, t1: 1, v0: -10, v1: 10 };
   private fitted = '';
   private sel: { path: string; j: number; i: number } | null = null;
+  /** Frame and value boxes for the picked key, as in Spine's graph: type an exact number instead of dragging. */
+  private keyRow = h('div', { class: 'graph-key' });
+  private frameIn = h('input', { type: 'number', step: '1', title: '키의 프레임' }) as HTMLInputElement;
+  private valueIn = h('input', { type: 'number', step: 'any', title: '키의 값' }) as HTMLInputElement;
   private drag: null | { pick: Pick | null; kind: 'move' | 'pan' | 'scrub'; x0: number; y0: number; orig?: Key[]; view?: GraphView['view']; moved: boolean } = null;
 
   constructor(private ed: Editor) {
     this.el.append(this.list, h('div', { class: 'graph-wrap' }, this.canvas));
     new ResizeObserver(() => this.draw()).observe(this.canvas.parentElement!);
     this.bind();
+    this.keyRow.append(h('label', {}, '프레임', this.frameIn), h('label', {}, '값', this.valueIn));
+    this.frameIn.addEventListener('change', () => this.typeKey('frame'));
+    this.valueIn.addEventListener('change', () => this.typeKey('value'));
+  }
+
+  private selPick(): Pick | null {
+    const s = this.sel;
+    const chan = s && this.chans.find((c) => c.path === s.path && c.j === s.j);
+    return chan && chan.ref.keys[s!.i] ? { chan, i: s!.i, part: 'key' } : null;
+  }
+
+  /** Puts the typed frame or value on the picked key, through the same path as a drag so its handles ride along. */
+  private typeKey(which: 'frame' | 'value') {
+    const ed = this.ed, p = this.selPick();
+    if (!p) return;
+    const k = p.chan.ref.keys[p.i], n = Number(which === 'frame' ? this.frameIn.value : this.valueIn.value);
+    if (!isFinite(n)) { this.syncKeyRow(); return; }
+    const t = which === 'frame' ? Math.max(0, Math.round(n)) / ed.fps : tm(k), v = which === 'value' ? n : val(k, p.chan);
+    ed.begin();
+    this.apply(p, t, v, structuredClone(p.chan.ref.keys), true);
+    const nk = p.chan.ref.keys[p.i];
+    if (which === 'frame' && Math.abs(tm(nk) - t) > EPS) toast('이웃 키 사이까지만 옮길 수 있어요.');
+    ed.commit(which === 'frame' ? '키 프레임' : '키 값');
+    ed.selKeys.clear(); ed.selKeys.add(p.chan.path + '@' + r4(tm(nk)));
+    ed.setTime(tm(nk));
+    this.draw();
+  }
+
+  private syncKeyRow() {
+    const p = this.selPick();
+    this.keyRow.style.display = p ? '' : 'none';
+    if (!p) return;
+    const k = p.chan.ref.keys[p.i];
+    if (document.activeElement !== this.frameIn) this.frameIn.value = String(Math.round(tm(k) * this.ed.fps));
+    if (document.activeElement !== this.valueIn) this.valueIn.value = String(r4(val(k, p.chan)));
   }
 
   /** Rebuilds the channel list from the selection: the selected bone or slot, else picked keys, else everything. */
@@ -74,7 +113,8 @@ export class GraphView {
     this.list.append(h('div', { class: 'row graph-tools' },
       button('맞춤', () => { this.fit(); this.draw(); }, { title: '보이는 곡선이 다 들어오게' }),
       button('부드럽게', () => this.smooth(false), { title: '고른 키(없으면 보이는 모든 키)의 기울기를 앞뒤 키에 맞춰 매끈하게' }),
-      button('직선', () => this.smooth(true), { title: '고른 키에서 나가는 구간을 직선으로' })));
+      button('평평하게', () => this.smooth(false, true), { title: '고른 키(없으면 보이는 모든 키)의 기울기를 수평으로: 그 키에서 잠깐 멈췄다 가는 느낌' }),
+      button('직선', () => this.smooth(true), { title: '고른 키에서 나가는 구간을 직선으로' })), this.keyRow);
     const sig = ed.anim + '|' + this.chans.map((c) => c.path).join(',');
     if (sig !== this.fitted) { this.fitted = sig; this.fit(); }
     this.draw();
@@ -174,6 +214,7 @@ export class GraphView {
         }
       });
     }
+    this.syncKeyRow();
     // Playhead.
     const px = this.X(ed.time);
     g.fillStyle = '#ff5a5a'; g.fillRect(Math.round(px), 0, 1.5, hgt);
@@ -245,12 +286,12 @@ export class GraphView {
   }
 
   /** Smooth (or straighten) tangents of the selected key, else of every key on the shown channels. */
-  private smooth(straight: boolean) {
+  private smooth(straight: boolean, flat = false) {
     const ed = this.ed;
     const s = this.sel;
     const targets = s ? this.chans.filter((c) => c.path === s.path && c.j === s.j).map((c) => ({ c, only: s.i })) : this.visible().map((c) => ({ c, only: -1 }));
     if (!targets.length) { toast('곡선이 없어요.'); return; }
-    ed.edit(straight ? '직선' : '부드럽게', () => {
+    ed.edit(straight ? '직선' : flat ? '평평하게' : '부드럽게', () => {
       for (const { c, only } of targets) {
         const ks = c.ref.keys, o = c.j * 4;
         for (let i = 0; i < ks.length; i++) {
@@ -259,7 +300,7 @@ export class GraphView {
           const prev = ks[i - 1], next = ks[i + 1], k = ks[i];
           // Flat at the ends and at peaks, otherwise the slope through the neighbours (Catmull-Rom).
           let slope = 0;
-          if (prev && next) {
+          if (prev && next && !flat) {
             const a = val(prev, c), b = val(k, c), d = val(next, c);
             if ((b - a) * (d - b) > 0) slope = (d - a) / (tm(next) - tm(prev) || 1);
           }
