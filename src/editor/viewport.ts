@@ -251,6 +251,33 @@ export class Viewport {
     c.restore();
   }
 
+  /** The motion path dot under the mouse: the bone and frame time, nearest first. */
+  pathDotAt(sx: number, sy: number): { bone: string; t: number } | null {
+    const ed = this.ed;
+    if (!ed.showMotionPath || ed.mode !== 'animate' || !ed.current || !this.pathCache) return null;
+    let best: { bone: string; t: number } | null = null, bestD = 7;
+    for (const [bone, pts] of this.pathCache.paths) for (const p of pts) {
+      const [x, y] = this.toScreen(p.x, p.y), d = Math.hypot(x - sx, y - sy);
+      if (d < bestD) { bestD = d; best = { bone, t: p.t }; }
+    }
+    return best;
+  }
+
+  /** Jumps to the dot's frame and drags the bone's tip there: a turn for a bone with length, a move otherwise or for an IK target. */
+  private startPathDrag(hit: { bone: string; t: number }, sx: number, sy: number, wx: number, wy: number) {
+    const ed = this.ed;
+    ed.setTime(hit.t);
+    ed.pose();
+    if (ed.sel?.kind !== 'bone' || ed.sel.name !== hit.bone) ed.select({ kind: 'bone', name: hit.bone }, ed.multi.includes(hit.bone));
+    const b = ed.sk.boneByName.get(hit.bone)!;
+    const ikTarget = (ed.doc.ik ?? []).some((c) => c.target === hit.bone);
+    const len = b.data.length ?? 0;
+    const kind = ikTarget || len <= 0 ? 'translate' : 'pose';
+    this.drag = { kind, sx, sy, wx, wy, data: { bone: hit.bone, x: b.x, y: b.y, rotation: b.rotation, scaleX: b.scaleX, scaleY: b.scaleY, shearX: b.shearX, shearY: b.shearY, length: len, ox: kind === 'translate' ? b.worldX : b.worldX, oy: b.worldY, parentDet: b.parent?.det ?? 1, tipLocal: b.worldToLocal(wx, wy), comp: null, others: [], axis: null, path: true } };
+    ed.begin();
+    this.hint = `${Math.round(hit.t * ed.fps)} 프레임의 ${hit.bone} 자세를 바꾸는 중이에요.`;
+  }
+
   private drawOverlay() {
     const ed = this.ed, sk = ed.sk, c = this.ctx, dpr = window.devicePixelRatio || 1;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -718,6 +745,9 @@ export class Viewport {
     if (e.button === 1 || e.button === 2 || this.spaceDown || ed.mode === 'preview') { this.camAnim = null; this.drag = { kind: 'pan', sx, sy, wx, wy, data: { ...this.cam } }; return; }
     if (e.button !== 0) return;
     const tool = ed.tool;
+    // Editable motion path: drag a frame's dot to re-pose the bone at that frame (its tip follows the mouse).
+    const pathHit = this.pathDotAt(sx, sy);
+    if (pathHit) { this.startPathDrag(pathHit, sx, sy, wx, wy); return; }
 
     if ((tool === 'mesh' || tool === 'weights') && this.selectedMeshGeo() && !(tool === 'weights' && this.selectedMeshGeo()!.shape)) {
       const g = this.selectedMeshGeo()!;
