@@ -1,0 +1,209 @@
+
+heroine.sprite.afflicted.png
+size: 3267,520
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+hair-back
+  rotate: false
+  xy: 2, 2
+  size: 210, 516
+  orig: 210, 516
+  offset: 0, 0
+  index: -1
+hair-back-raven
+  rotate: false
+  xy: 214, 2
+  size: 210, 516
+  orig: 210, 516
+  offset: 0, 0
+  index: -1
+sword
+  rotate: false
+  xy: 426, 2
+  size: 54, 402
+  orig: 54, 402
+  offset: 0, 0
+  index: -1
+slash
+  rotate: false
+  xy: 482, 2
+  size: 330, 120
+  orig: 330, 120
+  offset: 0, 0
+  index: -1
+scarf
+  rotate: false
+  xy: 814, 2
+  size: 96, 300
+  orig: 96, 300
+  offset: 0, 0
+  index: -1
+scarf-raven
+  rotate: false
+  xy: 912, 2
+  size: 96, 300
+  orig: 96, 300
+  offset: 0, 0
+  index: -1
+thigh
+  rotate: false
+  xy: 1010, 2
+  size: 96, 240
+  orig: 96, 240
+  offset: 0, 0
+  index: -1
+shin
+  rotate: false
+  xy: 1108, 2
+  size: 90, 234
+  orig: 90, 234
+  offset: 0, 0
+  index: -1
+chest
+  rotate: false
+  xy: 1200, 2
+  size: 192, 204
+  orig: 192, 204
+  offset: 0, 0
+  index: -1
+torso
+  rotate: false
+  xy: 1394, 2
+  size: 180, 198
+  orig: 180, 198
+  offset: 0, 0
+  index: -1
+belt
+  rotate: false
+  xy: 1576, 2
+  size: 198, 48
+  orig: 198, 48
+  offset: 0, 0
+  index: -1
+hair-front
+  rotate: false
+  xy: 1776, 2
+  size: 180, 192
+  orig: 180, 192
+  offset: 0, 0
+  index: -1
+hair-front-raven
+  rotate: false
+  xy: 1958, 2
+  size: 180, 192
+  orig: 180, 192
+  offset: 0, 0
+  index: -1
+head
+  rotate: false
+  xy: 2140, 2
+  size: 156, 174
+  orig: 156, 174
+  offset: 0, 0
+  index: -1
+skirt
+  rotate: false
+  xy: 2298, 2
+  size: 90, 168
+  orig: 90, 168
+  offset: 0, 0
+  index: -1
+upper-arm
+  rotate: false
+  xy: 2390, 2
+  size: 66, 150
+  orig: 66, 150
+  offset: 0, 0
+  index: -1
+forearm
+  rotate: false
+  xy: 2458, 2
+  size: 66, 138
+  orig: 66, 138
+  offset: 0, 0
+  index: -1
+foot
+  rotate: false
+  xy: 2526, 2
+  size: 138, 66
+  orig: 138, 66
+  offset: 0, 0
+  index: -1
+pauldron
+  rotate: false
+  xy: 2666, 2
+  size: 126, 114
+  orig: 126, 114
+  offset: 0, 0
+  index: -1
+bust
+  rotate: false
+  xy: 2794, 2
+  size: 102, 102
+  orig: 102, 102
+  offset: 0, 0
+  index: -1
+neck
+  rotate: false
+  xy: 2898, 2
+  size: 54, 78
+  orig: 54, 78
+  offset: 0, 0
+  index: -1
+hand
+  rotate: false
+  xy: 2954, 2
+  size: 54, 54
+  orig: 54, 54
+  offset: 0, 0
+  index: -1
+brow
+  rotate: false
+  xy: 3010, 2
+  size: 39, 21
+  orig: 39, 21
+  offset: 0, 0
+  index: -1
+brow-angry
+  rotate: false
+  xy: 3051, 2
+  size: 39, 21
+  orig: 39, 21
+  offset: 0, 0
+  index: -1
+brow-worried
+  rotate: false
+  xy: 3092, 2
+  size: 39, 21
+  orig: 39, 21
+  offset: 0, 0
+  index: -1
+eye
+  rotate: false
+  xy: 3133, 2
+  size: 36, 30
+  orig: 36, 30
+  offset: 0, 0
+  index: -1
+eye-closed
+  rotate: false
+  xy: 3171, 2
+  size: 36, 30
+  orig: 36, 30
+  offset: 0, 0
+  index: -1
+mouth-grit
+  rotate: false
+  xy: 3209, 2
+  size: 27, 21
+  orig: 27, 21
+  offset: 0, 0
+  index: -1
+mouth
+  rotate: false
+  xy: 3238, 2
+  size: 27, 18
+  orig: 27, 18
+  offset: 0, 0
+  index: -1

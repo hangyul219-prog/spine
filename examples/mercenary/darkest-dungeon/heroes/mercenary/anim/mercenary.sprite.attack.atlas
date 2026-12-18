@@ -1,0 +1,132 @@
+
+mercenary.sprite.attack.png
+size: 702,108
+format: RGBA8888
+filter: Linear,Linear
+repeat: none
+sword
+  rotate: false
+  xy: 2, 2
+  size: 14, 104
+  orig: 14, 104
+  offset: 0, 0
+  index: -1
+cape
+  rotate: false
+  xy: 18, 2
+  size: 48, 96
+  orig: 48, 96
+  offset: 0, 0
+  index: -1
+cape-veteran
+  rotate: false
+  xy: 68, 2
+  size: 48, 96
+  orig: 48, 96
+  offset: 0, 0
+  index: -1
+slash
+  rotate: false
+  xy: 118, 2
+  size: 90, 30
+  orig: 90, 30
+  offset: 0, 0
+  index: -1
+torso
+  rotate: false
+  xy: 210, 2
+  size: 56, 72
+  orig: 56, 72
+  offset: 0, 0
+  index: -1
+shield
+  rotate: false
+  xy: 268, 2
+  size: 46, 60
+  orig: 46, 60
+  offset: 0, 0
+  index: -1
+belt
+  rotate: false
+  xy: 316, 2
+  size: 60, 14
+  orig: 60, 14
+  offset: 0, 0
+  index: -1
+thigh
+  rotate: false
+  xy: 378, 2
+  size: 22, 54
+  orig: 22, 54
+  offset: 0, 0
+  index: -1
+shin
+  rotate: false
+  xy: 402, 2
+  size: 20, 54
+  orig: 20, 54
+  offset: 0, 0
+  index: -1
+head
+  rotate: false
+  xy: 424, 2
+  size: 44, 46
+  orig: 44, 46
+  offset: 0, 0
+  index: -1
+head-afflicted
+  rotate: false
+  xy: 470, 2
+  size: 44, 46
+  orig: 44, 46
+  offset: 0, 0
+  index: -1
+head-veteran
+  rotate: false
+  xy: 516, 2
+  size: 44, 46
+  orig: 44, 46
+  offset: 0, 0
+  index: -1
+plume
+  rotate: false
+  xy: 562, 2
+  size: 16, 44
+  orig: 16, 44
+  offset: 0, 0
+  index: -1
+upper-arm
+  rotate: false
+  xy: 580, 2
+  size: 18, 40
+  orig: 18, 40
+  offset: 0, 0
+  index: -1
+forearm
+  rotate: false
+  xy: 600, 2
+  size: 16, 36
+  orig: 16, 36
+  offset: 0, 0
+  index: -1
+foot
+  rotate: false
+  xy: 618, 2
+  size: 32, 14
+  orig: 32, 14
+  offset: 0, 0
+  index: -1
+visor
+  rotate: false
+  xy: 652, 2
+  size: 30, 8
+  orig: 30, 8
+  offset: 0, 0
+  index: -1
+hand
+  rotate: false
+  xy: 684, 2
+  size: 16, 16
+  orig: 16, 16
+  offset: 0, 0
+  index: -1
