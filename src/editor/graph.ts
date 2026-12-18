@@ -4,6 +4,7 @@
 
 import type { Key } from '../model/doc';
 import { EPS, timelines, type TimelineRef } from '../model/keys';
+import { pivots, scaleValues, type ValueRef } from '../model/keyscale';
 import type { Editor } from './state';
 import { button, clear, h, toast } from './ui';
 const pathOf = (t: TimelineRef) => [t.group, t.owner, t.name, t.skin ?? '', t.att ?? ''].join('|');
@@ -46,7 +47,7 @@ export class GraphView {
   private keyRow = h('div', { class: 'graph-key' });
   private frameIn = h('input', { type: 'number', step: '1', title: '키의 프레임' }) as HTMLInputElement;
   private valueIn = h('input', { type: 'number', step: 'any', title: '키의 값' }) as HTMLInputElement;
-  private drag: null | { pick: Pick | null; kind: 'move' | 'pan' | 'scrub' | 'box' | 'multi'; origs?: Map<string, Key[]>; x0: number; y0: number; orig?: Key[]; view?: GraphView['view']; moved: boolean } = null;
+  private drag: null | { pick: Pick | null; kind: 'move' | 'pan' | 'scrub' | 'box' | 'multi' | 'mscale'; mid?: Map<string, number>; origs?: Map<string, Key[]>; x0: number; y0: number; orig?: Key[]; view?: GraphView['view']; moved: boolean } = null;
 
   constructor(private ed: Editor) {
     this.el.append(this.list, h('div', { class: 'graph-wrap' }, this.canvas));
@@ -130,7 +131,9 @@ export class GraphView {
       button('맞춤', () => { this.fit(); this.draw(); }, { title: '보이는 곡선이 다 들어오게 (Shift+클릭이나 빈 곳 Shift+끌기로 키 여러 개 고르기)' }),
       button('부드럽게', () => this.smooth(false), { title: '고른 키(없으면 보이는 모든 키)의 기울기를 앞뒤 키에 맞춰 매끈하게' }),
       button('평평하게', () => this.smooth(false, true), { title: '고른 키(없으면 보이는 모든 키)의 기울기를 수평으로: 그 키에서 잠깐 멈췄다 가는 느낌' }),
-      button('직선', () => this.smooth(true), { title: '고른 키에서 나가는 구간을 직선으로' })), this.keyRow);
+      button('직선', () => this.smooth(true), { title: '고른 키에서 나가는 구간을 직선으로' }),
+      button('크게', () => this.scaleBy(1.25), { title: '고른 키(없으면 보이는 모든 키)의 움직임을 가운데 값에서 1.25배로 키워요. 키 여러 개를 고르고 Alt+위아래로 끌어도 돼요' }),
+      button('작게', () => this.scaleBy(0.8), { title: '고른 키(없으면 보이는 모든 키)의 움직임을 가운데 값 쪽으로 0.8배로 줄여요' })), this.keyRow);
     const sig = ed.anim + '|' + this.chans.map((c) => c.path).join(',');
     if (sig !== this.fitted) { this.fitted = sig; this.multi = []; this.fit(); }
     this.draw();
@@ -359,6 +362,20 @@ export class GraphView {
     this.ed.pose(); this.ed.emit('pose');
   }
 
+  /** The picked keys as values to scale, or every key on the shown channels when none or one is picked. */
+  private valueRefs(): ValueRef[] {
+    const picked = this.pickedKeys();
+    const src = picked.length > 1 ? picked : this.visible().flatMap((chan) => chan.ref.keys.map((_, i) => ({ chan, i })));
+    return src.map(({ chan, i }) => ({ keys: chan.ref.keys, i, j: chan.j, field: chan.field, def: chan.def }));
+  }
+
+  private scaleBy(f: number) {
+    const refs = this.valueRefs();
+    if (!refs.length) { toast('곡선이 없어요.'); return; }
+    this.ed.edit(f > 1 ? '움직임 키우기' : '움직임 줄이기', () => scaleValues(refs, f));
+    this.draw();
+  }
+
   private bind() {
     const c = this.canvas, ed = this.ed;
     c.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -388,7 +405,7 @@ export class GraphView {
         for (const { chan } of this.pickedKeys()) if (!origs.has(chan.path)) origs.set(chan.path, structuredClone(chan.ref.keys));
         this.sel = { path: p.chan.path, j: p.chan.j, i: p.i };
         ed.begin();
-        this.drag = { pick: p, kind: 'multi', x0: e.offsetX, y0: e.offsetY, origs, moved: false };
+        this.drag = { pick: p, kind: e.altKey ? 'mscale' : 'multi', x0: e.offsetX, y0: e.offsetY, origs, moved: false, mid: e.altKey ? pivots(this.valueRefs()) : undefined };
         this.draw(); return;
       }
       this.multi = [];
@@ -413,6 +430,12 @@ export class GraphView {
       if (d.kind === 'scrub') { ed.setTime(Math.max(0, this.T(e.offsetX))); return; }
       if (d.kind === 'box') { this.box!.x1 = e.offsetX; this.box!.y1 = e.offsetY; this.draw(); return; }
       if (d.kind === 'multi') { this.applyMulti(this.V(e.offsetY) - this.V(d.y0), d.origs!); this.draw(); return; }
+      if (d.kind === 'mscale') {
+        // Up makes the motion bigger, down smaller: 100 px doubles or halves it.
+        this.applyMulti(0, d.origs!);
+        scaleValues(this.valueRefs(), Math.pow(2, (d.y0 - e.offsetY) / 100), d.mid);
+        ed.pose(); ed.emit('pose'); this.draw(); return;
+      }
       const p = d.pick!;
       // Shift locks to value only, so a key can't slide in time by accident.
       const k0 = d.orig![p.i];
@@ -436,7 +459,7 @@ export class GraphView {
         if (this.multi.length) toast(`키 ${this.multi.length}개를 골랐어요. 하나를 위아래로 끌면 모두 같이 움직여요.`);
         return;
       }
-      if (d?.kind === 'multi') { ed.commit('키 여러 개 값'); return; }
+      if (d?.kind === 'multi' || d?.kind === 'mscale') { ed.commit(d.kind === 'multi' ? '키 여러 개 값' : '움직임 크기'); return; }
       if (d?.kind === 'move') {
         // Refs point into the document, so the edit is already there: just record it.
         ed.commit(d.pick!.part === 'key' ? '키 옮기기' : '곡선 손잡이');
