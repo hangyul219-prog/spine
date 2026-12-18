@@ -236,3 +236,12 @@ button.on.preview { background: #1f5a3c; border-color: #3fbf7f; }
 .graph-key { display: flex; gap: 4px; margin-top: 6px; }
 .graph-key label { display: flex; flex-direction: column; font-size: 11px; color: var(--muted, #8a93a6); flex: 1; min-width: 0; }
 .graph-key input { width: 100%; font-size: 12px; }
+
+/* Narrow windows: tighten the toolbar in two steps before it would wrap to a second row. */
+.toolbar.tight { gap: 3px; padding: 3px 6px; }
+.toolbar.tight button, .toolbar.tight select { padding: 2px 5px; }
+.toolbar.tight .modes, .toolbar.tight .tools { margin-left: 4px; }
+.toolbar.tight .brand { margin-right: 0; }
+.toolbar.tighter { font-size: 12px; }
+.toolbar.tighter .brand, .toolbar.tighter .proj { display: none; }
+.toolbar.tighter .tools .muted { display: none; }

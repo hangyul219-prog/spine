@@ -155,8 +155,19 @@ function renderToolbar() {
     button('↷', () => ed.doRedo(), { disabled: !ed.canRedo(), title: '다시 하기 (Ctrl+Y)' }),
     h('span', { class: 'proj' + (ed.dirty ? ' dirty' : '') }, ed.projectName + (ed.dirty ? ' •' : '')));
 }
-ed.on((why) => { if (why !== 'time' && why !== 'pose') renderToolbar(); });
+/** Keeps the toolbar on one row in narrower windows: tighter spacing first, then smaller text without the title and file name. */
+function fitToolbar() {
+  toolbar.classList.remove('tight', 'tighter');
+  // One row when every shown item's middle sits at the same height (items are centred, so their tops differ a little).
+  const oneRow = () => { const mids = ([...toolbar.children] as HTMLElement[]).filter((k) => k.offsetWidth > 0).map((k) => k.offsetTop + k.offsetHeight / 2); return Math.max(...mids) - Math.min(...mids) < 10; };
+  if (oneRow()) return;
+  toolbar.classList.add('tight');
+  if (oneRow()) return;
+  toolbar.classList.add('tighter');
+}
+ed.on((why) => { if (why !== 'time' && why !== 'pose') { renderToolbar(); fitToolbar(); } });
 renderToolbar();
+new ResizeObserver(() => fitToolbar()).observe(toolbar);
 const showBottom = () => { timeline.el.style.display = ed.mode === 'preview' ? 'none' : ''; preview.el.style.display = ed.mode === 'preview' ? '' : 'none'; if (ed.mode === 'preview') preview.render(); };
 ed.on((why) => { if (why === 'mode' || why === 'load') showBottom(); });
 showBottom();
