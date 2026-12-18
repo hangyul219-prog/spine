@@ -3,7 +3,7 @@
 // tangent handles, or let the editor smooth them.
 
 import type { Key } from '../model/doc';
-import { EPS, timelines, type TimelineRef } from '../model/keys';
+import { EPS, moveKeys, timelines, type TimelineRef } from '../model/keys';
 import { pivots, scaleValues, type ValueRef } from '../model/keyscale';
 import type { Editor } from './state';
 import { button, clear, h, toast } from './ui';
@@ -47,7 +47,7 @@ export class GraphView {
   private keyRow = h('div', { class: 'graph-key' });
   private frameIn = h('input', { type: 'number', step: '1', title: '키의 프레임' }) as HTMLInputElement;
   private valueIn = h('input', { type: 'number', step: 'any', title: '키의 값' }) as HTMLInputElement;
-  private drag: null | { pick: Pick | null; kind: 'move' | 'pan' | 'scrub' | 'box' | 'multi' | 'mscale'; mid?: Map<string, number>; origs?: Map<string, Key[]>; x0: number; y0: number; orig?: Key[]; view?: GraphView['view']; moved: boolean } = null;
+  private drag: null | { pick: Pick | null; kind: 'move' | 'pan' | 'scrub' | 'box' | 'multi' | 'mscale'; mid?: Map<string, number>; picks?: { path: string; j: number; t: number }[]; at?: { path: string; j: number; i: number }[]; dt?: number; origs?: Map<string, Key[]>; x0: number; y0: number; orig?: Key[]; view?: GraphView['view']; moved: boolean } = null;
 
   constructor(private ed: Editor) {
     this.el.append(this.list, h('div', { class: 'graph-wrap' }, this.canvas));
@@ -351,15 +351,35 @@ export class GraphView {
   }
 
   /** Moves the value of every picked key by dv, carrying the handles that touch each key, from the keys as they were. */
-  private applyMulti(dv: number, origs: Map<string, Key[]>) {
+  private applyMulti(dv: number, origs: Map<string, Key[]>, dt = 0) {
     for (const [path, orig] of origs) { const ch = this.chans.find((c) => c.path === path)!; ch.ref.keys.splice(0, ch.ref.keys.length, ...structuredClone(orig)); }
-    for (const { chan, i } of this.pickedKeys()) {
+    const picked = this.pickedKeys();
+    for (const { chan, i } of picked) {
       const ks = chan.ref.keys, k = ks[i], o = chan.j * 4, prev = ks[i - 1];
       k[chan.field] = r4(val(k, chan) + dv);
       if (Array.isArray(k.curve) && k.curve.length >= o + 4) k.curve[o + 1] = r4(k.curve[o + 1] + dv);
       if (prev && Array.isArray(prev.curve) && prev.curve.length >= o + 4) prev.curve[o + 3] = r4(prev.curve[o + 3] + dv);
     }
+    if (Math.abs(dt) > EPS) {
+      // Time: whole keys move, curves and all, the way the dopesheet moves them (a key they land on is replaced).
+      const byPath = new Map<string, { ref: TimelineRef; times: Set<number> }>();
+      for (const { chan, i } of picked) { const e = byPath.get(chan.path) ?? { ref: chan.ref, times: new Set<number>() }; e.times.add(tm(chan.ref.keys[i])); byPath.set(chan.path, e); }
+      for (const { ref, times } of byPath.values()) moveKeys(ref.keys, ref.name, [...times], dt);
+    }
     this.ed.pose(); this.ed.emit('pose');
+  }
+
+  /** After keys moved in time, points the picked set at the same keys by their new times. */
+  private repick(picks: { path: string; j: number; t: number }[], dt: number) {
+    this.multi = [];
+    for (const m of picks) {
+      const ch = this.chans.find((c) => c.path === m.path && c.j === m.j);
+      const i = ch ? ch.ref.keys.findIndex((k) => Math.abs(tm(k) - Math.max(0, m.t + dt)) < EPS) : -1;
+      if (i >= 0) this.multi.push({ path: m.path, j: m.j, i });
+    }
+    const last = this.multi[this.multi.length - 1];
+    this.sel = last ? { ...last } : null;
+    this.syncSelKeys();
   }
 
   /** The picked keys as values to scale, or every key on the shown channels when none or one is picked. */
@@ -405,7 +425,9 @@ export class GraphView {
         for (const { chan } of this.pickedKeys()) if (!origs.has(chan.path)) origs.set(chan.path, structuredClone(chan.ref.keys));
         this.sel = { path: p.chan.path, j: p.chan.j, i: p.i };
         ed.begin();
-        this.drag = { pick: p, kind: e.altKey ? 'mscale' : 'multi', x0: e.offsetX, y0: e.offsetY, origs, moved: false, mid: e.altKey ? pivots(this.valueRefs()) : undefined };
+        const picks = this.pickedKeys().map(({ chan, i }) => ({ path: chan.path, j: chan.j, t: tm(chan.ref.keys[i]) }));
+        const at = this.pickedKeys().map(({ chan, i }) => ({ path: chan.path, j: chan.j, i }));
+        this.drag = { pick: p, kind: e.altKey ? 'mscale' : 'multi', x0: e.offsetX, y0: e.offsetY, origs, moved: false, mid: e.altKey ? pivots(this.valueRefs()) : undefined, picks, at, dt: 0 };
         this.draw(); return;
       }
       this.multi = [];
@@ -429,7 +451,16 @@ export class GraphView {
       }
       if (d.kind === 'scrub') { ed.setTime(Math.max(0, this.T(e.offsetX))); return; }
       if (d.kind === 'box') { this.box!.x1 = e.offsetX; this.box!.y1 = e.offsetY; this.draw(); return; }
-      if (d.kind === 'multi') { this.applyMulti(this.V(e.offsetY) - this.V(d.y0), d.origs!); this.draw(); return; }
+      if (d.kind === 'multi') {
+        // Across moves them in time by whole frames (never before frame 0), Shift keeps them where they are in time.
+        const fps = ed.fps, minT = Math.min(...d.picks!.map((m) => m.t));
+        let dt = e.shiftKey ? 0 : Math.round((this.T(e.offsetX) - this.T(d.x0)) * fps) / fps;
+        dt = Math.max(dt, -minT);
+        this.multi = d.at!.map((m) => ({ ...m })); this.sel = null;
+        this.applyMulti(this.V(e.offsetY) - this.V(d.y0), d.origs!, dt); d.dt = dt;
+        this.repick(d.picks!, dt);
+        this.draw(); return;
+      }
       if (d.kind === 'mscale') {
         // Up makes the motion bigger, down smaller: 100 px doubles or halves it.
         this.applyMulti(0, d.origs!);
